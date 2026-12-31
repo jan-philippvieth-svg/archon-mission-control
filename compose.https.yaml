@@ -1,0 +1,45 @@
+# Optional public HTTPS for hosted AI clients (Claude remote connectors, ChatGPT). OFF by default:
+# deploy scripts add this file only with AMC_HTTPS_OVERLAY=on in .env, and even then ports 80 and
+# 443 stay on loopback until AMC_HTTPS_PUBLISH_ADDRESS is changed. Follow docs/https-exposure.md;
+# by hand: docker compose -f compose.yaml -f compose.https.yaml up -d
+#
+# Caddy shares Mission Control's network namespace, so it proxies to 127.0.0.1:4310 and the
+# configuration trusts exactly that peer (server.trustedProxies: ["127.0.0.1/32"]). Only /mcp and
+# the OAuth endpoints are public; the consent sign-in sits behind Basic auth; the rest is 404.
+services:
+  mission-control:
+    ports:
+      # Published here because a service in another's network namespace cannot publish ports.
+      - ${AMC_HTTPS_PUBLISH_ADDRESS:-127.0.0.1}:80:80
+      - ${AMC_HTTPS_PUBLISH_ADDRESS:-127.0.0.1}:443:443
+
+  caddy:
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    network_mode: service:mission-control
+    depends_on:
+      - mission-control
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 128m
+    environment:
+      AMC_PUBLIC_HOST: ${AMC_PUBLIC_HOST:?set AMC_PUBLIC_HOST in .env (docs/https-exposure.md)}
+      AMC_CONSENT_USER: ${AMC_CONSENT_USER:?set AMC_CONSENT_USER in .env (docs/https-exposure.md)}
+      AMC_CONSENT_PASSWORD_HASH: ${AMC_CONSENT_PASSWORD_HASH:?set AMC_CONSENT_PASSWORD_HASH in .env (docs/https-exposure.md)}
+    volumes:
+      - ./deploy/https/Caddyfile:/etc/caddy/Caddyfile:ro
+      # Certificates and the ACME account survive container recreation.
+      - amc-caddy-data:/data
+      - amc-caddy-config:/config
+
+volumes:
+  amc-caddy-data:
+  amc-caddy-config:

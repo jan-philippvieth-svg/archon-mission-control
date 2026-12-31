@@ -21,6 +21,7 @@ import type { Config } from "./config/schema.ts";
 import { logToStderr, registerSecret } from "./log.ts";
 import { BackupError, backupTo, exportAudit, restoreFrom } from "./store/backup.ts";
 import { DB_FILE } from "./store/db.ts";
+import { formatExposeHuman, runExposeCheck } from "./validate/expose.ts";
 import {
   exitCodeFor,
   formatHuman,
@@ -33,6 +34,8 @@ import { ReadModel } from "./web/data.ts";
 const USAGE = `usage: amc <command> [options]
 
   validate [--json] [--out FILE]        read-only check of Archon, GitHub, host and configuration
+  expose-check [--url URL] [--json]     preflight before AI endpoints go public over HTTPS
+                                        (--url probes the public address with GET requests)
   backup (--stdout | --out FILE)        consistent copy of the Mission Control database
   restore (--stdin | --file FILE)       replace the database with a checked backup (service stopped)
   audit-export [--since ISO] [--out FILE]  audit log as JSON Lines
@@ -56,6 +59,8 @@ export interface CliIo {
   stdin: () => Promise<Uint8Array>;
   /** Test seams for validate; production uses the real network and /proc. */
   validate?: Pick<ValidateOptions, "fetchArchon" | "fetchGitHub" | "sampleHost" | "now">;
+  /** Test seam for `expose-check --url`. */
+  exposeFetch?: typeof fetch;
 }
 
 class UsageError extends Error {}
@@ -221,6 +226,17 @@ async function run(command: string | undefined, rest: string[], io: CliIo): Prom
       if (v.out) writeFileSync(v.out as string, json);
       await io.stdout(v.json ? json : formatHuman(report));
       return exitCodeFor(report);
+    }
+    case "expose-check": {
+      const v = args(rest, { url: { type: "string" }, json: { type: "boolean" } });
+      const report = await runExposeCheck({
+        config: config(),
+        env: io.env,
+        url: v.url as string | undefined,
+        fetch: io.exposeFetch,
+      });
+      await io.stdout(v.json ? `${JSON.stringify(report, null, 2)}\n` : formatExposeHuman(report));
+      return report.status === "fail" ? 1 : 0;
     }
     case "backup": {
       const v = args(rest, { stdout: { type: "boolean" }, out: { type: "string" } });

@@ -22,8 +22,8 @@ import { RateLimiter } from "./ratelimit.ts";
 import type { ReadService } from "./service.ts";
 
 const ANONYMOUS = { name: "anonymous", kind: "system" as const };
-const FAILED_AUTH_PER_MINUTE = 20;
-const MAX_MCP_BODY_BYTES = 65_536;
+export const FAILED_AUTH_PER_MINUTE = 20;
+export const MAX_MCP_BODY_BYTES = 65_536;
 
 export const AI_PATHS = ["/mcp", "/api/read/v1", "/api/read/v1/*", "/oauth/*", "/.well-known/*"];
 
