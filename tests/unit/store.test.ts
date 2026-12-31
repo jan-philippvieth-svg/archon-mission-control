@@ -16,6 +16,23 @@ describe("store", () => {
     }
   });
 
+  test("migration 2 creates the CI ledger and job timings", () => {
+    const db = openMemoryDatabase();
+    const version = db
+      .query<{ v: number }, []>("SELECT MAX(version) AS v FROM schema_version")
+      .get();
+    expect(version?.v).toBe(2);
+    const columns = (table: string) =>
+      db
+        .query<{ name: string }, []>(`PRAGMA table_info(${table})`)
+        .all()
+        .map((c) => c.name);
+    expect(columns("ci_ledger")).toEqual(
+      expect.arrayContaining(["head_sha", "workflow_path", "reason", "first_blocked_at", "status"]),
+    );
+    expect(columns("ci_job_timings")).toContain("billable_minutes");
+  });
+
   test("orchestrator starts disabled", () => {
     const db = openMemoryDatabase();
     const row = db.query<{ mode: string }, []>("SELECT mode FROM orchestrator_state").get();

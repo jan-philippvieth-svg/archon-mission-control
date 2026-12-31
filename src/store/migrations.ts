@@ -183,4 +183,57 @@ CREATE TABLE sessions (
 );
 `,
   },
+  {
+    version: 2,
+    sql: `
+CREATE TABLE ci_ledger (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  pr_number INTEGER,
+  branch TEXT,
+  base_branch TEXT,
+  head_sha TEXT NOT NULL,
+  workflow_id INTEGER,
+  workflow_name TEXT NOT NULL,
+  workflow_path TEXT NOT NULL,
+  event TEXT NOT NULL,
+  blocked_run_id INTEGER,
+  blocked_run_url TEXT,
+  pending_jobs TEXT NOT NULL DEFAULT '[]',
+  dispatch_inputs TEXT,
+  reason TEXT NOT NULL,
+  reason_detail TEXT NOT NULL,
+  first_blocked_at TEXT NOT NULL,
+  last_checked_at TEXT NOT NULL,
+  last_run_updated_at TEXT,
+  local_evidence TEXT NOT NULL DEFAULT '{}',
+  status TEXT NOT NULL DEFAULT 'unverified',
+  verified_run_id INTEGER,
+  verified_run_url TEXT,
+  resolved_at TEXT,
+  confirmed_by TEXT,
+  confirmed_at TEXT,
+  UNIQUE (repo, head_sha, workflow_path)
+);
+CREATE INDEX ci_ledger_status ON ci_ledger(status, repo);
+
+CREATE TABLE ci_job_timings (
+  repo TEXT NOT NULL,
+  job_id INTEGER NOT NULL,
+  run_id INTEGER NOT NULL,
+  workflow_path TEXT NOT NULL,
+  workflow_name TEXT NOT NULL,
+  head_sha TEXT NOT NULL,
+  event TEXT NOT NULL,
+  conclusion TEXT,
+  started_at TEXT,
+  completed_at TEXT,
+  runner_class TEXT NOT NULL,
+  billable_minutes INTEGER NOT NULL,
+  PRIMARY KEY (repo, job_id)
+);
+CREATE INDEX ci_job_timings_repo_started ON ci_job_timings(repo, started_at);
+`,
+  },
 ];

@@ -188,6 +188,28 @@ export const configSchema = z.object({
       label: z.string().optional(),
     })
     .prefault({}),
+  ci: z
+    .object({
+      /** Read-only GitHub Actions monitoring; needs a GitHub token. */
+      enabled: z.boolean().default(true),
+      /** Usage, run history, workflow files and advice are read at most this often. */
+      refreshMinutes: z.number().int().min(1).default(15),
+      /** A job queued longer than this counts as blocked by an outage. */
+      queuedOutageMinutes: z.number().int().min(1).default(60),
+      alertPercent: z.array(z.number().int().min(1).max(1000)).default([75, 90, 100]),
+      /** Operator-entered limits per GitHub owner; shown labelled as such. */
+      accounts: z
+        .record(
+          z.string(),
+          z.object({
+            includedMinutes: z.number().nonnegative().optional(),
+            budgetUsd: z.number().nonnegative().optional(),
+            resetDay: z.number().int().min(1).max(28).default(1),
+          }),
+        )
+        .default({}),
+    })
+    .prefault({}),
 });
 
 export type Config = z.infer<typeof configSchema>;

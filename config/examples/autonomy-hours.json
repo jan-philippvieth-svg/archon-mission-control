@@ -14,6 +14,10 @@
     "reserve": { "memMiB": 2048, "cpuCores": 1, "diskMiB": 4096 }
   },
   "billing": { "monthlyUsd": 100, "label": "example subscription" },
+  "ci": {
+    "alertPercent": [75, 90, 100],
+    "accounts": { "example-org": { "includedMinutes": 3000, "resetDay": 1 } }
+  },
   "projects": [
     {
       "codebaseId": "replace-with-archon-codebase-id",

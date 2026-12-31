@@ -15,6 +15,13 @@ describe("configuration", () => {
       createIssues: false,
     });
     expect(config.resources.slots).toEqual({ heavy: 1, medium: 2, light: 2 });
+    expect(config.ci).toEqual({
+      enabled: true,
+      refreshMinutes: 15,
+      queuedOutageMinutes: 60,
+      alertPercent: [75, 90, 100],
+      accounts: {},
+    });
   });
 
   test.each(["/tmp/amc", "/var/tmp/state", "/dev/shm/x", join(tmpdir(), "amc")])(
