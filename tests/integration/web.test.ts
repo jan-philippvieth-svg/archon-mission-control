@@ -48,6 +48,7 @@ const VIEWS = [
   "/management",
   "/developer",
   "/ci",
+  "/pr-hygiene",
   "/operator",
   "/queue",
   "/health",

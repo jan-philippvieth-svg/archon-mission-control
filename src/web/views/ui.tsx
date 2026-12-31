@@ -19,6 +19,7 @@ const NAV: Array<{ href: string; label: string; role: Role }> = [
   { href: "/management", label: "Management", role: "viewer" },
   { href: "/developer", label: "Developer", role: "developer" },
   { href: "/ci", label: "CI & limits", role: "developer" },
+  { href: "/pr-hygiene", label: "PR hygiene", role: "developer" },
   { href: "/operator", label: "Operator", role: "operator" },
   { href: "/queue", label: "Backlog", role: "developer" },
   { href: "/health", label: "Host health", role: "developer" },

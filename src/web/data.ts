@@ -31,6 +31,13 @@ import type {
   RateLimit,
   Repository,
 } from "../github/client.ts";
+import {
+  type AncestrySnapshot,
+  classifyPulls,
+  HYGIENE_REFRESH_MS,
+  hygieneKey,
+  type PrHygiene,
+} from "../github/hygiene.ts";
 import { computeMetrics, costTrend } from "../metrics/metrics.ts";
 import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
 import type { QueueView } from "../orchestrator/planner.ts";
@@ -79,6 +86,15 @@ export interface ProjectRepoData {
   commits: Sourced<Commit[]>;
   issues: Sourced<Issue[]>;
   milestones: Sourced<Milestone[]>;
+}
+
+export interface RepoHygiene {
+  project: Project;
+  repo: string;
+  pulls: Sourced<PullWithChecks[]>;
+  ancestry: Sourced<AncestrySnapshot>;
+  /** Null until the open pull requests were read once. */
+  hygiene: PrHygiene | null;
 }
 
 export interface CiRepo {
@@ -220,6 +236,33 @@ export class ReadModel {
           milestones: this.sourced<Milestone[]>(key("milestones"), src("milestones")),
         };
       });
+  }
+
+  prHygiene(): RepoHygiene[] {
+    return this.projects().flatMap((project) => {
+      const repo = project.repo;
+      if (!repo) return [];
+      const pulls = this.sourced<PullWithChecks[]>(
+        `github:${repo}:pulls`,
+        `GitHub open pull requests ${repo}`,
+      );
+      const ancestry = this.sourced<AncestrySnapshot>(
+        hygieneKey(repo),
+        `GitHub branches and compare ${repo}`,
+        3 * HYGIENE_REFRESH_MS,
+      );
+      const hygiene = pulls.data
+        ? classifyPulls({
+            repo,
+            pulls: pulls.data,
+            ancestry: ancestry.data,
+            blockedChecks: (sha) =>
+              unverifiedForSha(this.app.db, repo, sha).flatMap((e) => e.pendingJobs),
+            now: this.now,
+          })
+        : null;
+      return [{ project, repo, pulls, ancestry, hygiene }];
+    });
   }
 
   ciLedger(statuses?: readonly LedgerStatus[]): LedgerEntry[] {

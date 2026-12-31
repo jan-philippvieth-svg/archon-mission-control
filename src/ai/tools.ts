@@ -2,6 +2,7 @@
 // and pure helpers only; nothing here writes, launches, or calls anything but Archon reads.
 import { z } from "zod";
 import type { RunDetail } from "../archon/types.ts";
+import { STALE_AFTER_DAYS } from "../github/hygiene.ts";
 import { storedAssessment } from "../health/monitor.ts";
 import { billedCost, reportedUsage } from "../metrics/metrics.ts";
 import { readState, timeboxEnd } from "../orchestrator/state.ts";
@@ -615,6 +616,46 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
         lastTickAt: s.lastTickAt,
       },
       sources: [database(ctx)],
+    };
+  }),
+
+  readTool(CONTRACTS.get_pr_hygiene, (ctx, input) => {
+    const inProject = scoped(ctx, input.project);
+    const repos = ctx.model.prHygiene().filter((r) => inProject(r.project.id));
+    const { taken, mapped, page } = paginate(
+      "get_pr_hygiene",
+      repos,
+      input,
+      input.project ?? "",
+      (r) => ({
+        repo: r.repo,
+        project: r.project.id,
+        defaultBranch: untrustedOrNull(r.hygiene?.defaultBranch || null, BUDGET.label),
+        staleAfterDays: STALE_AFTER_DAYS,
+        listTruncated: r.hygiene?.listTruncated ?? false,
+        pulls: (r.hygiene?.pulls ?? []).map((p) => ({
+          number: p.number,
+          title: untrusted(p.title, BUDGET.title),
+          url: p.url,
+          headRef: untrusted(p.headRef, BUDGET.label),
+          headSha: p.headSha,
+          baseRef: untrusted(p.baseRef, BUDGET.label),
+          updatedAt: p.updatedAt,
+          classification: p.classification,
+          action: p.action,
+          recommendation: untrusted(p.recommendation, BUDGET.label),
+          evidence: p.evidence.map((e) => ({
+            check: untrusted(e.check, BUDGET.label),
+            result: untrusted(e.result, BUDGET.text),
+          })),
+          commands: p.commands,
+        })),
+      }),
+    );
+    return {
+      data: { repos: mapped },
+      sources: [database(ctx), ...taken.flatMap((r) => [source(r.pulls), source(r.ancestry)])],
+      page,
     };
   }),
 ]);
