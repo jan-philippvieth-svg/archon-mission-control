@@ -41,6 +41,9 @@ const ALLOWED_HOSTS = [
   /^registry\.npmjs\.org$/,
   /^json-schema\.org$/,
   /^www\.w3\.org$/,
+  /^snapshot\.debian\.org$/,
+  /^host\.docker\.internal$/,
+  /^token\.actions\.githubusercontent\.com$/,
   /^[\w-]+$/, // single-label service names inside compose networks
 ];
 

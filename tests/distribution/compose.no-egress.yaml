@@ -1,0 +1,67 @@
+# SYNTHETIC DEMO DATA. Mission Control and the mock Archon and GitHub on a network without any
+# route outside; used by tests/distribution/no-egress.sh.
+name: amc-no-egress
+
+x-hardened: &hardened
+  image: archon-mission-control:${AMC_VERSION:?set AMC_VERSION}
+  read_only: true
+  tmpfs:
+    - /tmp
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+  networks:
+    - isolated
+
+services:
+  mission-control:
+    <<: *hardened
+    environment:
+      AMC_DEMO: "1"
+      AMC_ARCHON_URL: http://mock-archon:3090
+      AMC_GITHUB_API_URL: http://mock-github:3091
+      AMC_GITHUB_READ_TOKEN: synthetic-no-egress-read-token
+    volumes:
+      - ../../config/examples/synthetic-demo.json:/etc/archon-mission-control/config.json:ro
+    depends_on:
+      mock-archon:
+        condition: service_healthy
+      mock-github:
+        condition: service_healthy
+
+  mock-archon:
+    <<: *hardened
+    command: ["bun", "mocks/serve.ts", "archon"]
+    environment:
+      MOCK_HOST: 0.0.0.0
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3090/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      retries: 10
+
+  mock-github:
+    <<: *hardened
+    command: ["bun", "mocks/serve.ts", "github"]
+    environment:
+      MOCK_HOST: 0.0.0.0
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3091/repos/demo-org/demo-api/pulls').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      retries: 10
+
+networks:
+  isolated:
+    internal: true

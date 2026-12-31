@@ -14,5 +14,5 @@ for path in / /management /developer /ci /operator /queue /health /health/runboo
   echo "ok $path"
 done
 # Mission Control reached the mock Archon through the compose network.
-curl -fsS -b "$jar" "$base/" | grep -q "version 0.13.2" || { echo "Archon not reached"; exit 1; }
+grep -q "version 0.13.2" <<<"$(curl -fsS -b "$jar" "$base/")" || { echo "Archon not reached"; exit 1; }
 echo "compose smoke test passed"
