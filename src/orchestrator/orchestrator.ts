@@ -415,7 +415,8 @@ export class Orchestrator {
         type: "started",
         itemId: item.id,
         runId: run.id,
-        conversationId: run.conversation_id ?? item.conversationId ?? "",
+        // A run carries Archon's database id; launches need the platform id kept on the item.
+        conversationId: item.conversationId ?? "",
       },
       actor,
     );

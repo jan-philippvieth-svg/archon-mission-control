@@ -192,8 +192,10 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
     const conversationId = String(body.conversationId ?? "");
     const codebaseId = conversations.get(conversationId);
     if (codebaseId === undefined) return c.json({ error: "Conversation not found" }, 404);
+    // Archon stores its database id on runs, not the platform id the client sends.
+    const dbId = `db-${conversationId}`;
     const open = state.runs.find(
-      (r) => r.conversation_id === conversationId && !TERMINAL_STATUSES.has(r.status),
+      (r) => r.conversation_id === dbId && !TERMINAL_STATUSES.has(r.status),
     );
     if (open) return c.json({ error: `Conversation has an open run ${open.id}` }, 400);
     const adopt = typeof body.adopt_run_id === "string" ? find(body.adopt_run_id) : undefined;
@@ -205,7 +207,7 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
     state.runs.push({
       id: `run-mc-${String(sequence).padStart(4, "0")}`,
       workflow_name: c.req.param("name"),
-      conversation_id: conversationId,
+      conversation_id: dbId,
       codebase_id: codebaseId,
       codebase_name: syntheticCodebases.find((cb) => cb.id === codebaseId)?.name ?? null,
       status: "running",

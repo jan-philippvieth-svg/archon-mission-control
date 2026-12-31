@@ -71,6 +71,7 @@ describe("launching", () => {
     const item = h.app.queue.item(a);
     expect(item.state).toBe("active");
     expect(item.currentRunId).toMatch(/^run-mc-/);
+    expect(item.conversationId).toBe("conv-mc-1");
 
     await h.app.orchestrator.tick();
     const runPosts = h.archonPosts().filter((p) => p.path.endsWith("/run"));
@@ -315,6 +316,9 @@ describe("queue control never interrupts running work implicitly", () => {
     const relaunch = h.archonPosts().at(-1);
     expect(relaunch?.path).toBe("/api/workflows/demo-implement/run");
     expect((relaunch?.body as { adopt_run_id?: string } | undefined)?.adopt_run_id).toBe(runId);
+    expect((relaunch?.body as { conversationId?: string } | undefined)?.conversationId).toBe(
+      "conv-mc-1",
+    );
   });
 
   test("the queue event history is append-only and records actors", () => {
