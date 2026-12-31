@@ -3,6 +3,7 @@
 
 import type { ArchonRun } from "../archon/types.ts";
 import { TERMINAL_STATUSES } from "../archon/types.ts";
+import { unverifiedForBranch } from "../ci/ledger.ts";
 import type { Config, TaskClass } from "../config/schema.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import { computePriority, type Priority, queueBlockers } from "../queue/priority.ts";
@@ -96,6 +97,26 @@ export function runningWork(db: Db, queue: Queue, config: Config): RunningWork[]
   return work;
 }
 
+/** A done dependency whose pull request head has unverified CI is not finished yet. */
+function externalCiBlockers(
+  db: Db,
+  item: WorkItem,
+  byId: Map<string, WorkItem>,
+  projects: Map<string, Project>,
+): string[] {
+  const blockers: string[] = [];
+  for (const depId of item.dependsOn) {
+    const dep = byId.get(depId);
+    const repo = dep ? projects.get(dep.projectId)?.repo : null;
+    if (dep?.state !== "done" || !dep.branch || !repo) continue;
+    for (const e of unverifiedForBranch(db, repo, dep.branch))
+      blockers.push(
+        `waits for external CI of ${dep.id} "${dep.title}" (${e.headSha.slice(0, 7)}: ${e.reason}, unverified since ${e.firstBlockedAt.slice(0, 10)})`,
+      );
+  }
+  return blockers;
+}
+
 export function buildQueueView(
   db: Db,
   queue: Queue,
@@ -116,6 +137,7 @@ export function buildQueueView(
   const entryFor = (item: WorkItem): QueueEntry => {
     const project = projects.get(item.projectId);
     const blockers = queueBlockers(item, project, byId, now);
+    blockers.push(...externalCiBlockers(db, item, byId, projects));
     if (launching.has(item.id)) blockers.push("launch in progress");
     const workflow = item.workflow ?? project?.workflow ?? "";
     return {

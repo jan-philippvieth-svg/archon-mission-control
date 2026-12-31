@@ -8,6 +8,8 @@ export interface MockGitHub {
   /** Every request received, reads included. */
   requests: Array<{ method: string; path: string }>;
   pulls: Map<string, SyntheticPull[]>;
+  /** Check runs per head SHA, replacing the defaults. */
+  checkRuns: Map<string, Array<{ name: string; status: string; conclusion: string | null }>>;
   ci: MockActions;
   /** Answers matching requests with this status instead of the route, until removed. */
   failures: Array<{
@@ -341,6 +343,7 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
     writes: [],
     requests: [],
     pulls: seedPulls(now()),
+    checkRuns: new Map(),
     ci: freshActions(now),
     failures: [],
     rateLimit: freshRateLimit(now()),
@@ -349,6 +352,7 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
       state.requests.length = 0;
       state.failures.length = 0;
       state.pulls = seedPulls(now());
+      state.checkRuns.clear();
       state.ci = freshActions(now);
       state.rateLimit = freshRateLimit(now());
       issueSeq = 100;
@@ -428,6 +432,8 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
   });
   app.get("/repos/:owner/:repo/commits/:sha/check-runs", (c) => {
     const repo = repoOf(c);
+    const custom = state.checkRuns.get(c.req.param("sha"));
+    if (custom) return c.json({ check_runs: custom });
     const failing = repo.endsWith("demo-web");
     const refused = repo.endsWith("demo-api")
       ? [

@@ -1,4 +1,5 @@
 import type { ArchonRun, RunDetail } from "../../archon/types.ts";
+import { ledgerTarget } from "../../ci/ledger.ts";
 import { billedCost } from "../../metrics/metrics.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import type { CompletionReport } from "../../orchestrator/reports.ts";
@@ -166,7 +167,8 @@ function ProjectCards(props: { model: ReadModel }) {
         const repo = repos.get(p.id);
         const mine = items.filter((i) => i.projectId === p.id);
         const pulls = repo?.pulls.data ?? null;
-        const failing = pulls?.filter((pr) => pr.checks?.some(isFailedCheck)).length ?? null;
+        const failing =
+          pulls?.filter((pr) => pr.checks && checkCounts(pr.checks).failed > 0).length ?? null;
         return (
           <article class="project" aria-label={p.name}>
             <h3>
@@ -384,11 +386,17 @@ function Risks(props: { model: ReadModel }) {
   for (const { project, pulls } of model.repoData()) {
     for (const pr of pulls.data ?? []) {
       const target = `${project.repo}#${pr.number}`;
-      if (pr.checks?.some(isFailedCheck)) risks.push(`CI failing on ${target}`);
+      const counts = pr.checks && checkCounts(pr.checks, model.blockedChecks(project, pr));
+      if (counts?.failed) risks.push(`CI failing on ${target}`);
+      if (counts?.notRun) risks.push(`CI did not run ${counts.notRun} check(s) on ${target}`);
       if (!pr.draft && pr.head.ref.startsWith(governed))
         risks.push(`Governed pull request ${target} is not Draft`);
     }
   }
+  for (const e of model.ciLedger(["unverified"]))
+    risks.push(
+      `CI unverified on ${ledgerTarget(e)} (${e.headSha.slice(0, 7)}): ${e.reason} since ${e.firstBlockedAt.slice(0, 16).replace("T", " ")}`,
+    );
   const stale = [
     model.compat(),
     model.runsSnapshot(),
@@ -409,7 +417,7 @@ function Risks(props: { model: ReadModel }) {
 function Quality(props: { model: ReadModel }) {
   const repos = props.model.repoData();
   const rows = repos.flatMap((r) =>
-    (r.pulls.data ?? []).map((pr) => ({ repo: r.project.repo, pr })),
+    (r.pulls.data ?? []).map((pr) => ({ repo: r.project.repo, project: r.project, pr })),
   );
   if (rows.length === 0)
     return (
@@ -431,14 +439,18 @@ function Quality(props: { model: ReadModel }) {
           </tr>
         </thead>
         <tbody>
-          {rows.map(({ repo, pr }) => (
+          {rows.map(({ repo, project, pr }) => (
             <tr>
               <td>
                 <Ext href={pr.html_url}>{`${repo}#${pr.number}`}</Ext> {pr.title}
               </td>
               <td>{pr.draft ? "draft" : <Pill text="ready" tone="blocked" />}</td>
               <td>
-                <ChecksSummary checks={pr.checks} error={pr.checksError} />
+                <ChecksSummary
+                  checks={pr.checks}
+                  error={pr.checksError}
+                  blocked={props.model.blockedChecks(project, pr)}
+                />
               </td>
             </tr>
           ))}
@@ -451,24 +463,58 @@ function Quality(props: { model: ReadModel }) {
   );
 }
 
-const isFailedCheck = (c: { conclusion: string | null }) =>
-  c.conclusion === "failure" || c.conclusion === "timed_out";
+export interface CheckCounts {
+  passed: number;
+  failed: number;
+  /** Completed without running: cancelled, startup failure, waiting for approval, stale. */
+  notRun: number;
+  /** Named by an unverified ledger entry: GitHub did not run them. */
+  blocked: number;
+  skipped: number;
+  pending: number;
+}
+
+/** Only `success` counts as passed; nothing GitHub did not run ever does. */
+export function checkCounts(
+  checks: ReadonlyArray<{ name?: string; status: string; conclusion: string | null }>,
+  blocked: readonly string[] = [],
+): CheckCounts {
+  const counts: CheckCounts = {
+    passed: 0,
+    failed: 0,
+    notRun: 0,
+    blocked: 0,
+    skipped: 0,
+    pending: 0,
+  };
+  for (const c of checks) {
+    if (c.status !== "completed") counts.pending++;
+    else if (c.conclusion === "success") counts.passed++;
+    else if (c.name !== undefined && blocked.includes(c.name)) counts.blocked++;
+    else if (c.conclusion === "failure" || c.conclusion === "timed_out") counts.failed++;
+    else if (c.conclusion === "skipped" || c.conclusion === "neutral") counts.skipped++;
+    else counts.notRun++;
+  }
+  return counts;
+}
 
 export function ChecksSummary(props: {
-  checks: Array<{ status: string; conclusion: string | null }> | null;
+  checks: Array<{ name: string; status: string; conclusion: string | null }> | null;
   error: string | null;
+  blocked?: readonly string[];
 }) {
   if (props.checks === null)
     return <span class="muted">unavailable: {props.error ?? "not fetched"}</span>;
   if (props.checks.length === 0) return <span class="muted">no checks</span>;
-  const failed = props.checks.filter(isFailedCheck).length;
-  const pending = props.checks.filter((c) => c.status !== "completed").length;
-  const passed = props.checks.length - failed - pending;
+  const n = checkCounts(props.checks, props.blocked);
   return (
     <span>
-      {failed > 0 && <Pill text={`${failed} failed`} tone="failed" />}{" "}
-      {pending > 0 && <Pill text={`${pending} pending`} tone="running" />}{" "}
-      {passed > 0 && <Pill text={`${passed} passed`} tone="completed" />}
+      {n.failed > 0 && <Pill text={`${n.failed} failed`} tone="failed" />}{" "}
+      {n.blocked > 0 && <Pill text={`${n.blocked} blocked`} tone="blocked" />}{" "}
+      {n.notRun > 0 && <Pill text={`${n.notRun} not run`} tone="blocked" />}{" "}
+      {n.pending > 0 && <Pill text={`${n.pending} pending`} tone="running" />}{" "}
+      {n.skipped > 0 && <Pill text={`${n.skipped} skipped`} tone="muted" />}{" "}
+      {n.passed > 0 && <Pill text={`${n.passed} passed`} tone="completed" />}
     </span>
   );
 }
@@ -721,7 +767,11 @@ export function DeveloperPage(props: { ctx: PageContext }) {
                     <span class="muted">
                       {pr.head.ref} → {pr.base.ref} {pr.draft ? "· draft" : "· ready"}
                     </span>{" "}
-                    <ChecksSummary checks={pr.checks} error={pr.checksError} />
+                    <ChecksSummary
+                      checks={pr.checks}
+                      error={pr.checksError}
+                      blocked={model.blockedChecks(r.project, pr)}
+                    />
                   </li>
                 ))}
               </ul>

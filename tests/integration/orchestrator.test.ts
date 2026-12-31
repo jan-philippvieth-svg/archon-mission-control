@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { pullSha } from "../../mocks/github.ts";
+import { listLedger } from "../../src/ci/ledger.ts";
 import { computeMetrics } from "../../src/metrics/metrics.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { beginIntent, openIntents } from "../../src/orchestrator/intents.ts";
@@ -619,5 +621,50 @@ describe("queue blockers", () => {
       h.app.queue.apply({ type: "addDependency", itemId: a, dependsOn: a }, operator),
     ).toThrow();
     expect(h.app.queue.item(a).dependsOn).toEqual([]);
+  });
+});
+
+describe("external CI", () => {
+  const branch = "archon/task-validate-headers";
+  const completed = [
+    { name: "lint", status: "completed", conclusion: "success" },
+    { name: "e2e", status: "completed", conclusion: "failure" },
+  ];
+
+  test("a paused item whose PR head has unverified CI stays in waiting_external_ci after its checks complete", async () => {
+    const h = harness();
+    h.github.checkRuns.set(pullSha(41), completed);
+    const id = createItem(h, "Validate headers", "cb-demo-api", { branch });
+    enable(h);
+    await h.app.orchestrator.tick();
+    const run = h.archon.runs.find((r) => r.id === h.app.queue.item(id).currentRunId);
+    if (!run) throw new Error("not launched");
+    run.status = "paused";
+    await h.app.orchestrator.tick();
+    expect(listLedger(h.app.db).map((e) => e.status)).toEqual(["unverified"]);
+    expect(h.app.queue.item(id).phase).toBe("waiting_external_ci");
+
+    const blockedRun = listLedger(h.app.db)[0]?.blockedRunId as number;
+    h.advance(60_000);
+    h.github.ci.rerun(blockedRun, [{ name: "e2e", conclusion: "success" }]);
+    await h.app.orchestrator.tick();
+    expect(h.app.queue.item(id).phase).toBe("local_dev");
+  });
+
+  test("a dependent item waits while its done dependency's CI is unverified", async () => {
+    const h = harness();
+    const a = createItem(h, "Validate headers", "cb-demo-api", { branch });
+    const b = createItem(h, "Document headers", "cb-demo-docs", {
+      taskClass: "light",
+      dependsOn: [a],
+    });
+    enable(h, 600);
+    expect((await h.app.orchestrator.tick()).launched).toBe(a);
+    const runId = h.app.queue.item(a).currentRunId as string;
+    await h.archon.app.request(`/__mock/runs/${runId}/finish`, { method: "POST", body: "{}" });
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    expect(h.app.queue.item(a).state).toBe("done");
+    const blocked = h.app.orchestrator.view().entries.find((e) => e.item.id === b);
+    expect(blocked?.blockers.join()).toContain(`waits for external CI of ${a}`);
   });
 });

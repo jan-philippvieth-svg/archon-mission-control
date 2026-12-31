@@ -3,8 +3,8 @@
 // GitHub; what it learns goes to the ledger, snapshots, decisions and the audit log.
 import type { Config } from "../config/schema.ts";
 import {
-  GitHubError,
   type GitHubClient,
+  GitHubError,
   type Job,
   type Repository,
   type WorkflowRun,
@@ -499,7 +499,7 @@ export class CiMonitor {
            FROM ci_job_timings WHERE repo = ? AND workflow_path = ? AND started_at IS NOT NULL AND completed_at IS NOT NULL`,
         )
         .all(repo, w.path))
-        (jobMinutes[row.job_name] ??= []).push(row.minutes);
+        jobMinutes[row.job_name] = [...(jobMinutes[row.job_name] ?? []), row.minutes];
       return adviseWorkflow({
         repo,
         path: w.path,

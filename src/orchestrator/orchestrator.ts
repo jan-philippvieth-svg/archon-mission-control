@@ -5,6 +5,7 @@ import type { ArchonClient } from "../archon/client.ts";
 import { ArchonError } from "../archon/client.ts";
 import { actionAvailable, type CompatReport, type OperationId } from "../archon/compat.ts";
 import type { ArchonRun, AttentionItem } from "../archon/types.ts";
+import { unverifiedForSha } from "../ci/ledger.ts";
 import type { CiMonitor } from "../ci/monitor.ts";
 import type { Config } from "../config/schema.ts";
 import type { GitHubClient } from "../github/client.ts";
@@ -665,7 +666,12 @@ export class Orchestrator {
       const pulls =
         getSnapshot<PullWithChecks[]>(this.d.db, `github:${project.repo}:pulls`)?.data ?? [];
       const pull = pulls.find((p) => p.head.ref === item.branch);
-      if (pull?.checks?.some((c) => c.status !== "completed")) phase = "waiting_external_ci";
+      if (
+        pull &&
+        (pull.checks?.some((c) => c.status !== "completed") ||
+          unverifiedForSha(this.d.db, project.repo, pull.head.sha).length > 0)
+      )
+        phase = "waiting_external_ci";
     }
     if (phase !== item.phase)
       this.d.queue.lifecycle({ type: "phase", itemId: item.id, phase }, ORCHESTRATOR);

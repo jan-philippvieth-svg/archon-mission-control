@@ -6,6 +6,7 @@ import type { WorkItem } from "../../src/queue/queue.ts";
 import { admit, type Candidate, type RunningWork } from "../../src/scheduler/admission.ts";
 import { conflicts, globsOverlap } from "../../src/scheduler/conflicts.ts";
 import { estimate } from "../../src/scheduler/estimate.ts";
+import { checkCounts } from "../../src/web/views/dashboard.tsx";
 import { simulatedSample } from "../fixtures/harness.ts";
 
 const config = parseConfig({});
@@ -236,5 +237,31 @@ describe("estimates", () => {
     expect(e.runtimeMin).toEqual({ value: 43, basis: "measured (2 runs)" });
     expect(e.tokens.basis).toBe("measured (1 run)");
     expect(e.memMiB.basis).toBe("estimate (config, medium)");
+  });
+});
+
+describe("CI check counts", () => {
+  test("cancelled, startup_failure, action_required, stale or blocked checks never count as passed", () => {
+    const check = (name: string, conclusion: string | null, status = "completed") => ({
+      name,
+      status,
+      conclusion,
+    });
+    expect(
+      checkCounts(
+        [
+          check("lint", "success"),
+          check("test", "failure"),
+          check("e2e", "failure"),
+          check("a", "cancelled"),
+          check("b", "startup_failure"),
+          check("c", "action_required"),
+          check("d", "stale"),
+          check("docs", "skipped"),
+          check("build", null, "queued"),
+        ],
+        ["e2e"],
+      ),
+    ).toEqual({ passed: 1, failed: 1, notRun: 4, blocked: 1, skipped: 1, pending: 1 });
   });
 });

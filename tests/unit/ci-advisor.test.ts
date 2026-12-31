@@ -43,7 +43,9 @@ describe("CI efficiency advisor", () => {
       "heavy-job-every-commit",
       "redundant-sha-runs",
     ]);
-    expect(advice.recommendations[0]?.evidence).toContain("1 commit(s) in the history ran from both events");
+    expect(advice.recommendations[0]?.evidence).toContain(
+      "1 commit(s) in the history ran from both events",
+    );
     expect(advice.recommendations[3]?.evidence).toContain("e2e (median 12.0 min)");
   });
 

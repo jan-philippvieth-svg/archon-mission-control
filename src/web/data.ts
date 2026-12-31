@@ -3,6 +3,7 @@
 import type { App } from "../app.ts";
 import type { CompatReport } from "../archon/compat.ts";
 import type { ArchonRun, AttentionItem } from "../archon/types.ts";
+import { type LedgerEntry, type LedgerStatus, listLedger, unverifiedForSha } from "../ci/ledger.ts";
 import type { Commit, Issue, Milestone } from "../github/client.ts";
 import { computeMetrics, costTrend } from "../metrics/metrics.ts";
 import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
@@ -163,6 +164,16 @@ export class ReadModel {
           milestones: this.sourced<Milestone[]>(key("milestones"), src("milestones")),
         };
       });
+  }
+
+  ciLedger(statuses?: readonly LedgerStatus[]): LedgerEntry[] {
+    return listLedger(this.app.db, { statuses }).filter((e) => this.canSee(e.projectId));
+  }
+
+  /** Check names GitHub did not run on this pull request's head, per the ledger. */
+  blockedChecks(project: Project, pull: Pick<PullWithChecks, "head">): string[] {
+    if (!project.repo) return [];
+    return unverifiedForSha(this.app.db, project.repo, pull.head.sha).flatMap((e) => e.pendingJobs);
   }
 
   private decisionVisible(d: Decision): boolean {
