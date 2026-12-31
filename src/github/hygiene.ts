@@ -38,7 +38,6 @@ export interface AncestrySnapshot {
   compares: Record<string, CompareOutcome>;
   /** `number:headSha` of every open PR when this was evaluated. */
   heads: string;
-  evaluatedAt: string;
 }
 
 export interface Evidence {
@@ -87,7 +86,7 @@ function headsSignature(pulls: readonly PullWithChecks[]): string {
 
 /**
  * Re-reads branch tips and compares new tip/head pairs when the open PR heads changed or the last
- * evaluation is older than HYGIENE_REFRESH_MS. A failed compare is kept per pair; a failed branch
+ * attempt is older than HYGIENE_REFRESH_MS. A failed compare is kept per pair; a failed branch
  * read fails the refresh and leaves the last good snapshot marked with the error.
  */
 export async function refreshHygiene(
@@ -104,10 +103,9 @@ export async function refreshHygiene(
   const last = prev?.data;
   if (
     last &&
-    !prev.error &&
     last.heads === heads &&
     last.defaultBranch === defaultBranch &&
-    now - Date.parse(last.evaluatedAt) < HYGIENE_REFRESH_MS
+    now - Date.parse(prev.attemptedAt) < HYGIENE_REFRESH_MS
   )
     return;
   const source = `GitHub branches and compare ${repo}`;
@@ -118,7 +116,8 @@ export async function refreshHygiene(
     const compares: Record<string, CompareOutcome> = {};
     for (const p of pulls) {
       for (const branch of new Set([p.base.ref, defaultBranch])) {
-        const tip = tips[branch] as string;
+        const tip = tips[branch];
+        if (!tip) continue;
         const k = pairKey(tip, p.head.sha);
         if (compares[k]) continue;
         const known = last?.compares[k];
@@ -138,7 +137,6 @@ export async function refreshHygiene(
       tips,
       compares,
       heads,
-      evaluatedAt: new Date(now).toISOString(),
     };
     putSnapshot(db, key, source, { data }, now);
   } catch (err) {
@@ -182,7 +180,7 @@ export function classifyPulls(input: ClassifyInput): PrHygiene {
       (q) => q.number !== p.number && q.base.ref === p.head.ref && p.head.repo?.full_name === repo,
     );
     for (const q of children)
-      evidence.push({ check: `stack`, result: `#${q.number} targets this branch` });
+      evidence.push({ check: "stack", result: `#${q.number} targets this branch` });
     if (children.length)
       add({
         cls: "stacked-base",
@@ -208,10 +206,10 @@ export function classifyPulls(input: ClassifyInput): PrHygiene {
     }
 
     if (!ancestry) evidence.push({ check: "ancestry", result: "not evaluated yet" });
-    for (const branch of new Set([p.base.ref, defaultBranch].filter(Boolean))) {
+    const branches = ancestry ? new Set([p.base.ref, ancestry.defaultBranch]) : [];
+    for (const branch of branches) {
       const tip = ancestry?.tips[branch];
       const cmp = compareOf(branch, sha);
-      if (!ancestry) break;
       if (!tip || !cmp) {
         evidence.push({ check: `compare ${branch}...${short(sha)}`, result: "not evaluated yet" });
         continue;

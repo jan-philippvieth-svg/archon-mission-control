@@ -74,7 +74,6 @@ function ancestry(
       Object.entries(compares).map(([k, v]) => [k.includes("...") ? k : `${MAIN}...${k}`, v]),
     ),
     heads: "",
-    evaluatedAt: new Date(NOW).toISOString(),
   };
 }
 
