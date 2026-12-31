@@ -154,7 +154,7 @@ function tlsCheck(config: Config, env: NodeJS.ProcessEnv): Check {
   );
 }
 
-function cookieCheck(config: Config): Check {
+function cookieCheck(config: Config, env: NodeJS.ProcessEnv): Check {
   const host = publicHost(config) ?? "localhost";
   const viaOverlay = sessionCookieOptions(
     config,
@@ -170,7 +170,9 @@ function cookieCheck(config: Config): Check {
     return check(
       "expose.cookie",
       "warn",
-      `the session cookie is Secure, but without the __Host- prefix: server.trustedProxies does not include ${OVERLAY_PEER} (the overlay's Caddy)`,
+      env.AMC_HTTPS_OVERLAY === "on"
+        ? `the session cookie is Secure, but without the __Host- prefix: server.trustedProxies does not include ${OVERLAY_PEER} (the overlay's Caddy)`
+        : "the session cookie is Secure; it gets the __Host- prefix only when your proxy's address is in server.trustedProxies and the proxy sends X-Forwarded-Proto: https",
     );
   return check(
     "expose.cookie",
@@ -366,7 +368,7 @@ export async function runExposeCheck(opts: ExposeOptions): Promise<ExposeReport>
   const checks = [
     await run("expose.config", () => configCheck(config)),
     await run("expose.tls", () => tlsCheck(config, env)),
-    await run("expose.cookie", () => cookieCheck(config)),
+    await run("expose.cookie", () => cookieCheck(config, env)),
     await run("expose.routes", () => routesCheck(config)),
     await run("expose.scopes", () => scopesCheck(config, now)),
     await run("expose.rate-limits", () => rateLimitsCheck(config, env)),

@@ -119,6 +119,10 @@ describe("amc expose-check", () => {
   test("a missing trusted proxy, a public dashboard or a mismatched host is reported", async () => {
     const noProxy = await runExposeCheck({ config: prepared({ server: {} }), env: OVERLAY_ENV });
     expect(statusOf(noProxy)["expose.cookie"]).toBe("warn");
+    const ownProxy = await runExposeCheck({ config: prepared({ server: {} }), env: {} });
+    const cookie = ownProxy.checks.find((c) => c.id === "expose.cookie");
+    expect(cookie?.status).toBe("warn");
+    expect(cookie?.summary).not.toContain("Caddy");
     const exposed = await runExposeCheck({
       config: prepared(),
       env: { ...OVERLAY_ENV, AMC_PUBLISH_ADDRESS: "0.0.0.0" },
