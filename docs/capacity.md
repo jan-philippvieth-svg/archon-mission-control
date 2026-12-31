@@ -167,8 +167,8 @@ hours. With autonomy disabled nothing starts on its own.
 The **Capacity & strategy** page (developer role) shows each window with its source, freshness,
 used share and reset countdown, a forecast per window (burn rate from the oldest to the latest
 reading of the current period, projected use at the reset, when it would run out, demand reserved
-and queued, and how many queued items fit), the verdict and reasons for every queued item you can see, Actions
-minutes, host headroom and a log of capacity decisions, mode changes and manual entries. Operators
+and queued, and how many queued items fit after running work and the mode's reserve), the verdict
+and reasons for every queued item you can see, Actions minutes, host headroom and a log of capacity decisions, mode changes and manual entries. Operators
 who see every realm also get the mode selector and the manual entry form. Assistants read the same
 through the read-only `get_capacity` tool.
 
@@ -176,4 +176,4 @@ The forecast measures a burn rate only from readings of the current period at le
 apart; closer readings would turn a small change into an absurd rate, so the page shows
 "insufficient data" for the rate, the projection and the exhaustion time instead. The projection
 never exceeds 100 %: a window that would run out before its reset shows when, and that time is
-always ahead.
+always ahead; a window already at 100 % shows "exhausted now".

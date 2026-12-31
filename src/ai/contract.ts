@@ -512,7 +512,7 @@ export const CONTRACTS = {
           exhaustsAt: iso.nullable(),
           reservedPercent: z.number(),
           queuedPercent: z.number(),
-          fitBeforeReset: z.number().int(),
+          fitBeforeReset: z.number().int().nullable(),
         }),
       ),
       items: z.array(

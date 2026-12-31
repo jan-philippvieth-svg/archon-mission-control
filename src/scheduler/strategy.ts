@@ -88,6 +88,12 @@ export function inFlightReserve(running: RunningWork[], window: QuotaWindowConfi
     .reduce((sum, r) => sum + window.demandPercent[r.taskClass], 0);
 }
 
+/** The share each mode keeps free in a window; balanced paces below the maximize reserve. */
+export function modeReservePercent(mode: StrategyMode, config: Config): number {
+  const s = config.quota.strategy;
+  return mode === "conservative" ? s.conservativeReservePercent : s.maximizeReservePercent;
+}
+
 const pct = (v: number) => `${Math.round(v * 10) / 10}%`;
 
 interface Outcome {

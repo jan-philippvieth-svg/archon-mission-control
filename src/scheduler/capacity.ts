@@ -401,8 +401,11 @@ export interface WindowForecast {
   exhaustsAt: string | null;
   reservedPercent: number;
   queuedPercent: number;
-  /** Queued items, in priority order, whose demand fits before the reset after the reserve. */
-  fitBeforeReset: number;
+  /**
+   * Queued items, in priority order, whose demand fits before the reset after running work and
+   * the mode's reserve; null while the used share is unknown.
+   */
+  fitBeforeReset: number | null;
 }
 
 /** Readings closer together than this give no burn rate: a small change would read as a huge one. */
@@ -433,6 +436,7 @@ export function forecastWindow(
   config: Config,
   w: WindowState,
   reservedPercent: number,
+  keepPercent: number,
   queuedDemands: number[],
   now: number,
 ): WindowForecast {
@@ -451,12 +455,15 @@ export function forecastWindow(
     const at = rate > 0 ? now + ((100 - used) / rate) * 3_600_000 : null;
     if (at !== null && at < resetMs) exhaustsAt = new Date(at).toISOString();
   }
-  let room = w.usedPercent === null ? 0 : 100 - w.usedPercent - reservedPercent;
-  let fit = 0;
-  for (const d of queuedDemands) {
-    if (d > room) break;
-    room -= d;
-    fit += 1;
+  let fit: number | null = null;
+  if (used !== null) {
+    let room = 100 - used - reservedPercent - keepPercent;
+    fit = 0;
+    for (const d of queuedDemands) {
+      if (d > room) break;
+      room -= d;
+      fit += 1;
+    }
   }
   return {
     windowId: w.id,

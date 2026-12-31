@@ -623,6 +623,10 @@ describe("capacity & strategy", () => {
     expect(after).toContain("quota.manual-entry five-hour (ok) — used 42, resetAt");
     expect(after).toContain("insufficient data (needs two readings");
     expect(after).not.toContain("no data (");
+
+    await ops.post("/actions/quota", { windowId: "five-hour", used: "100", csrf: opsCsrf });
+    const exhausted = await (await ops.get("/capacity")).text();
+    expect(exhausted).toContain("<td>exhausted now</td>");
   });
 
   test("without quota windows the panel says the mode holds no AI work", async () => {
