@@ -11,3 +11,6 @@ test-results/
 playwright-report/
 screenshots-out/
 .amc-tmp/
+backups/
+.amc-state/
+mission-control.config.json

@@ -7,3 +7,7 @@ dist
 test-results
 playwright-report
 screenshots-out
+backups
+.amc-state
+.amc-tmp
+mission-control.config.json
