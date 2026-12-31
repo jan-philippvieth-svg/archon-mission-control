@@ -152,6 +152,18 @@ jobs:
         run: docker run --rm -v "$PWD:/src:ro" -w /src "$BUSYBOX" sh tests/deploy/run.sh
       - name: deploy script tests in dash
         run: docker run --rm -v "$PWD:/src:ro" -w /src --entrypoint sh "$BUN_BASE" tests/deploy/run.sh
+      - name: HTTPS overlay (compose config, caddy validate; synthetic values)
+        env:
+          CADDY: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+          AMC_PUBLIC_HOST: mission-control.example.com
+          AMC_CONSENT_USER: synthetic
+        run: |
+          AMC_CONSENT_PASSWORD_HASH=$(printf 'synthetic\n' | docker run --rm -i "$CADDY" caddy hash-password | tr -d '\n' | base64 -w0)
+          export AMC_CONSENT_PASSWORD_HASH
+          docker compose -f compose.yaml -f compose.https.yaml config --quiet
+          docker run --rm -e AMC_PUBLIC_HOST -e AMC_CONSENT_USER -e AMC_CONSENT_PASSWORD_HASH \
+            -v "$PWD/deploy/https/Caddyfile:/etc/caddy/Caddyfile:ro" "$CADDY" \
+            caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
 
   compose-smoke:
     name: docker compose smoke test (synthetic data)

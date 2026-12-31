@@ -22,12 +22,11 @@ run() {
   fi
 }
 
+# compose.https.yaml (public HTTPS, docs/https-exposure.md) joins only with AMC_HTTPS_OVERLAY=on.
 compose() {
-  if [ "$BUILD" = 1 ]; then
-    docker compose --project-directory "$ROOT" -f "$ROOT/compose.yaml" -f "$ROOT/compose.build.yaml" "$@"
-  else
-    docker compose --project-directory "$ROOT" -f "$ROOT/compose.yaml" "$@"
-  fi
+  [ "$(env_get AMC_HTTPS_OVERLAY)" = on ] && set -- -f "$ROOT/compose.https.yaml" "$@"
+  [ "$BUILD" = 1 ] && set -- -f "$ROOT/compose.build.yaml" "$@"
+  docker compose --project-directory "$ROOT" -f "$ROOT/compose.yaml" "$@"
 }
 
 require_docker() {

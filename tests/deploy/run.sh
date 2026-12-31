@@ -15,7 +15,7 @@ export PATH STUB_LOG
 
 B="$WORK/bundle"
 mkdir -p "$B/config/examples"
-cp "$REPO/compose.yaml" "$REPO/compose.build.yaml" "$REPO/.env.example" "$B/"
+cp "$REPO/compose.yaml" "$REPO/compose.build.yaml" "$REPO/compose.https.yaml" "$REPO/.env.example" "$B/"
 cp "$REPO/config/examples/quickstart.json" "$B/config/examples/"
 cp -R "$REPO/deploy" "$B/deploy"
 printf '1.2.3-test\n' >"$B/VERSION"
@@ -172,6 +172,18 @@ check $? "restore --dry-run changes nothing"
 printf 'x' >>"$backup"
 ! script restore "$backup" --yes 2>/dev/null >/dev/null && ! mutating
 check $? "restore refuses a backup that fails its checksum"
+
+# --- public HTTPS overlay -----------------------------------------------------------------
+! logged "compose.https.yaml"
+check $? "with the default .env no docker call includes the HTTPS overlay"
+grep -q "^AMC_HTTPS_OVERLAY=off$" "$B/.env" && grep -q "^AMC_HTTPS_PUBLISH_ADDRESS=127.0.0.1$" "$B/.env"
+check $? "install keeps the HTTPS overlay off and its ports on loopback"
+sed 's/^AMC_HTTPS_OVERLAY=off$/AMC_HTTPS_OVERLAY=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
+reset_log
+STUB_RUNNING=1 script update --version 3.0.0 >/dev/null
+logged "compose.yaml -f $B/compose.https.yaml up"
+check $? "AMC_HTTPS_OVERLAY=on adds the overlay after compose.yaml"
+sed 's/^AMC_HTTPS_OVERLAY=on$/AMC_HTTPS_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
 
 # --- uninstall ------------------------------------------------------------------------------
 backups_before=$(find "$B/backups" -type f | wc -l)

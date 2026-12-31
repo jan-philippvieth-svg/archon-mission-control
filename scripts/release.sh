@@ -10,8 +10,8 @@ OUT="$ROOT/dist/release"
 BUNDLE_ONLY=0
 SYFT_IMAGE=anchore/syft:v1.58.0@sha256:1be4f32a53fdf0e20751603b88a26853044648089a017cc5cad7f5778a9fda03
 BUNDLE_FILES=(
-  compose.yaml .env.example deploy config/examples docs/quickstart.md
-  docs/enterprise-installation.md README.md LICENSE THIRD_PARTY_LICENSES.md
+  compose.yaml compose.https.yaml .env.example deploy config/examples docs/quickstart.md
+  docs/enterprise-installation.md docs/https-exposure.md README.md LICENSE THIRD_PARTY_LICENSES.md
 )
 
 while [ $# -gt 0 ]; do
