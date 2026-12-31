@@ -42,6 +42,7 @@ function ModeForms(props: { ctx: PageContext }) {
           </span>
         )}
       </p>
+      {summary.pausedBy && <p class="muted">Paused: {summary.pausedBy}</p>}
       {s.mode !== "disabled" && (
         <Form ctx={ctx} action="/actions/mode" class="inline">
           <input type="hidden" name="mode" value="disabled" />
@@ -137,8 +138,9 @@ function StopForms(props: { ctx: PageContext }) {
         </Form>
       )}
       <p class="muted">
-        The emergency stop blocks every Archon action. It does not stop runs already in Archon; that
-        is a separate, confirmed step:
+        The emergency stop stops Mission Control starting runs and enforcing Drafts on its own;
+        operator answers on Decisions still go through. It does not stop runs already in Archon;
+        that is a separate, confirmed step:
       </p>
       <Form ctx={ctx} action="/actions/orchestrator" class="inline">
         <input type="hidden" name="type" value="cancelLaunchedRuns" />

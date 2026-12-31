@@ -19,7 +19,9 @@ service restarted, a mode it no longer allows stays inactive and a longer time b
 In every mode at most one new run starts per tick, and only an item the scheduler admits.
 "Refresh and evaluate now" runs a tick immediately.
 
-**Emergency stop** blocks every Archon action until you clear it. It does not stop runs that are
+**Emergency stop** stops Mission Control starting runs and enforcing Drafts on its own until you
+clear it; an operator's Approve, Reject, Answer, Resume or Abandon on Decisions still goes
+through. It does not stop runs that are
 already in Archon; "Cancel launched runs" is a separate, confirmed step that cancels the runs
 Mission Control started (their worktrees and branches stay, and the items are paused so the next
 launch adopts their work).

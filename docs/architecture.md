@@ -64,7 +64,8 @@ re-sent blindly), sync items with their runs, raise decisions for gates, dead ow
 runs, apply Draft rules, then — only if autonomy is active — launch at most one admitted item.
 Modes: `disabled` (default), `timeboxed` (≤ `autonomy.maxTimeboxHours`, reverts to disabled),
 `hours` and `continuous` (both explicitly confirmed), limited to `autonomy.allowedModes`. The
-emergency stop blocks all Archon actions.
+emergency stop halts launches and Draft enforcement; operator actions on Decisions still go
+through.
 
 **D6 — Admission.** See [resources](resources.md).
 
