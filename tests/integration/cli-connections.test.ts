@@ -114,6 +114,38 @@ describe("amc connection", () => {
     ).toBe(2);
   });
 
+  test("--scope accepts a project name and refuses an ambiguous one", async () => {
+    const { amc, open } = instance();
+    const byName = await amc(
+      ...create,
+      "--transport",
+      "stdio",
+      ...["--scope", "demo-api", "--scope", "DEMO-API", "--scope", "cb-demo-docs"],
+    );
+    expect(byName.code).toBe(0);
+    const app = open();
+    const auth = authenticateBearer(app.db, app.config, byName.stdout.trim(), "stdio", app.clock());
+    if (!auth.ok) throw new Error(auth.reason);
+    expect(auth.connection.scopes).toEqual(["cb-demo-api", "cb-demo-docs"]);
+    app.db.close();
+
+    const unknown = await amc(...create, "--transport", "stdio", "--scope", "nothing");
+    expect(unknown.code).toBe(1);
+    expect(unknown.stderr).toContain("unknown project nothing");
+
+    const twins = instance({
+      projects: [
+        ...SYNTHETIC_PROJECTS,
+        { codebaseId: "cb-demo-api-2", name: "Demo-API", workflow: "demo-implement" },
+      ],
+    });
+    const ambiguous = await twins.amc(...create, "--transport", "stdio", "--scope", "demo-api");
+    expect(ambiguous.code).toBe(1);
+    expect(ambiguous.stderr).toContain(
+      "ambiguous project demo-api: matches cb-demo-api, cb-demo-api-2",
+    );
+  });
+
   test("token auth acts as a named operator who sees every scoped project", async () => {
     const user = (name: string, role: string, realms: string[]) => ({
       name,

@@ -140,6 +140,35 @@ function combinationError(c: z.output<typeof newConnectionSchema>, config: Confi
 }
 
 /**
+ * Resolves each `--scope` value to a codebase id: an exact codebase id, or a project name
+ * compared case-insensitively. A value matching no project, or more than one, is refused.
+ */
+export function resolveScopes(
+  values: string[],
+  projects: { codebaseId: string; name: string }[],
+): string[] {
+  const ids = values.map((value) => {
+    const matches = [
+      ...new Set(
+        projects
+          .filter((p) => p.codebaseId === value || p.name.toLowerCase() === value.toLowerCase())
+          .map((p) => p.codebaseId),
+      ),
+    ];
+    if (matches.length === 0)
+      throw new ConnectionError(
+        `unknown project ${value}; pass a codebase id or project name you can see`,
+      );
+    if (matches.length > 1)
+      throw new ConnectionError(
+        `ambiguous project ${value}: matches ${matches.join(", ")}; pass the codebase id`,
+      );
+    return matches[0] as string;
+  });
+  return [...new Set(ids)];
+}
+
+/**
  * Creates a connection for projects the creating operator sees; the secret is returned once and
  * never stored.
  */
