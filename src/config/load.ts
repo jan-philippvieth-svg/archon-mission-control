@@ -21,7 +21,7 @@ const SECRET_ENV = {
   sessionSecret: "AMC_SESSION_SECRET",
 } as const satisfies Record<keyof Secrets, string>;
 
-function readSecret(env: NodeJS.ProcessEnv, name: string): string | undefined {
+export function readSecret(env: NodeJS.ProcessEnv, name: string): string | undefined {
   const file = env[`${name}_FILE`];
   if (file) return readFileSync(file, "utf8").trim() || undefined;
   return env[name] || undefined;

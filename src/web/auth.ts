@@ -13,6 +13,8 @@ export interface User {
   role: Role;
   /** Realms the user may see; `all` in local mode, where the single user owns the instance. */
   realms: string[] | "all";
+  /** Narrows the realm-visible projects further; AI connections carry their project scopes here. */
+  projects?: string[];
 }
 
 export const SESSION_COOKIE = "amc_session";
@@ -28,9 +30,12 @@ export function operatorActor(user: User): Actor {
 
 /** Codebase ids of configured projects the user may see; `null` when the user sees every project. */
 export function visibleProjectIds(user: User, config: Config): string[] | null {
-  if (user.realms === "all") return null;
-  const realms = user.realms;
-  return config.projects.filter((p) => realms.includes(p.realm)).map((p) => p.codebaseId);
+  const { realms, projects } = user;
+  if (realms === "all" && !projects) return null;
+  return config.projects
+    .filter((p) => realms === "all" || realms.includes(p.realm))
+    .filter((p) => !projects || projects.includes(p.codebaseId))
+    .map((p) => p.codebaseId);
 }
 
 export function sha256Hex(value: string): string {

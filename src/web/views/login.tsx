@@ -1,4 +1,4 @@
-export function LoginPage(props: { error?: string; demo: boolean }) {
+export function LoginPage(props: { error?: string; demo: boolean; next: string }) {
   return (
     <html lang="en">
       <head>
@@ -16,6 +16,7 @@ export function LoginPage(props: { error?: string; demo: boolean }) {
         <main id="main" class="login">
           <h1>Archon Mission Control</h1>
           <form method="post" action="/login" class="stack card">
+            <input type="hidden" name="next" value={props.next} />
             <label>
               Access token
               <input type="password" name="token" required autocomplete="current-password" />

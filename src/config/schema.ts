@@ -222,6 +222,23 @@ export const configSchema = z.object({
         .default({}),
     })
     .prefault({}),
+  ai: z
+    .object({
+      http: z
+        .object({
+          /** `external` accepts the `publicUrl` host as well as loopback; only a reviewed configuration change sets it. */
+          exposure: z.enum(["loopback", "external"]).default("loopback"),
+          /** Address assistants reach the server at; enables OAuth for remote connections. */
+          publicUrl: z.string().url().optional(),
+          /** Browser origins allowed to call the AI endpoints; requests with any other Origin are refused. */
+          allowedOrigins: z.array(z.string().url()).default([]),
+        })
+        .prefault({}),
+      maxConnectionDays: z.number().int().min(1).max(365).default(90),
+      /** Tool calls per connection and minute. */
+      rateLimitPerMinute: z.number().int().min(1).max(600).default(60),
+    })
+    .prefault({}),
 });
 
 export type Config = z.infer<typeof configSchema>;

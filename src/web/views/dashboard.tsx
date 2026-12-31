@@ -3,8 +3,8 @@ import { ledgerTarget } from "../../ci/ledger.ts";
 import { billedCost } from "../../metrics/metrics.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import type { CompletionReport } from "../../orchestrator/reports.ts";
-import { type OrchestratorState, readState, timeboxEnd } from "../../orchestrator/state.ts";
-import type { ReadModel, Sourced, StoredRun } from "../data.ts";
+import { readState } from "../../orchestrator/state.ts";
+import { autonomySummary, type ReadModel, type Sourced, type StoredRun } from "../data.ts";
 import {
   BarChart,
   Card,
@@ -60,42 +60,6 @@ function RunCounts(props: { runs: Sourced<ArchonRun[]> }) {
       <SourceNote s={props.runs} />
     </>
   );
-}
-
-function activeModeLabel(s: OrchestratorState, maxTimeboxHours: number): string {
-  switch (s.mode) {
-    case "disabled":
-      return "Autonomy disabled";
-    case "timeboxed": {
-      const until = timeboxEnd(s, maxTimeboxHours);
-      return `Time-boxed until ${until === null ? "?" : new Date(until).toISOString()}`;
-    }
-    case "hours":
-      return "Operating hours";
-    case "continuous":
-      return `Continuous (confirmed by ${s.modeSetBy ?? "operator"})`;
-  }
-}
-
-export function autonomySummary(model: ReadModel): {
-  label: string;
-  tone: string;
-  pausedBy?: string;
-} {
-  const s = readState(model.app.db);
-  const config = model.app.config;
-  if (s.emergencyStop)
-    return { label: `EMERGENCY STOP — ${s.stopReason ?? "engaged"}`, tone: "failed" };
-  if (config.access.readOnly)
-    return { label: "Read-only instance — autonomy inactive", tone: "muted" };
-  if (s.mode === "disabled") return { label: "Autonomy disabled", tone: "muted" };
-  const label = activeModeLabel(s, config.autonomy.maxTimeboxHours);
-  const paused = config.autonomy.allowedModes.includes(s.mode)
-    ? model.app.orchestrator.launchBlockers()[0]
-    : `${s.mode} mode is not allowed by autonomy.allowedModes`;
-  return paused
-    ? { label: `${label} — paused`, tone: "paused", pausedBy: paused }
-    : { label, tone: "running" };
 }
 
 function HealthSummary(props: { model: ReadModel }) {

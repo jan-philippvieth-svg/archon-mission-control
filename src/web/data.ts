@@ -1,5 +1,6 @@
 // What the views read, filtered to the projects the signed-in user may see. Nothing outside
 // the user's realms leaves this module, so views cannot leak it by accident.
+import { getConnection, manageableBy } from "../ai/connections.ts";
 import type { App } from "../app.ts";
 import type { CompatReport } from "../archon/compat.ts";
 import type { ArchonRun, AttentionItem } from "../archon/types.ts";
@@ -35,6 +36,7 @@ import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
 import type { QueueView } from "../orchestrator/planner.ts";
 import type { PullWithChecks } from "../orchestrator/poller.ts";
 import { type CompletionReport, getReport, listReports } from "../orchestrator/reports.ts";
+import { type OrchestratorState, readState, timeboxEnd } from "../orchestrator/state.ts";
 import type { Project } from "../queue/queue.ts";
 import { type AuditEntry, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
@@ -417,6 +419,8 @@ export class ReadModel {
         if (allItems.has(a.target)) return this.canSee(allItems.get(a.target));
         if (runs.has(a.target)) return this.canSee(runs.get(a.target));
         if (projects.has(a.target)) return this.canSee(a.target);
+        const connection = getConnection(this.app.db, a.target);
+        if (connection) return manageableBy(this, connection);
         // GitHub targets are `owner/repo` or `owner/repo#number`.
         const repo = repoProjects(a.target.replace(/#\d+$/, ""));
         if (repo.length) return repo.some((id) => this.canSee(id));
@@ -446,7 +450,8 @@ export class ReadModel {
         href: null,
       });
     }
-    for (const a of this.audit(limit)) {
+    // Assistant reads are listed on the AI integrations view, not in the activity feed.
+    for (const a of this.audit(limit).filter((e) => !e.action.startsWith("ai.tool."))) {
       const external = a.action.startsWith("archon.") || a.action.startsWith("github.");
       entries.push({
         at: a.at,
@@ -467,4 +472,40 @@ export class ReadModel {
     }
     return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
   }
+}
+
+export function activeModeLabel(s: OrchestratorState, maxTimeboxHours: number): string {
+  switch (s.mode) {
+    case "disabled":
+      return "Autonomy disabled";
+    case "timeboxed": {
+      const until = timeboxEnd(s, maxTimeboxHours);
+      return `Time-boxed until ${until === null ? "?" : new Date(until).toISOString()}`;
+    }
+    case "hours":
+      return "Operating hours";
+    case "continuous":
+      return `Continuous (confirmed by ${s.modeSetBy ?? "operator"})`;
+  }
+}
+
+export function autonomySummary(model: ReadModel): {
+  label: string;
+  tone: string;
+  pausedBy?: string;
+} {
+  const s = readState(model.app.db);
+  const config = model.app.config;
+  if (s.emergencyStop)
+    return { label: `EMERGENCY STOP — ${s.stopReason ?? "engaged"}`, tone: "failed" };
+  if (config.access.readOnly)
+    return { label: "Read-only instance — autonomy inactive", tone: "muted" };
+  if (s.mode === "disabled") return { label: "Autonomy disabled", tone: "muted" };
+  const label = activeModeLabel(s, config.autonomy.maxTimeboxHours);
+  const paused = config.autonomy.allowedModes.includes(s.mode)
+    ? model.app.orchestrator.launchBlockers()[0]
+    : `${s.mode} mode is not allowed by autonomy.allowedModes`;
+  return paused
+    ? { label: `${label} — paused`, tone: "paused", pausedBy: paused }
+    : { label, tone: "running" };
 }

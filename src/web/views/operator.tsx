@@ -3,7 +3,8 @@ import { REQUIRED_OPERATIONS } from "../../archon/compat.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import { readState } from "../../orchestrator/state.ts";
 import { atLeast } from "../auth.ts";
-import { archonRunUrl, autonomySummary } from "./dashboard.tsx";
+import { autonomySummary } from "../data.ts";
+import { archonRunUrl } from "./dashboard.tsx";
 import {
   archonBlockers,
   Card,

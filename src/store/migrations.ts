@@ -237,4 +237,31 @@ CREATE TABLE ci_job_timings (
 CREATE INDEX ci_job_timings_repo_started ON ci_job_timings(repo, started_at);
 `,
   },
+  {
+    version: 3,
+    sql: `
+CREATE TABLE ai_connections (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  client_type TEXT NOT NULL,
+  transport TEXT NOT NULL CHECK (transport IN ('stdio', 'http')),
+  auth TEXT NOT NULL CHECK (auth IN ('token', 'oauth')),
+  scopes TEXT NOT NULL,
+  token_sha256 TEXT UNIQUE,
+  client_secret_sha256 TEXT,
+  redirect_uris TEXT NOT NULL DEFAULT '[]',
+  created_by TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  expires_at TEXT NOT NULL,
+  revoked_at TEXT,
+  revoked_by TEXT
+);
+
+CREATE TABLE ai_signing_key (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  key TEXT NOT NULL
+);
+INSERT INTO ai_signing_key (id, key) VALUES (1, lower(hex(randomblob(32))));
+`,
+  },
 ];

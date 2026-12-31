@@ -7,6 +7,19 @@ import { getConnInfo } from "hono/bun";
 import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
+import {
+  ConnectionError,
+  connectionState,
+  createConnection,
+  getConnection,
+  listConnections,
+  manageableBy,
+  revokeConnection,
+} from "../ai/connections.ts";
+import { CONTRACTS } from "../ai/contract.ts";
+import { mountAiRoutes } from "../ai/http.ts";
+import { authorizeRedirect, issuer, parseAuthorizeRequest } from "../ai/oauth.ts";
+import { ReadService } from "../ai/service.ts";
 import type { App } from "../app.ts";
 import { LedgerError, recordConfirmation } from "../ci/ledger.ts";
 import { sampleHistory } from "../health/monitor.ts";
@@ -28,7 +41,7 @@ import {
   setMode,
 } from "../orchestrator/state.ts";
 import { createCommandSchema, type QueueCommand, queueCommandSchema } from "../queue/queue.ts";
-import { audit } from "../store/audit.ts";
+import { type AuditEntry, audit, recentAudit } from "../store/audit.ts";
 import {
   atLeast,
   derivedCsrf,
@@ -44,6 +57,14 @@ import {
   type User,
 } from "./auth.ts";
 import { ReadModel } from "./data.ts";
+import {
+  AiPage,
+  ConnectionPage,
+  type ConnectionRow,
+  ConsentPage,
+  CreatedPage,
+  OAuthErrorPage,
+} from "./views/ai.tsx";
 import { CiPage } from "./views/ci.tsx";
 import {
   ActivityPage,
@@ -192,7 +213,8 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
 
   web.use("*", async (c, next) => {
     await next();
-    for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.res.headers.set(k, v);
+    for (const [k, v] of Object.entries(SECURITY_HEADERS))
+      if (!c.res.headers.has(k)) c.res.headers.set(k, v);
   });
 
   web.get("/healthz", (c) => c.json({ status: "ok" }));
@@ -206,15 +228,27 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     }),
   );
 
+  const service = new ReadService(app);
+  mountAiRoutes(web, app, service, remoteAddress);
+
   if (config.auth.mode === "token") {
-    web.get("/login", (c) => c.html(LoginPage({ demo: config.server.demoBanner })));
+    web.get("/login", (c) =>
+      c.html(LoginPage({ demo: config.server.demoBanner, next: safeBack(c.req.query("next")) })),
+    );
     web.post("/login", async (c) => {
       const body = await c.req.parseBody();
       const token = typeof body.token === "string" ? body.token : "";
       const session = token ? login(db, config, token, app.clock()) : null;
       if (!session) {
         audit(db, { name: "anonymous", kind: "system" }, "login", null, "refused");
-        return c.html(LoginPage({ error: "Unknown token", demo: config.server.demoBanner }), 401);
+        return c.html(
+          LoginPage({
+            error: "Unknown token",
+            demo: config.server.demoBanner,
+            next: safeBack(body.next),
+          }),
+          401,
+        );
       }
       setCookie(c, SESSION_COOKIE, session.token, {
         httpOnly: true,
@@ -223,7 +257,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
         path: "/",
         expires: new Date(session.expiresAt),
       });
-      return c.redirect("/", 303);
+      return c.redirect(safeBack(body.next), 303);
     });
   }
 
@@ -243,7 +277,11 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
       }
     }
     if (!user) {
-      if (config.auth.mode === "token" && c.req.method === "GET") return c.redirect("/login", 303);
+      if (config.auth.mode === "token" && c.req.method === "GET") {
+        const url = new URL(c.req.url);
+        const next = url.pathname + url.search;
+        return c.redirect(next === "/" ? "/login" : `/login?next=${encodeURIComponent(next)}`, 303);
+      }
       return c.text("authentication required", 401);
     }
     c.set("user", user);
@@ -441,7 +479,8 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     const max = (sql: string) => db.query<{ v: string | number | null }, []>(sql).get()?.v ?? "";
     return [
       max("SELECT MAX(id) AS v FROM queue_events"),
-      max("SELECT MAX(id) AS v FROM audit_log"),
+      // Assistant reads are audited too, but they change nothing a view shows.
+      max("SELECT MAX(id) AS v FROM audit_log WHERE action NOT LIKE 'ai.tool.%'"),
       max("SELECT MAX(attempted_at) AS v FROM snapshots"),
       readState(db).mode,
     ].join(":");
@@ -680,6 +719,166 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
       throw err;
     }
   });
+
+  /** Connections and AI audit entries an operator may see: every scoped project must be theirs. */
+  function aiOverview(model: ReadModel) {
+    const all = listConnections(db);
+    const visible = all.filter((conn) => manageableBy(model, conn));
+    const ids = new Set(visible.map((conn) => conn.id));
+    const calls = recentAudit(db, 500, "ai.").filter((e) =>
+      e.actor.startsWith("ai:")
+        ? ids.has(e.actor.slice(3))
+        : e.target !== null && ids.has(e.target),
+    );
+    const now = app.clock();
+    const rows: ConnectionRow[] = visible.map((connection) => ({
+      connection,
+      state: connectionState(connection, config, now),
+      lastCall:
+        calls.find((e) => e.actor === `ai:${connection.id}` && e.action.startsWith("ai.tool."))
+          ?.at ?? null,
+    }));
+    return { rows, hidden: all.length - visible.length, calls };
+  }
+
+  const callsOf = (calls: AuditEntry[], id: string) =>
+    calls.filter((e) => e.actor === `ai:${id}` || e.target === id).slice(0, 100);
+
+  page("/ai", "operator", (_c, ctx) => {
+    const o = aiOverview(ctx.model);
+    return AiPage({ ctx, ...o, calls: o.calls.slice(0, 100) });
+  });
+
+  page("/ai/connections/:id", "operator", (c, ctx) => {
+    const o = aiOverview(ctx.model);
+    const row = o.rows.find((r) => r.connection.id === c.req.param("id"));
+    if (!row) return c.text("not found", 404);
+    return ConnectionPage({ ctx, row, calls: callsOf(o.calls, row.connection.id) });
+  });
+
+  // Not an `action`: the new credential must never travel in a redirect URL.
+  web.post("/ai/connections", async (c) => {
+    const body = await c.req.parseBody({ all: true });
+    const text = (k: string) => (typeof body[k] === "string" ? body[k] : "");
+    const ctx = ctxOf(c);
+    const scopes = [body.scopes ?? []].flat().filter((v): v is string => typeof v === "string");
+    try {
+      const created = createConnection(
+        db,
+        config,
+        {
+          name: text("name"),
+          clientType: text("clientType"),
+          transport: text("transport"),
+          auth: text("auth"),
+          scopes,
+          expiresInDays: text("expiresInDays"),
+          redirectUris: text("redirectUris").split(/\s+/).filter(Boolean),
+        },
+        {
+          actor: operatorActor(c.get("user")),
+          visibleProjects: config.projects
+            .map((p) => p.codebaseId)
+            .filter((id) => ctx.model.canSee(id)),
+        },
+        app.clock(),
+      );
+      return c.html(CreatedPage({ ctx, ...created }), 200, { "cache-control": "no-store" });
+    } catch (err) {
+      if (!(err instanceof ConnectionError)) throw err;
+      const o = aiOverview(ctx.model);
+      return c.html(AiPage({ ctx, ...o, calls: o.calls.slice(0, 100), error: err.message }), 400);
+    }
+  });
+
+  const manageable = (model: ReadModel, id: string | undefined) => {
+    const conn = id ? getConnection(db, id) : null;
+    if (!conn || !manageableBy(model, conn)) throw new ScopeError(`unknown connection ${id ?? ""}`);
+    return conn;
+  };
+
+  action("/actions/ai/revoke", (c, form, model) => {
+    if (!flag(form.confirm)) throw new ActionError("revoking a connection must be confirmed");
+    const conn = manageable(model, form.id);
+    try {
+      revokeConnection(db, conn.id, operatorActor(c.get("user")), app.clock());
+    } catch (err) {
+      if (err instanceof ConnectionError) throw new ActionError(err.message);
+      throw err;
+    }
+    return `${conn.name} revoked; its next call is refused`;
+  });
+
+  action("/actions/ai/test", async (c, form, model) => {
+    const conn = manageable(model, form.id);
+    const actor = operatorActor(c.get("user"));
+    let visible = 0;
+    for (const tool of ["list_projects", "get_autonomy_status"] as const) {
+      const out = await service.call(conn.id, tool, {}, "dashboard-test");
+      if (!out.ok) {
+        const { code, message } = out.envelope.error;
+        audit(db, actor, "ai.connection.test", conn.id, "refused", { tool, error: code });
+        throw new ActionError(`test failed: ${tool} answered ${code} — ${message}`);
+      }
+      if (tool === "list_projects")
+        visible = CONTRACTS.list_projects.data.parse(out.envelope.data).projects.length;
+    }
+    audit(db, actor, "ai.connection.test", conn.id, "ok", { projects: visible });
+    return `test passed: the read API answered; ${visible} project(s) visible to ${conn.name}`;
+  });
+
+  if (issuer(config)) {
+    const AUTHORIZE_PARAMS = [
+      "client_id",
+      "redirect_uri",
+      "response_type",
+      "code_challenge",
+      "code_challenge_method",
+      "state",
+      "resource",
+      "scope",
+    ];
+    const authorizeParams = (source: Record<string, unknown>) =>
+      Object.fromEntries(
+        AUTHORIZE_PARAMS.flatMap((k) => (typeof source[k] === "string" ? [[k, source[k]]] : [])),
+      ) as Record<string, string>;
+    const authorizeRequest = (model: ReadModel, params: Record<string, string>) => {
+      const parsed = parseAuthorizeRequest(db, config, params, app.clock());
+      if (parsed.ok && !manageableBy(model, parsed.request.connection))
+        return { ok: false as const, message: "this connection includes projects you cannot see" };
+      return parsed;
+    };
+
+    page("/oauth/authorize", "operator", (c, ctx) => {
+      const params = authorizeParams(c.req.query());
+      const parsed = authorizeRequest(ctx.model, params);
+      if (!parsed.ok) return c.html(OAuthErrorPage({ ctx, message: parsed.message }), 400);
+      // The approval form redirects to the client, which form-action must allow.
+      const csp = SECURITY_HEADERS["content-security-policy"]?.replace(
+        "form-action 'self'",
+        `form-action 'self' ${new URL(parsed.request.redirectUri).origin}`,
+      );
+      return c.html(ConsentPage({ ctx, connection: parsed.request.connection, params }), 200, {
+        ...(csp ? { "content-security-policy": csp } : {}),
+      });
+    });
+
+    web.post("/oauth/authorize", async (c) => {
+      const body = await c.req.parseBody();
+      const ctx = ctxOf(c);
+      const parsed = authorizeRequest(ctx.model, authorizeParams(body));
+      if (!parsed.ok) return c.html(OAuthErrorPage({ ctx, message: parsed.message }), 400);
+      const approved = body.decision === "approve";
+      audit(
+        db,
+        operatorActor(c.get("user")),
+        "ai.oauth.authorize",
+        parsed.request.connection.id,
+        approved ? "ok" : "refused",
+      );
+      return c.redirect(authorizeRedirect(db, config, parsed.request, approved, app.clock()), 303);
+    });
+  }
 
   return web;
 }

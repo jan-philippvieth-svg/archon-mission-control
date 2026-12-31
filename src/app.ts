@@ -3,7 +3,13 @@ import { CiMonitor } from "./ci/monitor.ts";
 import type { Secrets } from "./config/load.ts";
 import type { Config } from "./config/schema.ts";
 import { GitHubClient } from "./github/client.ts";
-import { assess, type HealthAssessment, recordSample, sampleHistory } from "./health/monitor.ts";
+import {
+  assess,
+  type HealthAssessment,
+  recordSample,
+  sampleHistory,
+  storedAssessment,
+} from "./health/monitor.ts";
 import { type HostSample, readHostSample } from "./health/reader.ts";
 import { log, registerSecret } from "./log.ts";
 import { Orchestrator } from "./orchestrator/orchestrator.ts";
@@ -23,6 +29,11 @@ export interface AppOptions {
   /** Replaces the /proc and cgroup reader; tests pass simulated samples. */
   sampleHost?: () => HostSample;
   instanceId?: string;
+  /**
+   * A second process next to the service (`amc mcp`): it reads the shared database and never
+   * syncs projects, samples the host or starts timers.
+   */
+  reader?: boolean;
 }
 
 export interface App {
@@ -57,7 +68,7 @@ export function createApp(opts: AppOptions): App {
   const clock = opts.clock ?? Date.now;
   const db = opts.db ?? openDatabase(config.dataDir);
   const queue = new Queue(db, config, clock);
-  queue.syncProjects(config.projects);
+  if (!opts.reader) queue.syncProjects(config.projects);
   const archon = new ArchonClient({
     baseUrl: config.archon.baseUrl,
     timeoutMs: config.archon.timeoutMs,
@@ -76,6 +87,7 @@ export function createApp(opts: AppOptions): App {
   const poller = new Poller(db, config, archon, github, queue, clock);
   const ci = github && config.ci.enabled ? new CiMonitor(db, config, github, queue, clock) : null;
   let latest: HealthAssessment | null = null;
+  const health = opts.reader ? () => storedAssessment(db, config.health) : () => latest;
   const sampleHost =
     opts.sampleHost ??
     (() =>
@@ -101,7 +113,7 @@ export function createApp(opts: AppOptions): App {
     ci,
     queue,
     poller,
-    health: () => latest,
+    health,
     measure: sampleHealth,
     clock,
     instanceId,
@@ -118,7 +130,7 @@ export function createApp(opts: AppOptions): App {
     ci,
     poller,
     orchestrator,
-    health: () => latest,
+    health,
     sampleHealth,
     start() {
       audit(db, SYSTEM, "service.start", instanceId, "ok", {

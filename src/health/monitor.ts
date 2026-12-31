@@ -138,3 +138,15 @@ export function latestSample(db: Db): HostSample | null {
     .get();
   return row ? (JSON.parse(row.data) as HostSample) : null;
 }
+
+/** The assessment of the newest recorded sample, read without taking a new one. */
+export function storedAssessment(db: Db, cfg: HealthConfig): HealthAssessment | null {
+  const sample = latestSample(db);
+  if (!sample) return null;
+  const since = new Date(Date.parse(sample.at) - 10 * 60_000).toISOString();
+  return assess(
+    sample,
+    sampleHistory(db, since).filter((s) => s.at < sample.at),
+    cfg,
+  );
+}
