@@ -21,7 +21,7 @@ import type { RunnerClass } from "../ci/detect.ts";
 import { type LedgerEntry, type LedgerStatus, listLedger, unverifiedForSha } from "../ci/ledger.ts";
 import { ciKeys, type RunHistory } from "../ci/monitor.ts";
 import { type Probe, planReplay, type ReplayPlan } from "../ci/replay.ts";
-import type { Config } from "../config/schema.ts";
+import type { Config, TaskClass } from "../config/schema.ts";
 import type {
   BillingUsageItem,
   Budget,
@@ -38,6 +38,7 @@ import {
   hygieneKey,
   type PrHygiene,
 } from "../github/hygiene.ts";
+import type { HealthAssessment } from "../health/monitor.ts";
 import { computeMetrics, costTrend } from "../metrics/metrics.ts";
 import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
 import type { QueueView } from "../orchestrator/planner.ts";
@@ -45,6 +46,16 @@ import type { PullWithChecks } from "../orchestrator/poller.ts";
 import { type CompletionReport, getReport, listReports } from "../orchestrator/reports.ts";
 import { type OrchestratorState, readState, timeboxEnd } from "../orchestrator/state.ts";
 import type { Project } from "../queue/queue.ts";
+import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
+import {
+  forecastWindow,
+  readStrategy,
+  type StrategyState,
+  type WindowForecast,
+  type WindowState,
+} from "../scheduler/capacity.ts";
+import type { Figure } from "../scheduler/estimate.ts";
+import { aiDemand, inFlightReserve } from "../scheduler/strategy.ts";
 import { type AuditEntry, type AuditFilter, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
 import { type Freshness, freshness, getSnapshot, type Snapshot } from "../store/snapshots.ts";
@@ -125,6 +136,39 @@ export type CiAccount =
       figures: PeriodFigures;
       crossings: Crossing[];
     };
+
+export interface CapacityItem {
+  itemId: string;
+  projectId: string;
+  title: string;
+  taskClass: TaskClass;
+  /** `start`: admitted now. `downsize`: held only by the strategy, which suggests a smaller class. */
+  verdict: "start" | "wait" | "downsize";
+  reasons: string[];
+  /** The strategy's limit holding the item; null when the strategy does not hold it. */
+  limit: string | null;
+  until: string | null;
+  isNext: boolean;
+  demand: {
+    ai: Array<{ windowId: string } & Figure>;
+    ciMinutes: Figure | null;
+    cpuCores: Figure;
+    memMiB: Figure;
+    pids: Figure | null;
+    runtimeMin: Figure;
+  };
+}
+
+export interface Capacity {
+  strategy: StrategyState;
+  /** Launches after a reset happen only while this reads as running. */
+  autonomy: ReturnType<typeof autonomySummary>;
+  windows: WindowState[];
+  actions: Array<CiAccount & { enforced: boolean }>;
+  host: HealthAssessment | null;
+  forecast: WindowForecast[];
+  items: CapacityItem[];
+}
 
 export interface ActivityEntry {
   at: string;
@@ -333,6 +377,65 @@ export class ReadModel {
           : [],
       };
     });
+  }
+
+  /**
+   * Quota windows, Actions minutes, host and the strategy's verdict per queued item the user can
+   * see. AI windows and the host are instance-wide, like host health.
+   */
+  capacity(): Capacity {
+    const { config, db } = this.app;
+    const view = this.queueView();
+    const windows = view.strategy?.windows ?? [];
+    const configs = new Map(config.quota.windows.map((w) => [w.id, w]));
+    const forecast = windows.flatMap((w) => {
+      const cfg = configs.get(w.id);
+      if (!cfg) return [];
+      const queued = view.entries.map((e) => aiDemand(e.estimate, cfg, config).value);
+      return [forecastWindow(db, config, w, inFlightReserve(view.running, cfg), queued, this.now)];
+    });
+    return {
+      strategy: readStrategy(db),
+      autonomy: autonomySummary(this),
+      windows,
+      actions: this.ciAccounts().map((a) => ({
+        ...a,
+        enforced: config.quota.githubActions.enforce && a.limits?.includedMinutes !== undefined,
+      })),
+      host: this.app.health(),
+      forecast,
+      items: view.entries.map((e) => {
+        const reasons = e.admission?.reasons ?? [];
+        const held = e.admission?.strategy?.verdict ?? "start";
+        const onlyStrategy = reasons.every((r) => r.startsWith(STRATEGY_PREFIX));
+        return {
+          itemId: e.item.id,
+          projectId: e.item.projectId,
+          title: e.item.title,
+          taskClass: e.item.taskClass,
+          verdict: e.admission?.startable
+            ? "start"
+            : held === "downsize" && onlyStrategy
+              ? "downsize"
+              : "wait",
+          reasons,
+          limit: held === "start" ? null : (e.admission?.strategy?.limit ?? null),
+          until: held === "start" ? null : (e.admission?.strategy?.until ?? null),
+          isNext: e.isNext,
+          demand: {
+            ai: config.quota.windows.map((w) => ({
+              windowId: w.id,
+              ...aiDemand(e.estimate, w, config),
+            })),
+            ciMinutes: e.estimate.ciMinutes,
+            cpuCores: e.estimate.cpuCores,
+            memMiB: e.estimate.memMiB,
+            pids: e.estimate.pids,
+            runtimeMin: e.estimate.runtimeMin,
+          },
+        };
+      }),
+    };
   }
 
   /** Replay plans for repositories with unverified entries; recent resolutions show as skipped. */

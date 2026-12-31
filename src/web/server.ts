@@ -40,6 +40,7 @@ import {
   setMode,
 } from "../orchestrator/state.ts";
 import { createCommandSchema, type QueueCommand, queueCommandSchema } from "../queue/queue.ts";
+import { QuotaError, recordManualReading, setStrategyMode } from "../scheduler/capacity.ts";
 import { type AuditEntry, audit, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
 import {
@@ -68,6 +69,7 @@ import {
   type CreateValues,
   OAuthErrorPage,
 } from "./views/ai.tsx";
+import { CapacityPage } from "./views/capacity.tsx";
 import { CiPage } from "./views/ci.tsx";
 import {
   ActivityPage,
@@ -148,7 +150,11 @@ function withFlash(path: string, kind: "ok" | "error", message: string): string 
 const flag = (v: unknown) => v === "true" || v === "on";
 
 const operatorActionSchema: z.ZodType<OperatorAction> = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start"), itemId: z.string().min(1) }),
+  z.object({
+    type: z.literal("start"),
+    itemId: z.string().min(1),
+    overrideStrategy: z.boolean().optional(),
+  }),
   z.object({ type: z.literal("pauseRunning"), itemId: z.string().min(1), confirm: z.boolean() }),
   z.object({ type: z.literal("resume"), runId: z.string().min(1) }),
   z.object({ type: z.literal("abandon"), runId: z.string().min(1), confirm: z.boolean() }),
@@ -196,6 +202,7 @@ function formToOperatorAction(f: Form): OperatorAction {
     text: optional(f.text),
     decisionId: optional(f.decisionId),
     note: f.note ?? "",
+    overrideStrategy: flag(f.overrideStrategy),
   });
 }
 
@@ -363,6 +370,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   });
   page("/developer", "developer", (_c, ctx) => DeveloperPage({ ctx }));
   page("/ci", "developer", (_c, ctx) => CiPage({ ctx }));
+  page("/capacity", "developer", (_c, ctx) => CapacityPage({ ctx }));
   page("/pr-hygiene", "developer", (_c, ctx) => PrHygienePage({ ctx }));
   page("/decisions", "developer", (_c, ctx) => DecisionsPage({ ctx }));
   page("/queue", "developer", (_c, ctx) => QueuePage({ ctx, issuesAllowed: issuesAllowed() }));
@@ -649,6 +657,41 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     }
     setMode(db, req, operatorActor(c.get("user")), config, now);
     return `mode set to ${req.mode}`;
+  });
+
+  action("/actions/strategy", (c, form, model) => {
+    requireGlobal(model);
+    try {
+      setStrategyMode(db, form.mode ?? "", operatorActor(c.get("user")), app.clock());
+    } catch (err) {
+      if (err instanceof QuotaError) throw new ActionError(err.message);
+      throw err;
+    }
+    return `strategy set to ${form.mode}`;
+  });
+
+  action("/actions/quota", (c, form, model) => {
+    requireGlobal(model);
+    const number = (v: string | undefined) => (v ? Number(v) : undefined);
+    try {
+      const r = recordManualReading(
+        db,
+        config,
+        {
+          windowId: form.windowId ?? "",
+          used: Number(form.used),
+          limit: number(form.limit),
+          resetAt: form.resetAt ? `${form.resetAt}Z` : undefined,
+          note: form.note || undefined,
+        },
+        operatorActor(c.get("user")),
+        app.clock(),
+      );
+      return `recorded ${r.used}${r.limit === null ? "%" : ` of ${r.limit}`} for ${r.windowId}`;
+    } catch (err) {
+      if (err instanceof QuotaError) throw new ActionError(err.message);
+      throw err;
+    }
   });
 
   action("/actions/emergency-stop", (c, form, model) => {

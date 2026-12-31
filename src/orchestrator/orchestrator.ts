@@ -874,7 +874,7 @@ export class Orchestrator {
   private syncCapacity(autonomyActive: boolean): void {
     const ctx = strategyContext(this.d.db, this.d.config, this.now());
     const keep = new Set<string>();
-    const inFlight = this.d.queue.items({ states: ["active"] }).map((i) => `${i.id} "${i.title}"`);
+    const inFlight = this.d.queue.items({ states: ["active"] }).length;
     for (const w of ctx?.windows ?? []) {
       if (w.status !== "exhausted") continue;
       const key = `capacity-exhausted:${w.id}:${w.resetAt ?? "unknown"}`;
@@ -889,7 +889,7 @@ export class Orchestrator {
             w.limitReached
               ? `Archon reported run ${w.limitReached.runId} stopped at a provider usage limit.`
               : `The latest ${w.source} reading shows ${w.usedPercent}% used.`
-          } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. In flight: ${inFlight.length ? inFlight.join(", ") : "nothing"}. After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives.`,
+          } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. ${inFlight} item(s) in flight continue. After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives.`,
           evidence: w.limitReached
             ? [
                 {
