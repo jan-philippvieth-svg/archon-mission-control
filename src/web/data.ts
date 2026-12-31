@@ -3,8 +3,31 @@
 import type { App } from "../app.ts";
 import type { CompatReport } from "../archon/compat.ts";
 import type { ArchonRun, AttentionItem } from "../archon/types.ts";
+import type { WorkflowAdvice } from "../ci/advisor.ts";
+import {
+  type ActionsUsage,
+  actionsUsage,
+  type BillingPeriod,
+  billingPeriod,
+  type Crossing,
+  thresholdCrossings,
+  type WorkflowConsumption,
+  workflowConsumption,
+} from "../ci/budget.ts";
+import type { RunnerClass } from "../ci/detect.ts";
 import { type LedgerEntry, type LedgerStatus, listLedger, unverifiedForSha } from "../ci/ledger.ts";
-import type { Commit, Issue, Milestone } from "../github/client.ts";
+import { ciKeys, type RunHistory } from "../ci/monitor.ts";
+import { type Probe, planReplay, type ReplayPlan } from "../ci/replay.ts";
+import type { Config } from "../config/schema.ts";
+import type {
+  BillingUsageItem,
+  Budget,
+  Commit,
+  Issue,
+  Milestone,
+  RateLimit,
+  Repository,
+} from "../github/client.ts";
 import { computeMetrics, costTrend } from "../metrics/metrics.ts";
 import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
 import type { QueueView } from "../orchestrator/planner.ts";
@@ -54,6 +77,35 @@ export interface ProjectRepoData {
   milestones: Sourced<Milestone[]>;
 }
 
+export interface CiRepo {
+  project: Project;
+  repo: string;
+  owner: string;
+  meta: Sourced<Repository>;
+  runs: Sourced<RunHistory>;
+  consumption: WorkflowConsumption[];
+  advice: Sourced<WorkflowAdvice[]>;
+}
+
+export type CiAccount =
+  | {
+      owner: string;
+      hidden: string;
+      period: BillingPeriod;
+      limits: Config["ci"]["accounts"][string] | null;
+    }
+  | {
+      owner: string;
+      hidden: null;
+      period: BillingPeriod;
+      limits: Config["ci"]["accounts"][string] | null;
+      usage: Sourced<BillingUsageItem[]>;
+      summary: ActionsUsage | null;
+      budgets: Sourced<Budget[]>;
+      forecastMinutes: number | null;
+      crossings: Crossing[];
+    };
+
 export interface ActivityEntry {
   at: string;
   kind: "queue" | "audit" | "decision" | "run";
@@ -92,7 +144,7 @@ export class ReadModel {
     return this.app.config.orchestrator.tickSeconds * 3 * 1000;
   }
 
-  sourced<T>(key: string, fallbackSource: string): Sourced<T> {
+  sourced<T>(key: string, fallbackSource: string, maxAgeMs = this.staleAfterMs()): Sourced<T> {
     const s: Snapshot<T> | null = getSnapshot<T>(this.app.db, key);
     return {
       data: s?.data ?? null,
@@ -100,7 +152,7 @@ export class ReadModel {
       fetchedAt: s?.fetchedAt ?? null,
       attemptedAt: s?.attemptedAt ?? null,
       error: s ? s.error : "not fetched yet",
-      freshness: freshness(s, this.staleAfterMs(), this.now),
+      freshness: freshness(s, maxAgeMs, this.now),
     };
   }
 
@@ -168,6 +220,122 @@ export class ReadModel {
 
   ciLedger(statuses?: readonly LedgerStatus[]): LedgerEntry[] {
     return listLedger(this.app.db, { statuses }).filter((e) => this.canSee(e.projectId));
+  }
+
+  /** Snapshots the CI monitor refreshes every `ci.refreshMinutes`. */
+  private ciSourced<T>(key: string, fallbackSource: string): Sourced<T> {
+    return this.sourced<T>(key, fallbackSource, this.app.config.ci.refreshMinutes * 2 * 60_000);
+  }
+
+  private period(owner: string): BillingPeriod {
+    return billingPeriod(this.now, this.app.config.ci.accounts[owner]?.resetDay ?? 1);
+  }
+
+  ciRepos(): CiRepo[] {
+    const seen = new Set<string>();
+    const repos: CiRepo[] = [];
+    for (const project of this.projects()) {
+      const repo = project.repo;
+      if (!repo || seen.has(repo)) continue;
+      seen.add(repo);
+      const meta = this.ciSourced<Repository>(ciKeys.meta(repo), `GitHub repository ${repo}`);
+      const owner = repo.split("/")[0] as string;
+      repos.push({
+        project,
+        repo,
+        owner,
+        meta,
+        runs: this.ciSourced<RunHistory>(ciKeys.runs(repo), `GitHub workflow runs ${repo}`),
+        consumption: workflowConsumption(this.app.db, repo, this.period(owner)),
+        advice: this.ciSourced<WorkflowAdvice[]>(ciKeys.advice(repo), `CI advisor ${repo}`),
+      });
+    }
+    return repos;
+  }
+
+  /**
+   * Usage reports name repositories, so an owner's figures are shown only to a user who sees
+   * every configured project of that owner.
+   */
+  ciAccounts(): CiAccount[] {
+    const owners = [...new Set(this.ciRepos().map((r) => r.owner))];
+    return owners.map((owner) => {
+      const ownerProjects = this.app.config.projects.filter((p) => p.repo?.startsWith(`${owner}/`));
+      const limits = this.app.config.ci.accounts[owner] ?? null;
+      const period = this.period(owner);
+      if (!ownerProjects.every((p) => this.canSee(p.codebaseId)))
+        return { owner, hidden: "spans projects in realms you cannot see", period, limits };
+      const usage = this.ciSourced<BillingUsageItem[]>(
+        ciKeys.usage(owner),
+        `GitHub billing usage ${owner}`,
+      );
+      const forecasts = ownerProjects
+        .filter((p, i, all) => all.findIndex((q) => q.repo === p.repo) === i)
+        .flatMap((p) => workflowConsumption(this.app.db, p.repo as string, period))
+        .map((w) => w.forecastBillable)
+        .filter((f): f is number => f !== null);
+      const forecastMinutes = forecasts.length ? forecasts.reduce((a, b) => a + b, 0) : null;
+      const summary = usage.data ? actionsUsage(usage.data) : null;
+      return {
+        owner,
+        hidden: null,
+        period,
+        limits,
+        usage,
+        summary,
+        budgets: this.ciSourced<Budget[]>(ciKeys.budgets(owner), `GitHub budgets ${owner}`),
+        forecastMinutes,
+        crossings: limits
+          ? thresholdCrossings(
+              {
+                reportedMinutes: summary?.minutes ?? null,
+                reportedNetUsd: summary?.netUsd ?? null,
+                forecastMinutes,
+              },
+              limits,
+              this.app.config.ci.alertPercent,
+            )
+          : [],
+      };
+    });
+  }
+
+  /** Replay plans for repositories with unverified entries; recent resolutions show as skipped. */
+  ciReplay(): ReplayPlan[] {
+    const probes = getSnapshot<Record<string, Probe>>(this.app.db, ciKeys.probe)?.data ?? {};
+    const recent = new Date(this.now - 7 * 86_400_000).toISOString();
+    const ledger = this.ciLedger();
+    return this.ciRepos()
+      .filter((r) => ledger.some((e) => e.repo === r.repo && e.status === "unverified"))
+      .map((r) => {
+        const runners: Record<string, RunnerClass[]> = {};
+        for (const w of r.consumption) runners[w.workflowPath] = w.runnerClasses;
+        return planReplay({
+          repo: r.repo,
+          probe: probes[r.repo] ?? { repo: r.repo, state: "unknown", evidence: ["not probed yet"] },
+          entries: ledger.filter(
+            (e) =>
+              e.repo === r.repo &&
+              (e.status === "unverified" ||
+                e.status === "verified" ||
+                (e.resolvedAt ?? "") >= recent),
+          ),
+          pulls: getSnapshot<PullWithChecks[]>(this.app.db, `github:${r.repo}:pulls`)?.data ?? [],
+          isPublic: r.meta.data ? !r.meta.data.private : null,
+          runners,
+          githubWebUrl: this.app.config.github.webUrl,
+        });
+      });
+  }
+
+  ciHistory(limit = 50): AuditEntry[] {
+    return this.audit(limit * 4)
+      .filter((a) => a.action.startsWith("ci."))
+      .slice(0, limit);
+  }
+
+  rateLimit(): Sourced<RateLimit> {
+    return this.sourced<RateLimit>(ciKeys.rateLimit, "GitHub rate-limit headers");
   }
 
   /** Check names GitHub did not run on this pull request's head, per the ledger. */

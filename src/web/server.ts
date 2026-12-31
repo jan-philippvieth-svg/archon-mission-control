@@ -8,6 +8,7 @@ import { deleteCookie, getCookie, setCookie } from "hono/cookie";
 import { streamSSE } from "hono/streaming";
 import { z } from "zod";
 import type { App } from "../app.ts";
+import { LedgerError, recordConfirmation } from "../ci/ledger.ts";
 import { sampleHistory } from "../health/monitor.ts";
 import {
   backupArchonDatabase,
@@ -43,6 +44,7 @@ import {
   type User,
 } from "./auth.ts";
 import { ReadModel } from "./data.ts";
+import { CiPage } from "./views/ci.tsx";
 import {
   ActivityPage,
   DeveloperPage,
@@ -305,6 +307,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     return report ? ReportPage({ ctx, report }) : c.text("not found", 404);
   });
   page("/developer", "developer", (_c, ctx) => DeveloperPage({ ctx }));
+  page("/ci", "developer", (_c, ctx) => CiPage({ ctx }));
   page("/decisions", "developer", (_c, ctx) => DecisionsPage({ ctx }));
   page("/queue", "developer", (_c, ctx) => QueuePage({ ctx, issuesAllowed: issuesAllowed() }));
   page("/health", "developer", (_c, ctx) =>
@@ -390,6 +393,27 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
         state: e.item.state,
         runId: e.item.currentRunId,
       })),
+    });
+  });
+
+  web.get("/api/ci", (c) => {
+    if (!atLeast(c.get("user"), "developer"))
+      return c.json({ error: "developer role required" }, 403);
+    const model = new ReadModel(app, c.get("user"));
+    const repos = model.ciRepos();
+    return c.json({
+      accounts: model.ciAccounts(),
+      repos: repos.map((r) => ({
+        repo: r.repo,
+        visibility: r.meta.data ? (r.meta.data.private ? "private" : "public") : null,
+        meta: { ...r.meta, data: undefined },
+        consumption: r.consumption,
+      })),
+      ledger: model.ciLedger(),
+      replay: model.ciReplay(),
+      advice: repos.flatMap((r) => r.advice.data ?? []),
+      history: model.ciHistory(100),
+      rateLimit: model.rateLimit(),
     });
   });
 
@@ -590,6 +614,19 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
       throw new ActionError("acknowledging a version must be confirmed");
     acknowledgeArchonVersion(db, form.version, operatorActor(c.get("user")), app.clock());
     return `Archon ${form.version} acknowledged; actions are enabled after the next refresh`;
+  });
+
+  action("/actions/ci/confirm", (c, form, model) => {
+    if (!flag(form.confirm)) throw new ActionError("a replay step must be confirmed");
+    if (!model.ciLedger().some((e) => e.id === form.entryId))
+      throw new ScopeError(`unknown entry ${form.entryId ?? ""}`);
+    try {
+      recordConfirmation(db, form.entryId as string, operatorActor(c.get("user")), app.clock());
+    } catch (err) {
+      if (err instanceof LedgerError) throw new ActionError(err.message);
+      throw err;
+    }
+    return "step confirmed; run the command shown in the replay plan";
   });
 
   action("/actions/tick", async () => {

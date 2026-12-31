@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { listLedger } from "../../src/ci/ledger.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
-import { audit, ORCHESTRATOR } from "../../src/store/audit.ts";
+import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { createServer } from "../../src/web/server.ts";
 import { harness } from "../fixtures/harness.ts";
@@ -43,6 +44,7 @@ const VIEWS = [
   "/",
   "/management",
   "/developer",
+  "/ci",
   "/operator",
   "/queue",
   "/health",
@@ -261,6 +263,53 @@ describe("authentication and roles", () => {
   });
 });
 
+describe("CI & limits", () => {
+  test("confirming a replay step needs the operator role, CSRF and the checkbox, and is audited", async () => {
+    const { h, web } = setup(tokenAuth);
+    await h.app.orchestrator.tick();
+    const [entry] = listLedger(h.app.db);
+    if (!entry) throw new Error("no ledger entry");
+    const fields = { entryId: entry.id, confirm: "true", back: "/ci" };
+
+    const dev = new Browser(web);
+    await dev.login(TOKENS.developer);
+    expect(
+      (await dev.post("/actions/ci/confirm", { ...fields, csrf: await dev.csrf() })).status,
+    ).toBe(403);
+
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const page = await (await ops.get("/ci")).text();
+    expect(page).toContain("Confirm this step");
+    expect(page).not.toContain("gh run rerun");
+    expect((await ops.post("/actions/ci/confirm", fields)).status).toBe(403);
+    const unchecked = await ops.post("/actions/ci/confirm", {
+      ...fields,
+      confirm: "",
+      csrf: await ops.csrf(),
+    });
+    expect(flash(unchecked)).toBe("a replay step must be confirmed");
+    const unknown = await ops.post("/actions/ci/confirm", {
+      ...fields,
+      entryId: "ci-unknown",
+      csrf: await ops.csrf(),
+    });
+    expect(flash(unknown)).toBe("unknown entry ci-unknown");
+
+    const ok = await ops.post("/actions/ci/confirm", { ...fields, csrf: await ops.csrf() });
+    expect(flash(ok, "ok")).toContain("step confirmed");
+    expect(listLedger(h.app.db)[0]?.confirmedBy).toBe("ops");
+    const confirmed = recentAudit(h.app.db).find((a) => a.action === "ci.replay.confirm");
+    expect(confirmed).toMatchObject({ actor: "ops", target: "demo-org/demo-api#41" });
+    expect(await (await ops.get("/ci")).text()).toContain(
+      `gh run rerun ${entry.blockedRunId} --failed --repo demo-org/demo-api`,
+    );
+    const again = await ops.post("/actions/ci/confirm", { ...fields, csrf: await ops.csrf() });
+    expect(flash(again)).toBe("already confirmed by ops");
+    expect(h.github.writes).toEqual([]);
+  });
+});
+
 describe("realm separation", () => {
   test("a business-only user never sees private projects in HTML or JSON, and cannot act on them", async () => {
     const { h, web } = setup(tokenAuth);
@@ -283,6 +332,8 @@ describe("realm separation", () => {
       "/activity",
       "/api/queue",
       "/api/runs",
+      "/ci",
+      "/api/ci",
     ]) {
       const text = await (await dev.get(path)).text();
       for (const leak of [
@@ -298,6 +349,14 @@ describe("realm separation", () => {
       }
     }
     expect((await dev.get("/runs/run-api-0001")).status).toBe(404);
+    const ci = (await (await dev.get("/api/ci")).json()) as {
+      accounts: Array<{ owner: string; hidden: string | null }>;
+      ledger: unknown[];
+    };
+    expect(ci.accounts).toMatchObject([
+      { owner: "demo-org", hidden: "spans projects in realms you cannot see" },
+    ]);
+    expect(ci.ledger).toEqual([]);
 
     const ops = new Browser(web);
     await ops.login(TOKENS.operator);
