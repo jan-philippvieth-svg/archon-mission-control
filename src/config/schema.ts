@@ -1,0 +1,192 @@
+import { z } from "zod";
+
+const resourceEstimate = z.object({
+  cpuCores: z.number().positive(),
+  memMiB: z.number().positive(),
+  diskMiB: z.number().nonnegative(),
+  runtimeMin: z.number().positive(),
+  tokens: z.number().nonnegative(),
+});
+
+export const taskClasses = ["light", "medium", "heavy"] as const;
+export type TaskClass = (typeof taskClasses)[number];
+
+const realm = z.string().regex(/^[a-z][a-z0-9-]*$/, "realm names are lower-case slugs");
+
+const projectConfig = z.object({
+  /** Archon codebase id this project maps to. */
+  codebaseId: z.string().min(1),
+  name: z.string().min(1),
+  realm: realm.default("private"),
+  /** GitHub repository as `owner/name`. */
+  repo: z
+    .string()
+    .regex(/^[\w.-]+\/[\w.-]+$/)
+    .optional(),
+  /** Operator project priority; higher runs first. */
+  priority: z.number().int().min(0).max(100).default(50),
+  /** Archon workflow launched for work items of this project. */
+  workflow: z.string().min(1),
+  baseBranch: z.string().default("main"),
+});
+
+const userConfig = z.object({
+  name: z.string().min(1),
+  role: z.enum(["viewer", "developer", "operator"]),
+  /** SHA-256 hex of the login token. Plain tokens never belong in config. */
+  tokenSha256: z.string().regex(/^[a-f0-9]{64}$/),
+  realms: z.array(realm).min(1),
+});
+
+const window = z.object({
+  days: z.array(z.number().int().min(0).max(6)).min(1),
+  start: z.string().regex(/^\d{2}:\d{2}$/),
+  end: z.string().regex(/^\d{2}:\d{2}$/),
+});
+
+export const configSchema = z.object({
+  server: z
+    .object({
+      host: z.string().default("127.0.0.1"),
+      port: z.number().int().min(1).max(65535).default(4310),
+      /** Shown on every page when the instance runs on synthetic data. */
+      demoBanner: z.boolean().default(false),
+    })
+    .prefault({}),
+  dataDir: z.string().default("./data"),
+  auth: z
+    .object({
+      mode: z.enum(["local", "token", "proxy"]).default("local"),
+      users: z.array(userConfig).default([]),
+      proxy: z
+        .object({
+          userHeader: z.string().default("x-forwarded-user"),
+          roleHeader: z.string().default("x-forwarded-role"),
+          realmsHeader: z.string().default("x-forwarded-realms"),
+          trustedCidrs: z.array(z.string()).default(["127.0.0.1/32"]),
+        })
+        .prefault({}),
+      sessionHours: z.number().positive().default(12),
+    })
+    .prefault({}),
+  archon: z
+    .object({
+      baseUrl: z.string().url().default("http://localhost:3090"),
+      /** Link target for humans; defaults to baseUrl. */
+      webUrl: z.string().url().optional(),
+      auth: z.enum(["none", "header", "cookie"]).default("none"),
+      /** Header name Archon reads (its ARCHON_WEB_AUTH_HEADER). Value comes from AMC_ARCHON_AUTH_VALUE[_FILE]. */
+      authHeader: z.string().optional(),
+      timeoutMs: z.number().int().positive().default(10_000),
+      /** Read-only path to Archon's SQLite file, used only by the operator-confirmed backup step. */
+      sqlitePath: z.string().optional(),
+      /** Read-only mount of Archon's worktrees, used only for the recovery patch backup. */
+      worktreesMount: z.string().optional(),
+      /** Maps Archon `working_path` prefixes to the mount above. */
+      worktreesPrefix: z.string().optional(),
+    })
+    .prefault({}),
+  github: z
+    .object({
+      apiUrl: z.string().url().default("https://api.github.com"),
+      webUrl: z.string().url().default("https://github.com"),
+      priorityLabels: z.record(z.string(), z.number().int()).default({
+        "priority:critical": 40,
+        "priority:high": 20,
+        "priority:low": -10,
+      }),
+    })
+    .prefault({}),
+  actions: z
+    .object({
+      /** Restore Draft on governed PRs that were marked ready. Needs the write token. */
+      enforceDraft: z.boolean().default(false),
+      /** Rewrite closing keywords (`Fixes #1`) to `Refs #1` in governed PR bodies. */
+      rewriteClosingKeywords: z.boolean().default(false),
+      /** Allow the dashboard to create GitHub issues for new requests. */
+      createIssues: z.boolean().default(false),
+    })
+    .prefault({}),
+  projects: z.array(projectConfig).default([]),
+  orchestrator: z
+    .object({
+      tickSeconds: z.number().int().min(5).default(30),
+      staleRunAfterMinutes: z.number().int().positive().default(60),
+      timezone: z.string().default("UTC"),
+      operatingHours: z.array(window).default([]),
+      failurePolicy: z
+        .object({
+          publishNodePatterns: z.array(z.string()).default(["publish", "push", "pr", "create-pr"]),
+          maxAutoResumes: z.number().int().min(0).default(1),
+        })
+        .prefault({}),
+      budgets: z
+        .object({
+          perItemMaxRuntimeMin: z.number().positive().default(240),
+          perItemMaxCostUsd: z.number().positive().optional(),
+          perDayMaxCostUsd: z.number().positive().optional(),
+          perDayMaxLaunches: z.number().int().positive().default(20),
+        })
+        .prefault({}),
+    })
+    .prefault({}),
+  resources: z
+    .object({
+      classes: z
+        .object({
+          light: resourceEstimate,
+          medium: resourceEstimate,
+          heavy: resourceEstimate,
+        })
+        .default({
+          light: { cpuCores: 0.25, memMiB: 256, diskMiB: 100, runtimeMin: 15, tokens: 50_000 },
+          medium: { cpuCores: 1, memMiB: 1536, diskMiB: 1024, runtimeMin: 60, tokens: 400_000 },
+          heavy: { cpuCores: 3, memMiB: 4096, diskMiB: 4096, runtimeMin: 120, tokens: 1_000_000 },
+        }),
+      slots: z
+        .object({
+          heavy: z.number().int().min(0).default(1),
+          medium: z.number().int().min(0).default(2),
+          light: z.number().int().min(0).default(2),
+        })
+        .prefault({}),
+      reserve: z
+        .object({
+          memMiB: z.number().nonnegative().default(1024),
+          cpuCores: z.number().nonnegative().default(1),
+          diskMiB: z.number().nonnegative().default(2048),
+        })
+        .prefault({}),
+      maxLoadRatio: z.number().positive().default(0.85),
+      agingPerHour: z.number().nonnegative().default(2),
+      agingMax: z.number().nonnegative().default(30),
+      diskPaths: z.array(z.string()).default(["."]),
+    })
+    .prefault({}),
+  health: z
+    .object({
+      procRoot: z.string().default("/proc"),
+      cgroupRoot: z.string().default("/sys/fs/cgroup"),
+      intervalSeconds: z.number().int().min(1).default(15),
+      minPidHeadroomRatio: z.number().min(0).max(1).default(0.2),
+      minPidHeadroomAbsolute: z.number().int().min(0).default(500),
+      maxZombies: z.number().int().min(0).default(20),
+      maxGrowthPerMinute: z.number().nonnegative().default(200),
+      historyHours: z.number().positive().default(48),
+    })
+    .prefault({}),
+  billing: z
+    .object({
+      /** Operator-entered billed cost, e.g. a subscription; shown separately from reported cost. */
+      monthlyUsd: z.number().nonnegative().optional(),
+      label: z.string().optional(),
+    })
+    .prefault({}),
+  pollSeconds: z.number().int().min(5).default(60),
+});
+
+export type Config = z.infer<typeof configSchema>;
+export type ProjectConfig = z.infer<typeof projectConfig>;
+export type UserConfig = z.infer<typeof userConfig>;
+export type ResourceEstimate = z.infer<typeof resourceEstimate>;
+export type OperatingWindow = z.infer<typeof window>;
