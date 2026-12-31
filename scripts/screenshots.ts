@@ -19,6 +19,7 @@ const VIEWS = [
   ["decisions", "/decisions"],
   ["activity", "/activity"],
   ["run", "/runs/run-api-0001"],
+  ["ai", "/ai"],
 ] as const;
 
 const VIEWPORTS = [

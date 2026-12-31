@@ -29,32 +29,42 @@ function Exposure(props: { ctx: PageContext }) {
   const base = issuer(config);
   const { exposure, allowedOrigins } = config.ai.http;
   return (
-    <dl class="stats">
-      <div>
-        <dt>exposure (ai.http.exposure)</dt>
-        <dd>
-          <Pill text={exposure} tone={exposure === "loopback" ? "running" : "paused"} />
-        </dd>
-      </div>
-      <div>
-        <dt>MCP endpoint</dt>
-        <dd>
-          <code>{base ? resourceUrl(base) : `http://127.0.0.1:${config.server.port}/mcp`}</code>
-        </dd>
-      </div>
-      <div>
-        <dt>OAuth</dt>
-        <dd>{base ? "available" : "unavailable — ai.http.publicUrl is not set"}</dd>
-      </div>
-      <div>
-        <dt>allowed browser origins</dt>
-        <dd>{allowedOrigins.length ? allowedOrigins.join(", ") : "none"}</dd>
-      </div>
-      <div>
-        <dt>rate limit</dt>
-        <dd>{config.ai.rateLimitPerMinute} calls / minute / connection</dd>
-      </div>
-    </dl>
+    <div class="scroll">
+      <table>
+        <tbody>
+          <tr>
+            <th scope="row">Exposure (ai.http.exposure)</th>
+            <td>
+              <Pill text={exposure} tone={exposure === "loopback" ? "running" : "paused"} />{" "}
+              {exposure === "loopback"
+                ? "answers loopback hosts only"
+                : `also answers ${base ?? "(no publicUrl)"}`}
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">MCP endpoint</th>
+            <td>
+              <code>{base ? resourceUrl(base) : `http://127.0.0.1:${config.server.port}/mcp`}</code>
+              , stdio: <code>amc mcp</code>
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">OAuth</th>
+            <td>{base ? "available" : "unavailable — ai.http.publicUrl is not set"}</td>
+          </tr>
+          <tr>
+            <th scope="row">Allowed browser origins</th>
+            <td>
+              {allowedOrigins.length ? allowedOrigins.join(", ") : "none besides this server"}
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">Rate limit</th>
+            <td>{config.ai.rateLimitPerMinute} calls per minute and connection</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -62,7 +72,7 @@ function CreateForm(props: { ctx: PageContext; error?: string }) {
   const { ctx } = props;
   const config = ctx.model.app.config;
   return (
-    <Form ctx={ctx} action="/ai/connections" class="stack" id="create-connection">
+    <Form ctx={ctx} action="/ai/connections" class="stack narrow" id="create-connection">
       {props.error && (
         <p class="flash error" role="alert">
           {props.error}
@@ -94,7 +104,7 @@ function CreateForm(props: { ctx: PageContext; error?: string }) {
           <option value="oauth">OAuth 2.1 (needs ai.http.publicUrl)</option>
         </select>
       </label>
-      <fieldset>
+      <fieldset class="choices">
         <legend>Projects this connection may read</legend>
         {ctx.model.projects().map((p) => (
           <label>
@@ -253,14 +263,12 @@ export function AiPage(props: {
       <Card title="Connections" wide>
         <ConnectionsTable ctx={ctx} rows={props.rows} hidden={props.hidden} />
       </Card>
-      <div class="grid">
-        <Card title="New connection">
-          <CreateForm ctx={ctx} error={props.error} />
-        </Card>
-        <Card title="Recent calls and changes">
-          <RecentCalls calls={props.calls} />
-        </Card>
-      </div>
+      <Card title="New connection" wide>
+        <CreateForm ctx={ctx} error={props.error} />
+      </Card>
+      <Card title="Recent calls and changes" wide>
+        <RecentCalls calls={props.calls} />
+      </Card>
     </Layout>
   );
 }
