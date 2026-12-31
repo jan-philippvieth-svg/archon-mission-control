@@ -54,6 +54,14 @@ describe("configuration", () => {
     expect(config.archon.baseUrl).toBe("http://archon:3090");
   });
 
+  test("an empty environment override leaves the configured value", () => {
+    const config = parseConfig(
+      { archon: { baseUrl: "http://archon-configured:3090" } },
+      { AMC_ARCHON_URL: "" },
+    );
+    expect(config.archon.baseUrl).toBe("http://archon-configured:3090");
+  });
+
   test("secrets come from env or *_FILE", () => {
     const dir = mkdtempSync(join(tmpdir(), "amc-secret-"));
     const file = join(dir, "token");
