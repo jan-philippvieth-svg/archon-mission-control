@@ -10,6 +10,9 @@ export interface ConfigIssues {
 
 const PLACEHOLDER_HASH = "0".repeat(64);
 
+/** Host names as `URL.hostname` reports them; IPv6 keeps its brackets. */
+export const LOOPBACK_HOSTNAMES: ReadonlySet<string> = new Set(["127.0.0.1", "localhost", "[::1]"]);
+
 function validTimezone(timezone: string): boolean {
   try {
     new Intl.DateTimeFormat("en-US", { timeZone: timezone });
@@ -64,6 +67,24 @@ export function configIssues(config: Config, secrets?: Secrets): ConfigIssues {
           `auth.users.${i}.tokenSha256: still the all-zero placeholder, so "${u.name}" cannot sign in`,
         );
     });
+  }
+
+  const ai = config.ai.http;
+  const publicUrl = ai.publicUrl ? new URL(ai.publicUrl) : null;
+  if (publicUrl && publicUrl.protocol === "http:" && !LOOPBACK_HOSTNAMES.has(publicUrl.hostname))
+    errors.push(
+      `ai.http.publicUrl: "${ai.publicUrl}" uses http on a non-loopback host; assistants outside this machine need https`,
+    );
+  if (ai.exposure === "external") {
+    if (publicUrl?.protocol !== "https:")
+      errors.push('ai.http.exposure: "external" needs an https ai.http.publicUrl');
+    if (config.auth.mode === "local")
+      errors.push(
+        'ai.http.exposure: "external" needs auth.mode "token" or "proxy"; local mode has no sign-in to protect the OAuth consent page',
+      );
+    warnings.push(
+      `ai.http.exposure: "external" — AI endpoints answer requests for ${ai.publicUrl ?? "(no publicUrl)"}; keep the reverse proxy and TLS in front of them`,
+    );
   }
 
   if (secrets) {

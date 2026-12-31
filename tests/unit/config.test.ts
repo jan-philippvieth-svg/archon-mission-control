@@ -28,6 +28,37 @@ describe("configuration", () => {
       alertPercent: [75, 90, 100],
       accounts: {},
     });
+    expect(config.ai).toEqual({
+      http: { exposure: "loopback", allowedOrigins: [] },
+      maxConnectionDays: 90,
+      rateLimitPerMinute: 60,
+    });
+  });
+
+  test("external AI exposure needs an https publicUrl and a sign-in, and is warned about", () => {
+    const token = {
+      mode: "token",
+      users: [{ name: "ops", role: "operator", tokenSha256: "a".repeat(64), realms: ["private"] }],
+    };
+    expect(() => parseConfig({ ai: { http: { exposure: "external" } }, auth: token })).toThrow(
+      /needs an https ai.http.publicUrl/,
+    );
+    expect(() =>
+      parseConfig({
+        ai: { http: { exposure: "external", publicUrl: "https://mission-control.example.com" } },
+      }),
+    ).toThrow(/needs auth.mode "token" or "proxy"/);
+    expect(() =>
+      parseConfig({ ai: { http: { publicUrl: "http://mission-control.example.com" } } }),
+    ).toThrow(/uses http on a non-loopback host/);
+    const external = parseConfig({
+      ai: { http: { exposure: "external", publicUrl: "https://mission-control.example.com" } },
+      auth: token,
+    });
+    expect(configIssues(external).warnings.join("\n")).toContain('ai.http.exposure: "external"');
+    expect(
+      parseConfig({ ai: { http: { publicUrl: "http://127.0.0.1:4310" } } }).ai.http.publicUrl,
+    ).toBe("http://127.0.0.1:4310");
   });
 
   test.each(["/tmp/amc", "/var/tmp/state", "/dev/shm/x", join(tmpdir(), "amc")])(

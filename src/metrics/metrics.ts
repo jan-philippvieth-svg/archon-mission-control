@@ -226,3 +226,35 @@ export function billedCost(config: Config): { monthlyUsd: number; label: string 
         label: config.billing.label ?? "operator-entered billing",
       };
 }
+
+export interface ReportedUsage {
+  runs: number;
+  runsWithCost: number;
+  reportedCostUsd: number | null;
+  tokensIn: number | null;
+  tokensOut: number | null;
+}
+
+/** Totals of what Archon run metadata reported; null where no run reported the figure. */
+export function reportedUsage(
+  db: Db,
+  sinceIso: string,
+  projectIds: string[] | null = null,
+): ReportedUsage {
+  const scope = projectScope(sinceIso, projectIds);
+  const r = db
+    .query<
+      { n: number; nc: number; c: number | null; ti: number | null; to: number | null },
+      string[]
+    >(
+      `SELECT COUNT(*) AS n, COUNT(cost_usd) AS nc, SUM(cost_usd) AS c, SUM(tokens_in) AS ti, SUM(tokens_out) AS "to" FROM runs WHERE started_at >= ?${scope.on("codebase_id")}`,
+    )
+    .get(...scope.args);
+  return {
+    runs: r?.n ?? 0,
+    runsWithCost: r?.nc ?? 0,
+    reportedCostUsd: r?.c == null ? null : Math.round(r.c * 100) / 100,
+    tokensIn: r?.ti ?? null,
+    tokensOut: r?.to ?? null,
+  };
+}

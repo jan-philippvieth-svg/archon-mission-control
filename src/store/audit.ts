@@ -1,7 +1,7 @@
 import { redactValue } from "../log.ts";
 import type { Db } from "./db.ts";
 
-export type ActorKind = "operator" | "orchestrator" | "system";
+export type ActorKind = "operator" | "orchestrator" | "system" | "ai-connection";
 
 export interface Actor {
   name: string;
@@ -36,8 +36,10 @@ export function audit(
   ).run(at, actor.name, actor.kind, action, target, outcome, JSON.stringify(redactValue(detail)));
 }
 
-export function recentAudit(db: Db, limit = 200): AuditEntry[] {
+export function recentAudit(db: Db, limit = 200, actionPrefix = ""): AuditEntry[] {
   return db
-    .query<AuditEntry, [number]>("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?")
-    .all(limit);
+    .query<AuditEntry, [number, string, number]>(
+      "SELECT * FROM audit_log WHERE substr(action, 1, ?) = ? ORDER BY id DESC LIMIT ?",
+    )
+    .all(actionPrefix.length, actionPrefix, limit);
 }

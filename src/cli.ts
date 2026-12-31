@@ -3,8 +3,13 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { ConfigError, loadConfig, loadSecrets } from "./config/load.ts";
+import { authenticateBearer } from "./ai/connections.ts";
+import { serveMcpStdio } from "./ai/mcp.ts";
+import { ReadService } from "./ai/service.ts";
+import { createApp } from "./app.ts";
+import { ConfigError, loadConfig, loadSecrets, readSecret } from "./config/load.ts";
 import type { Config } from "./config/schema.ts";
+import { logToStderr, registerSecret } from "./log.ts";
 import { BackupError, backupTo, exportAudit, restoreFrom } from "./store/backup.ts";
 import { DB_FILE } from "./store/db.ts";
 import {
@@ -20,6 +25,8 @@ const USAGE = `usage: amc <command> [options]
   backup (--stdout | --out FILE)        consistent copy of the Mission Control database
   restore (--stdin | --file FILE)       replace the database with a checked backup (service stopped)
   audit-export [--since ISO] [--out FILE]  audit log as JSON Lines
+  mcp                                   read-only MCP server on stdio for one AI connection
+                                        (its token in AMC_MCP_TOKEN or AMC_MCP_TOKEN_FILE)
 
 Exit codes: 0 ok (validate: pass or warnings), 1 failed, 2 usage or configuration error.
 `;
@@ -102,6 +109,26 @@ async function run(command: string | undefined, rest: string[], io: CliIo): Prom
       const lines = exportAudit(dbPath(), v.since as string | undefined);
       if (v.out) writeFileSync(v.out as string, lines);
       else await io.stdout(lines);
+      return 0;
+    }
+    case "mcp": {
+      args(rest, {});
+      // stdout carries the protocol from here on; everything else goes to stderr.
+      logToStderr();
+      const token = readSecret(io.env, "AMC_MCP_TOKEN");
+      if (!token) throw new UsageError("mcp needs the connection token in AMC_MCP_TOKEN");
+      registerSecret(token);
+      const app = createApp({ config: config(), secrets: loadSecrets(io.env), reader: true });
+      const auth = authenticateBearer(app.db, app.config, token, "stdio", app.clock());
+      if (!auth.ok) {
+        io.stderr(
+          `the token is unknown, revoked or expired, or not a stdio connection (${auth.reason})\n`,
+        );
+        app.db.close();
+        return 2;
+      }
+      await serveMcpStdio(new ReadService(app), auth.connection.id);
+      app.db.close();
       return 0;
     }
     case undefined:

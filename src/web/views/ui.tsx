@@ -1,6 +1,6 @@
 import type { Child, PropsWithChildren } from "hono/jsx";
-import { atLeast, type Role, type User } from "../auth.ts";
 import { READ_ONLY_REASON } from "../../orchestrator/state.ts";
+import { atLeast, type Role, type User } from "../auth.ts";
 import type { ReadModel, Sourced } from "../data.ts";
 
 export interface PageContext {
@@ -24,6 +24,7 @@ const NAV: Array<{ href: string; label: string; role: Role }> = [
   { href: "/health", label: "Host health", role: "developer" },
   { href: "/decisions", label: "Decisions", role: "developer" },
   { href: "/activity", label: "Activity", role: "viewer" },
+  { href: "/ai", label: "AI integrations", role: "operator" },
 ];
 
 /** Why Mission Control can send no action to Archon right now; empty when it can. */
