@@ -10,6 +10,7 @@ import { parseConfig } from "../src/config/load.ts";
 import { recordSample } from "../src/health/monitor.ts";
 import type { HostSample } from "../src/health/reader.ts";
 import { SYSTEM } from "../src/store/audit.ts";
+import { DB_FILES } from "../src/store/db.ts";
 import { sha256Hex } from "../src/web/auth.ts";
 import { createServer } from "../src/web/server.ts";
 
@@ -84,8 +85,7 @@ function simulatedSample(at: number): HostSample {
 }
 
 if (env.AMC_DEMO_KEEP_DATA !== "1") {
-  for (const suffix of ["", "-wal", "-shm"])
-    rmSync(join(dataDir, `mission-control.db${suffix}`), { force: true });
+  for (const file of DB_FILES) rmSync(join(dataDir, file), { force: true });
 }
 
 const archon = createMockArchon();

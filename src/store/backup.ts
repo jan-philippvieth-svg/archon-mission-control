@@ -1,9 +1,8 @@
 import { Database } from "bun:sqlite";
 import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
 import { join } from "node:path";
+import { DB_FILE, DB_FILES } from "./db.ts";
 import { MIGRATIONS } from "./migrations.ts";
-
-export const DB_FILE = "mission-control.db";
 
 export class BackupError extends Error {}
 
@@ -54,9 +53,7 @@ function checkBackup(file: string): void {
 export function restoreFrom(dataDir: string, file: string, now: Date): string {
   checkBackup(file);
   const keep = join(dataDir, "pre-restore", now.toISOString().replace(/[:.]/g, "-"));
-  const current = [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`].filter((f) =>
-    existsSync(join(dataDir, f)),
-  );
+  const current = DB_FILES.filter((f) => existsSync(join(dataDir, f)));
   if (current.length > 0) {
     mkdirSync(keep, { recursive: true });
     for (const f of current) renameSync(join(dataDir, f), join(keep, f));

@@ -5,11 +5,13 @@ import { MIGRATIONS } from "./migrations.ts";
 
 export type Db = Database;
 
+export const DB_FILE = "mission-control.db";
+/** The database file and the sidecars SQLite keeps next to it in WAL mode. */
+export const DB_FILES = [DB_FILE, `${DB_FILE}-wal`, `${DB_FILE}-shm`] as const;
+
 export function openDatabase(dataDir: string): Db {
   mkdirSync(dataDir, { recursive: true });
-  return initialise(
-    new Database(join(dataDir, "mission-control.db"), { create: true, strict: true }),
-  );
+  return initialise(new Database(join(dataDir, DB_FILE), { create: true, strict: true }));
 }
 
 /** In-memory database for tests. */
