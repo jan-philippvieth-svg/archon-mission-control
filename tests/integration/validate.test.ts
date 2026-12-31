@@ -1,0 +1,193 @@
+import { describe, expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createMockArchon } from "../../mocks/archon.ts";
+import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
+import { main } from "../../src/cli.ts";
+import { parseConfig } from "../../src/config/load.ts";
+import {
+  exitCodeFor,
+  formatHuman,
+  guardedFetch,
+  runValidate,
+} from "../../src/validate/validate.ts";
+import { SYNTHETIC_PROJECTS, simulatedSample } from "../fixtures/harness.ts";
+
+const SECRETS = {
+  githubReadToken: "synthetic-validate-read-token",
+  githubWriteToken: "synthetic-validate-write-token",
+  archonAuthValue: "synthetic-validate-archon-identity",
+};
+const NOW = Date.parse("2026-06-01T10:00:00.000Z");
+// A data directory that never exists: validate must not create it.
+const DATA_DIR = join(import.meta.dir, "../../.amc-tmp/validate-never-created");
+
+function validate(
+  options: { version?: string; missing?: string[]; config?: Record<string, unknown> } = {},
+  fetchArchon?: typeof fetch,
+) {
+  const archon = createMockArchon({ now: () => NOW, ...options });
+  const github = createMockGitHub(() => NOW);
+  return runValidate({
+    config: parseConfig({
+      dataDir: DATA_DIR,
+      archon: { auth: "header", authHeader: "x-synthetic-user" },
+      projects: SYNTHETIC_PROJECTS,
+      ...options.config,
+    }),
+    secrets: SECRETS,
+    fetchArchon: fetchArchon ?? fetchInto(archon.app),
+    fetchGitHub: fetchInto(github.app),
+    sampleHost: () => simulatedSample(NOW),
+    now: () => NOW,
+  });
+}
+
+const statusOf = (report: Awaited<ReturnType<typeof validate>>, id: string) =>
+  report.checks.find((c) => c.id === id)?.status;
+
+describe("validate", () => {
+  test("a tested Archon passes and its inventory, extensions included, is listed", async () => {
+    const report = await validate();
+    expect(report.checks.filter((c) => c.status !== "pass")).toEqual([
+      expect.objectContaining({ id: "mission-control.state", status: "warn" }),
+    ]);
+    expect(report.status).toBe("warn");
+    expect(exitCodeFor(report)).toBe(0);
+    expect(report.archon.version).toBe("0.13.2");
+    expect(report.archon.codebases.map((c) => c.id)).toContain("cb-demo-api");
+    expect(report.archon.workflows.installed).toEqual(["demo-extension-workflow"]);
+    expect(report.archon.workflows.project).toEqual(["demo-implement"]);
+    expect(report.archon.providers).toContainEqual({
+      id: "demo-extension-provider",
+      builtIn: false,
+    });
+    expect(report.archon.runCounts?.failed).toBeGreaterThan(0);
+    expect(formatHuman(report)).toContain("[PASS] archon.version: Archon 0.13.2 is tested");
+    expect(existsSync(DATA_DIR)).toBe(false);
+  });
+
+  test("an untested version is reported read-only; a missing action is named", async () => {
+    const untested = await validate({ version: "0.99.0" });
+    const version = untested.checks.find((c) => c.id === "archon.version");
+    expect(version?.status).toBe("warn");
+    expect(version?.summary).toContain("runs read-only until an operator acknowledges it");
+
+    const missing = await validate({ missing: ["launch"] });
+    const ops = missing.checks.find((c) => c.id === "archon.operations");
+    expect(ops?.status).toBe("warn");
+    expect(ops?.details.join()).toContain(
+      "launch (POST /api/workflows/{name}/run): action disabled",
+    );
+  });
+
+  test("an unreachable Archon fails with exit code 1", async () => {
+    const report = await validate({}, (async () => {
+      throw new Error("connection refused");
+    }) as unknown as typeof fetch);
+    expect(statusOf(report, "archon.reachable")).toBe("fail");
+    expect(report.status).toBe("fail");
+    expect(exitCodeFor(report)).toBe(1);
+  });
+
+  test("a project Archon does not know fails", async () => {
+    const report = await validate({
+      config: {
+        projects: [{ ...SYNTHETIC_PROJECTS[0], codebaseId: "cb-unknown", workflow: "nope" }],
+      },
+    });
+    const projects = report.checks.find((c) => c.id === "projects");
+    expect(projects?.status).toBe("fail");
+    expect(projects?.details).toEqual([
+      "demo-api: Archon has no codebase cb-unknown",
+      "demo-api: Archon has no workflow nope",
+    ]);
+    expect(report.suggestedProjects.map((p) => p.codebaseId)).toContain("cb-demo-api");
+  });
+
+  test("a classic token with write scopes is flagged", async () => {
+    const github = createMockGitHub(() => NOW);
+    const inner = fetchInto(github.app);
+    const report = await runValidate({
+      config: parseConfig({ dataDir: DATA_DIR }),
+      secrets: { githubReadToken: SECRETS.githubReadToken },
+      fetchArchon: fetchInto(createMockArchon({ now: () => NOW }).app),
+      fetchGitHub: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const res = await inner(input, init);
+        const headers = new Headers(res.headers);
+        headers.set("x-oauth-scopes", "read:org, repo");
+        return new Response(res.body, { status: res.status, headers });
+      }) as typeof fetch,
+      sampleHost: () => simulatedSample(NOW),
+      now: () => NOW,
+    });
+    const token = report.checks.find((c) => c.id === "github.token");
+    expect(token?.status).toBe("warn");
+    expect(token?.summary).toContain("write scopes (repo)");
+  });
+
+  test("the guarded fetch refuses writes before they reach the network", async () => {
+    let called = false;
+    const guarded = guardedFetch((async () => {
+      called = true;
+      return new Response("{}");
+    }) as unknown as typeof fetch);
+    await expect(
+      guarded("http://user:pass@archon.invalid/api/conversations", { method: "POST" }),
+    ).rejects.toThrow(
+      "validate is read-only: refused POST http://archon.invalid/api/conversations",
+    );
+    expect(called).toBe(false);
+  });
+
+  test("no credential appears in the report", async () => {
+    const report = await validate();
+    const text = `${JSON.stringify(report)}\n${formatHuman(report)}`;
+    for (const secret of Object.values(SECRETS)) expect(text).not.toContain(secret);
+    expect(report.github).toMatchObject({ readToken: "set", writeToken: "set" });
+  });
+
+  test("the CLI writes only the --out file and prints JSON", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "amc-validate-"));
+    const configFile = join(dir, "config.json");
+    writeFileSync(configFile, JSON.stringify({ dataDir: DATA_DIR }));
+    const out = join(dir, "report.json");
+    let printed = "";
+    const code = await main(["validate", "--json", "--out", out], {
+      env: { AMC_CONFIG: configFile },
+      stdout: (text) => {
+        printed += String(text);
+        return undefined;
+      },
+      stderr: () => {},
+      stdin: async () => new Uint8Array(),
+      validate: {
+        fetchArchon: fetchInto(createMockArchon({ now: () => NOW }).app),
+        sampleHost: () => simulatedSample(NOW),
+        now: () => NOW,
+      },
+    });
+    expect(code).toBe(0);
+    expect(JSON.parse(printed).status).toBe("warn");
+    expect(readdirSync(dir).sort()).toEqual(["config.json", "report.json"]);
+    expect(existsSync(DATA_DIR)).toBe(false);
+  });
+
+  test("an invalid configuration exits 2 with the reason", async () => {
+    const dir = mkdtempSync(join(tmpdir(), "amc-validate-"));
+    const configFile = join(dir, "config.json");
+    writeFileSync(configFile, JSON.stringify({ orchestrator: { timezone: "Mars/Olympus" } }));
+    let errors = "";
+    const code = await main(["validate"], {
+      env: { AMC_CONFIG: configFile },
+      stdout: () => undefined,
+      stderr: (text) => {
+        errors += text;
+      },
+      stdin: async () => new Uint8Array(),
+    });
+    expect(code).toBe(2);
+    expect(errors).toContain("orchestrator.timezone");
+  });
+});
