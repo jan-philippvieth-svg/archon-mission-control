@@ -3,6 +3,7 @@ import { BILLING_REFUSAL } from "../../mocks/github.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { beginIntent } from "../../src/orchestrator/intents.ts";
+import { readings } from "../../src/scheduler/capacity.ts";
 import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
 import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
@@ -602,6 +603,15 @@ describe("capacity & strategy", () => {
       csrf: opsCsrf,
     });
     expect(flash(refused)).toContain("between 0 and 100");
+    for (const used of ["", " "]) {
+      const empty = await ops.post("/actions/quota", {
+        windowId: "five-hour",
+        used,
+        csrf: opsCsrf,
+      });
+      expect(flash(empty)).toContain("used:");
+    }
+    expect(readings(h.app.db, "five-hour").map((r) => r.used)).toEqual([42]);
     expect(recentAudit(h.app.db, 10).map((e) => e.action)).toEqual(
       expect.arrayContaining(["strategy.override", "strategy.set", "quota.manual-entry"]),
     );
