@@ -135,6 +135,16 @@ script rollback --dry-run >/dev/null
 check $? "rollback --dry-run changes nothing"
 
 reset_log
+snapshot=$(cat "$B/.amc-state/previous-backup")
+cp "$snapshot.sha256" "$WORK/snapshot.sha256"
+printf '%064d  x\n' 0 >"$snapshot.sha256"
+! script rollback --yes 2>/dev/null >/dev/null
+check $? "rollback refuses a snapshot that fails its checksum"
+[ "$(cksum <"$B/.env")" = "$env_before" ] && ! mutating && [ -f "$B/.amc-state/previous-version" ]
+check $? "a refused snapshot leaves AMC_VERSION and the update record unchanged"
+cp "$WORK/snapshot.sha256" "$snapshot.sha256"
+
+reset_log
 ! err=$(STUB_RESTORE_FAIL=1 script rollback --yes 2>&1 >/dev/null)
 check $? "a failed rollback exits with an error"
 grep -q "^AMC_VERSION=2.0.0$" "$B/.env" && [ -f "$B/.amc-state/previous-version" ]
