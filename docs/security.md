@@ -1,5 +1,12 @@
 # Security concept
 
+**Read-only by default.** `access.readOnly` defaults to `true`: Mission Control then sends no
+write to Archon or GitHub — operator actions are refused and audited, Draft rules are skipped,
+issue creation is off, and autonomy cannot be enabled. Every page names why the instance is
+read-only. Allowing writes is a reviewed configuration change; enabling autonomy is a separate,
+audited operator action with a confirmation and, for a first test, a time box
+([change management](enterprise-installation.md#change-management-for-writes-and-autonomy)).
+
 **Operation.** Default is local: no login, loopback only, refused on any other address. On a
 server use `token` sign-in or an authenticating reverse proxy (`proxy`), and publish the port on
 loopback behind TLS.
@@ -37,10 +44,21 @@ Queue changes have their own append-only history.
 **Web hardening.** Strict Content-Security-Policy (no inline scripts or styles), `X-Frame-Options:
 DENY`, `nosniff`, `no-referrer`.
 
-**Container.** Non-root user, read-only root file system, `init: true`, state on a volume.
+**Network.** No telemetry and no update checks. At runtime Mission Control connects only to the
+configured Archon API and GitHub API; tests fail on any other destination, in process and on a
+Docker network without egress. Every connection and an egress allowlist example are in the
+[enterprise guide](enterprise-installation.md#network-and-egress). `amc validate` sends only
+GET and HEAD requests.
+
+**Container.** Non-root user, read-only root file system, tini as PID 1, all capabilities
+dropped, `no-new-privileges`, PID, memory and CPU limits, state on a volume. No privileged mode
+and no Docker socket: host health reads the `/proc` and cgroup files the container can see, or
+Archon's when you share its PID namespace and mount its cgroup read-only.
 
 **Supply chain.** Two runtime dependencies (hono, zod), exact versions and a frozen lockfile, a
-license check, CI actions pinned by commit, gitleaks over the full history and a private-marker
+license check, the base image and CI tool images pinned by digest, Debian packages at exact
+versions from a dated snapshot, release artifacts with SHA-256 checksums, an SBOM and a license
+report (optional cosign signing: [releasing](releasing.md)), CI actions pinned by commit, gitleaks over the full history and a private-marker
 check on every pull-request commit and every commit on `main`. A branch without a pull request is
 not scanned by CI; run `bun run check:markers` before pushing it.
 

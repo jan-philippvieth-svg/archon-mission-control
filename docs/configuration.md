@@ -20,10 +20,23 @@ schema is `src/config/schema.ts`; every file in `config/examples/` is validated 
 | `AMC_SESSION_SECRET[_FILE]`                | key for CSRF tokens in local and proxy mode (random per start otherwise) |
 | `AMC_DEBUG=1`                              | debug logging                                                            |
 
+Compose also reads these from `.env` (they are not Mission Control settings):
+
+| Variable                                        | Default                         | Meaning                                                             |
+| ----------------------------------------------- | ------------------------------- | ------------------------------------------------------------------- |
+| `AMC_VERSION`                                   | `local`                         | image tag to run; `deploy/install.sh` and `deploy/update.sh` set it |
+| `AMC_IMAGE`                                     | `archon-mission-control`        | image name without tag, for example a registry path                 |
+| `AMC_PUBLISH_ADDRESS` / `AMC_PUBLISH_PORT`      | `127.0.0.1` / `4310`            | host address and port of the UI                                     |
+| `AMC_CONFIG_FILE`                               | `./mission-control.config.json` | configuration file mounted read-only                                |
+| `AMC_MEM_LIMIT` / `AMC_CPUS` / `AMC_PIDS_LIMIT` | `512m` / `1.0` / `512`          | container limits                                                    |
+
 ## Settings
 
 | Key                                                                | Default                                                          | Meaning                                                                                                                                              |
 | ------------------------------------------------------------------ | ---------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `access.readOnly`                                                  | `true`                                                           | no write to Archon or GitHub, no autonomy; see [security](security.md)                                                                               |
+| `autonomy.allowedModes`                                            | `timeboxed`, `hours`, `continuous`                               | modes an operator may enable; `disabled` is always allowed                                                                                           |
+| `autonomy.maxTimeboxHours`                                         | `24`                                                             | longest time box (1–24)                                                                                                                              |
 | `server.host` / `server.port`                                      | `127.0.0.1` / `4310`                                             | listen address                                                                                                                                       |
 | `dataDir`                                                          | `./data`                                                         | SQLite state; temporary directories are refused                                                                                                      |
 | `auth.mode`                                                        | `local`                                                          | `local` (no login, loopback only), `token`, `proxy`                                                                                                  |
@@ -64,6 +77,28 @@ schema is `src/config/schema.ts`; every file in `config/examples/` is validated 
 | `ci.alertPercent`                                                  | `[75, 90, 100]`                                                  | percentages of the operator-entered limits that raise a `ci-budget` decision, once per period                                                        |
 | `ci.accounts.<owner>.includedMinutes` / `budgetUsd` / `resetDay`   | none / none / `1`                                                | operator-entered limits per GitHub owner, shown labelled as such; `resetDay` (1–28) starts the billing period                                        |
 
+## Validation
+
+The server refuses to start, and `amc validate` exits 2, on a schema error or when: a
+`codebaseId` is configured twice, `orchestrator.timezone` is not an IANA time zone, an operating
+window starts when it ends, or `archon.auth` is `header` without `archon.authHeader`. Each message
+names the key, for example `orchestrator.timezone: "Mars/Olympus" is not an IANA time zone`.
+Warnings are logged at start and listed by `amc validate`: a realm no operator covers, a user
+realm no project uses, the all-zero placeholder token hash, Archon auth without
+`AMC_ARCHON_AUTH_VALUE`, and GitHub write actions without a write token.
+
+## Commands
+
+`amc` runs in the image (`docker compose exec mission-control amc …`); from source use
+`bun src/cli.ts …` (`bun run validate` for the first).
+
+| Command                                       | Does                                                                                                                |
+| --------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `amc validate [--json] [--out FILE]`          | read-only check of configuration, Archon, GitHub and host; exit 0 pass or warnings, 1 failed, 2 configuration error |
+| `amc backup --stdout` / `--out FILE`          | consistent copy of the database                                                                                     |
+| `amc restore --stdin` / `--file FILE`         | replace the database (service stopped); the old one moves to `pre-restore/`                                         |
+| `amc audit-export [--since ISO] [--out FILE]` | audit log as JSON Lines                                                                                             |
+
 To create a token-mode user: generate a long random token (`openssl rand -base64 32`), give it to
 the user, and store only its hash: `printf %s "<token>" | sha256sum`.
 
@@ -71,8 +106,9 @@ the user, and store only its hash: `printf %s "<token>" | sha256sum`.
 
 | File                                  | Scenario                                                               |
 | ------------------------------------- | ---------------------------------------------------------------------- |
+| `config/examples/quickstart.json`     | read-only start used by `deploy/install.sh`                            |
 | `config/examples/local.json`          | single operator on the Archon host                                     |
 | `config/examples/server-token.json`   | server with private and business realms, token sign-in, runbook mounts |
 | `config/examples/server-proxy.json`   | behind an authenticating reverse proxy, GitHub Enterprise              |
-| `config/examples/autonomy-hours.json` | operating hours, Draft rules, budgets                                  |
+| `config/examples/autonomy-hours.json` | writes allowed, autonomy policy, operating hours, Draft rules, budgets |
 | `config/examples/synthetic-demo.json` | compose smoke test on synthetic data                                   |

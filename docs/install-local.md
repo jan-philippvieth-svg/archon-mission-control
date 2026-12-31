@@ -20,7 +20,10 @@ host-health panel sees Archon's processes without any extra configuration.
 
    Fill in your Archon codebase ids and workflow names ([connect-archon](connect-archon.md)) and a
    read-only GitHub token ([github-auth](github-auth.md)).
-4. Start: `bun run start`, then open `http://127.0.0.1:4310`.
+4. Check: `bun run validate` reads Archon, GitHub and the host and changes nothing; it lists your
+   Archon codebases as ready-made `projects` entries.
+5. Start: `bun run start`, then open `http://127.0.0.1:4310`. It starts read-only
+   (`access.readOnly`).
 
 `auth.mode: "local"` has no login and therefore only listens on a loopback address; Mission
 Control refuses to start otherwise. To reach it from another machine, use an SSH tunnel

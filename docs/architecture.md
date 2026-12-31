@@ -62,8 +62,9 @@ reports, so a restart resumes where it stopped.
 reconcile intents (an action written before it is sent is resolved by reading Archon, never
 re-sent blindly), sync items with their runs, raise decisions for gates, dead owners and stale
 runs, apply Draft rules, then — only if autonomy is active — launch at most one admitted item.
-Modes: `disabled` (default), `timeboxed` (≤ 24 h, reverts to disabled), `hours`, `continuous`
-(explicitly confirmed). The emergency stop blocks all Archon actions.
+Modes: `disabled` (default), `timeboxed` (≤ `autonomy.maxTimeboxHours`, reverts to disabled),
+`hours` and `continuous` (both explicitly confirmed), limited to `autonomy.allowedModes`. The
+emergency stop blocks all Archon actions.
 
 **D6 — Admission.** See [resources](resources.md).
 
@@ -91,6 +92,22 @@ replay plan the operator runs; costly or manual steps need a recorded confirmati
 **D11 — Public-repository hygiene.** gitleaks over the full history, a private-marker check
 (e-mail addresses, workspace and home paths, routable IPs, unknown hosts, hashed denylist), and a
 license check that regenerates `THIRD_PARTY_LICENSES.md`.
+
+**D13 — Distribution.** One image, versioned by `package.json`, built reproducibly (base by
+digest, Debian snapshot at exact versions, frozen lockfile, `SOURCE_DATE_EPOCH`) with tini as PID
+1, and a compose bundle whose POSIX `sh` scripts install, update with a database snapshot, roll
+back to the previous image and snapshot, and uninstall without deleting data unless told to. CI
+builds the artifacts with checksums, an SBOM and a license report, and publishes nothing
+([releasing](releasing.md)). Operator commands (`amc validate`, `backup`, `restore`,
+`audit-export`) run inside the image so they see the service's mounts and PID namespace; there is
+no validation endpoint to secure. No sidecar: host health reads what the container can see.
+
+**D14 — Read-only access is a configuration switch.** `access.readOnly` (default `true`) is
+checked at the single Archon write path (`Orchestrator.act`), in `launchBlockers`, in
+`autonomyActive` and `setMode`, before Draft rules and before issue creation. Allowing writes is
+therefore a reviewed change to the mounted configuration, and enabling autonomy stays a separate
+operator action — two keys. A persisted UI toggle was rejected: it would need a migration, an
+expiry loop and a second activation path next to the autonomy controls.
 
 The recommended priority is computed by Mission Control from traceable Archon, GitHub and operator
 inputs and labelled as such; Archon has no priority API.

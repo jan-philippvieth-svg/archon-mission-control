@@ -35,6 +35,14 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
 Screenshots show the built-in demo on **synthetic data** (mock Archon, mock GitHub, simulated host
 metrics). CI captures every view at 1920×1080 and 390×844 as the `screenshots` artifact.
 
+## Install next to your Archon
+
+Follow the [Quickstart](docs/quickstart.md): download a release, verify `SHA256SUMS`, run
+`deploy/install.sh`, set the Archon URL and a read-only GitHub token in `.env`,
+`docker compose up -d`, open the UI, and run `docker compose exec mission-control amc validate`.
+It starts **read-only**; nothing is installed into Archon. Teams running it under change
+management: [Enterprise installation guide](docs/enterprise-installation.md).
+
 ## Try the demo
 
 ```sh
@@ -54,30 +62,33 @@ cp .env.example .env                                         # add a read-only G
 bun run start                                                # Bun loads .env itself
 ```
 
-With Docker, start from `config/examples/server-token.json` (or `server-proxy.json`) instead:
-local sign-in only accepts a loopback bind, and the container binds `0.0.0.0`. Then run
-`docker compose up -d --build` (see [deploy-linux](docs/deploy-linux.md)).
-Start read-only: autonomy stays off until you enable it in the Operator view.
+Check the connection with `bun run validate`. With Docker from a source checkout, run
+`./deploy/install.sh --build` (see [deploy-linux](docs/deploy-linux.md)). Mission Control starts
+read-only: it writes to Archon or GitHub only after `access.readOnly` is set to `false`, and
+autonomy stays off until an operator enables it in the Operator view.
 
 ## Documentation
 
-| Topic                                                     |                                                                                              |
-| --------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
-| [Architecture](docs/architecture.md)                      | components, data flow, design decisions                                                      |
-| [Requirements](docs/requirements.md)                      | what is covered and how it is verified                                                       |
-| [Compatibility](docs/compatibility.md)                    | Archon versions, interfaces used, GitHub                                                     |
-| [Local install](docs/install-local.md)                    | Bun on the Archon host                                                                       |
-| [Linux server deployment](docs/deploy-linux.md)           | Docker Compose and systemd                                                                   |
-| [Connecting Archon](docs/connect-archon.md)               | URLs, authentication, projects                                                               |
-| [GitHub authentication](docs/github-auth.md)              | least privilege, fine-grained tokens, the `workflow` scope                                   |
-| [Configuration](docs/configuration.md)                    | every setting and environment variable                                                       |
-| [User manual](docs/user-manual.md)                        | reading the views                                                                            |
-| [Operator manual](docs/operator-manual.md)                | modes, backlog, decisions, CI budgets and blocked verification, emergency stop, runbook      |
-| [Resources](docs/resources.md)                            | admission control, enforced vs advisory limits                                               |
-| [Backup, restore, updates](docs/backup-restore-update.md) |                                                                                              |
-| [Security](docs/security.md)                              | security concept                                                                             |
-| [Troubleshooting](docs/troubleshooting.md)                | zombies and PID exhaustion, `workflow` scope, `/tmp`, jobs refused for billing, quota resets |
-| [Licenses](docs/licenses.md)                              | dependencies, image and CI tools                                                             |
+| Topic                                                      |                                                                                                     |
+| ---------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| [Quickstart](docs/quickstart.md)                           | release → `.env` → `docker compose up -d` → UI → `amc validate`                                     |
+| [Enterprise installation](docs/enterprise-installation.md) | sizing, egress, TLS and SSO, RBAC, tokens, backup/DR, upgrades, audit, hardening, change management |
+| [Releasing](docs/releasing.md)                             | artifacts, reproducibility, checksums, optional signing and GHCR publishing                         |
+| [Architecture](docs/architecture.md)                       | components, data flow, design decisions                                                             |
+| [Requirements](docs/requirements.md)                       | what is covered and how it is verified                                                              |
+| [Compatibility](docs/compatibility.md)                     | Archon versions, interfaces used, GitHub                                                            |
+| [Local install](docs/install-local.md)                     | Bun on the Archon host                                                                              |
+| [Linux server deployment](docs/deploy-linux.md)            | Docker Compose and systemd                                                                          |
+| [Connecting Archon](docs/connect-archon.md)                | URLs, authentication, projects                                                                      |
+| [GitHub authentication](docs/github-auth.md)               | least privilege, fine-grained tokens, the `workflow` scope                                          |
+| [Configuration](docs/configuration.md)                     | every setting and environment variable                                                              |
+| [User manual](docs/user-manual.md)                         | reading the views                                                                                   |
+| [Operator manual](docs/operator-manual.md)                 | modes, backlog, decisions, CI budgets and blocked verification, emergency stop, runbook             |
+| [Resources](docs/resources.md)                             | admission control, enforced vs advisory limits                                                      |
+| [Backup, restore, updates](docs/backup-restore-update.md)  | deploy scripts, rollback, what a backup contains                                                    |
+| [Security](docs/security.md)                               | security concept                                                                                    |
+| [Troubleshooting](docs/troubleshooting.md)                 | zombies and PID exhaustion, `workflow` scope, `/tmp`, jobs refused for billing, quota resets        |
+| [Licenses](docs/licenses.md)                               | dependencies, image and CI tools                                                                    |
 
 ## Development
 
@@ -86,6 +97,8 @@ bun run lint && bun run format:check && bun run typecheck
 bun run test            # unit and integration tests against mocks
 bun run test:e2e        # Playwright: the UI drives the orchestrator
 bun run check:licenses && bun run check:markers
+sh tests/deploy/run.sh  # deploy scripts against a stub docker
+bun run release -- --bundle-only   # the compose bundle into dist/release/
 ```
 
 Everything in this repository is public. Tests and examples use only synthetic data; the
