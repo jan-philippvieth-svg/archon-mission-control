@@ -83,8 +83,8 @@ only from `billing.monthlyUsd`. No productivity or time-saved claims.
 **D12 — CI verification is observed, never triggered.** Mission Control reads GitHub Actions and
 never dispatches, re-runs or cancels a run; the write allowlist stays as in D7. A commit counts as
 verified only when a run of the same workflow passed on that exact SHA. A job GitHub refused
-(billing, quota, rate limit, outage recognised from its annotations, or a failed job that never
-ran a step under unrecognised wording) leaves the SHA UNVERIFIED in
+(billing, quota, rate limit, outage recognised from the annotations of a job that never ran a
+step, or under unrecognised wording; of a job that ran, only a lost runner or a storage quota) leaves the SHA UNVERIFIED in
 the ledger (migration 2), and blocked CI is never shown or scheduled as passed. Recovery is a
 replay plan the operator runs; costly or manual steps need a recorded confirmation first.
 

@@ -1,5 +1,5 @@
 // Classifies why GitHub Actions did not run a job, from the job's annotations. A job that
-// matches nothing and never started is an unrecognised refusal (see `refusedJob`).
+// matches nothing and never started is an unrecognised refusal (see `jobBlock`).
 import type { Annotation, Job } from "../github/client.ts";
 
 export const BLOCK_REASONS = ["billing", "quota", "rate_limit", "outage", "unrecognised"] as const;
@@ -10,11 +10,16 @@ export interface Block {
   detail: string;
 }
 
-/** In match order; `example` quotes the GitHub message each pattern was written for. */
+/**
+ * In match order; `example` quotes the GitHub message each pattern was written for. Steps can
+ * print any text as an annotation, so a pattern counts on a job that ran steps only when
+ * `afterStart` says GitHub itself writes that message there.
+ */
 export const BLOCK_PATTERNS: ReadonlyArray<{
   reason: BlockReason;
   pattern: RegExp;
   example: string;
+  afterStart?: true;
 }> = [
   {
     reason: "billing",
@@ -31,6 +36,7 @@ export const BLOCK_PATTERNS: ReadonlyArray<{
     reason: "quota",
     pattern: /(artifact|cache) storage quota/i,
     example: "Failed to CreateArtifact: Artifact storage quota has been hit.",
+    afterStart: true,
   },
   {
     reason: "quota",
@@ -44,21 +50,17 @@ export const BLOCK_PATTERNS: ReadonlyArray<{
   },
   {
     reason: "outage",
-    pattern:
-      /(lost communication with the server|internal server error|service unavailable|could not acquire a runner|GitHub Actions is (currently )?(experiencing|unavailable))/i,
+    pattern: /runner: .* lost communication with the server/i,
     example: "The hosted runner: GitHub Actions 2 lost communication with the server.",
+    afterStart: true,
+  },
+  {
+    reason: "outage",
+    pattern:
+      /(internal server error|service unavailable|could not acquire a runner|GitHub Actions is (currently )?(experiencing|unavailable))/i,
+    example: "Could not acquire a runner for this job.",
   },
 ];
-
-export function classifyAnnotations(
-  annotations: readonly Pick<Annotation, "message">[],
-): Block | null {
-  for (const { reason, pattern } of BLOCK_PATTERNS) {
-    const hit = annotations.find((a) => pattern.test(a.message));
-    if (hit) return { reason, detail: hit.message };
-  }
-  return null;
-}
 
 /** A job a runner picked up; a refused job never ran a step. */
 export function ran(job: Pick<Job, "started_at" | "steps">): boolean {
@@ -66,16 +68,22 @@ export function ran(job: Pick<Job, "started_at" | "steps">): boolean {
 }
 
 /**
- * A job that did not pass without a runner ever running a step was refused by GitHub, whatever
- * its annotation says; cancelled jobs (a superseded run, an operator) are not refusals.
+ * Why GitHub kept a job that did not pass from running, or null when the job's own steps failed.
+ * A job without a runner ever running a step was refused, whatever its annotation says;
+ * cancelled jobs (a superseded run, an operator) are refusals only when an annotation says so.
  */
-export function refusedJob(
+export function jobBlock(
   job: Pick<Job, "name" | "conclusion" | "started_at" | "steps">,
   annotations: readonly Pick<Annotation, "message">[],
 ): Block | null {
-  if (ran(job)) return null;
-  if (job.conclusion === null || job.conclusion === "cancelled" || !NOT_PASSED.has(job.conclusion))
-    return null;
+  if (job.conclusion === null || !NOT_PASSED.has(job.conclusion)) return null;
+  const started = ran(job);
+  for (const { reason, pattern, afterStart } of BLOCK_PATTERNS) {
+    if (started && !afterStart) continue;
+    const hit = annotations.find((a) => pattern.test(a.message));
+    if (hit) return { reason, detail: hit.message };
+  }
+  if (started || job.conclusion === "cancelled") return null;
   const said = annotations.map((a) => a.message).join(" / ");
   return {
     reason: "unrecognised",

@@ -91,6 +91,7 @@ comparable" and they raise no alert. An included-minutes or budget limit you did
 **Blocked verification queue.** When GitHub refuses a job (the job's annotation names billing,
 a quota, a rate limit or an outage; a failed job that never ran a step under any other wording is
 `unrecognised`, quoting the annotation) or a run stays queued longer than `ci.queuedOutageMinutes`,
+or a job that ran loses its runner or hits the artifact or cache storage quota,
 the ledger records one entry per repository, head SHA and workflow: the reason and GitHub's
 message, when GitHub first refused it, the pending jobs, the workflow's dispatch inputs, the
 blocked run and the local evidence (the latest completion report Mission Control wrote for an

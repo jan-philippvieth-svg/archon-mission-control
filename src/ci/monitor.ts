@@ -25,14 +25,7 @@ import {
   periodFigures,
   thresholdCrossings,
 } from "./budget.ts";
-import {
-  type Block,
-  type BlockReason,
-  classifyAnnotations,
-  NOT_PASSED,
-  ran,
-  refusedJob,
-} from "./detect.ts";
+import { type Block, type BlockReason, jobBlock, NOT_PASSED, ran } from "./detect.ts";
 import {
   findEntry,
   type LedgerEntry,
@@ -287,9 +280,12 @@ export class CiMonitor {
     let refusal: Block | null = null;
     for (const job of notPassed) {
       const annotations = await this.read(() => this.github.checkRunAnnotations(repo, job.id));
-      block = classifyAnnotations(annotations);
-      if (block) break;
-      refusal ??= refusedJob(job, annotations);
+      const found = jobBlock(job, annotations);
+      if (found?.reason === "unrecognised") refusal ??= found;
+      else if (found) {
+        block = found;
+        break;
+      }
     }
     block ??= refusal;
     observe(started(jobs), block?.reason ?? null);

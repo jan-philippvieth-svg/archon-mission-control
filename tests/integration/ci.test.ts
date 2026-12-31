@@ -82,7 +82,7 @@ describe("blocked verification ledger", () => {
     expect(recentAudit(h.app.db).some((a) => a.action === "ci.ledger.verified")).toBe(true);
   });
 
-  test("a re-run that fails without a block annotation marks the entry failed", async () => {
+  test("a re-run whose job ran and failed marks the entry failed, whatever its output says", async () => {
     const h = harness();
     await h.app.orchestrator.tick();
     h.advance(60_000);
@@ -92,7 +92,10 @@ describe("blocked verification ledger", () => {
         name: "e2e",
         conclusion: "failure",
         started: true,
-        annotations: ["Process completed with exit code 1."],
+        annotations: [
+          "API rate limit exceeded for user ID 1.",
+          "Process completed with exit code 1.",
+        ],
       },
     ]);
     await h.app.orchestrator.tick();
