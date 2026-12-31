@@ -23,13 +23,17 @@ schema is `src/config/schema.ts`; every file in `config/examples/` is validated 
 
 Compose also reads these from `.env` (they are not Mission Control settings):
 
-| Variable                                        | Default                         | Meaning                                                             |
-| ----------------------------------------------- | ------------------------------- | ------------------------------------------------------------------- |
-| `AMC_VERSION`                                   | `local`                         | image tag to run; `deploy/install.sh` and `deploy/update.sh` set it |
-| `AMC_IMAGE`                                     | `archon-mission-control`        | image name without tag, for example a registry path                 |
-| `AMC_PUBLISH_ADDRESS` / `AMC_PUBLISH_PORT`      | `127.0.0.1` / `4310`            | host address and port of the UI                                     |
-| `AMC_CONFIG_FILE`                               | `./mission-control.config.json` | configuration file mounted read-only                                |
-| `AMC_MEM_LIMIT` / `AMC_CPUS` / `AMC_PIDS_LIMIT` | `512m` / `1.0` / `512`          | container limits                                                    |
+| Variable                                         | Default                         | Meaning                                                                                       |
+| ------------------------------------------------ | ------------------------------- | --------------------------------------------------------------------------------------------- |
+| `AMC_VERSION`                                    | `local`                         | image tag to run; `deploy/install.sh` and `deploy/update.sh` set it                           |
+| `AMC_IMAGE`                                      | `archon-mission-control`        | image name without tag, for example a registry path                                           |
+| `AMC_PUBLISH_ADDRESS` / `AMC_PUBLISH_PORT`       | `127.0.0.1` / `4310`            | host address and port of the UI                                                               |
+| `AMC_CONFIG_FILE`                                | `./mission-control.config.json` | configuration file mounted read-only                                                          |
+| `AMC_MEM_LIMIT` / `AMC_CPUS` / `AMC_PIDS_LIMIT`  | `512m` / `1.0` / `512`          | container limits                                                                              |
+| `AMC_HTTPS_OVERLAY`                              | `off`                           | `on` adds `compose.https.yaml` (Caddy, public HTTPS); see [HTTPS exposure](https-exposure.md) |
+| `AMC_HTTPS_PUBLISH_ADDRESS`                      | `127.0.0.1`                     | host address Caddy's ports 80 and 443 are published on                                        |
+| `AMC_PUBLIC_HOST`                                | empty                           | DNS name hosted clients reach; must equal the host of `ai.http.publicUrl`                     |
+| `AMC_CONSENT_USER` / `AMC_CONSENT_PASSWORD_HASH` | empty                           | Basic auth in front of the OAuth consent sign-in (base64 of a bcrypt hash)                    |
 
 ## Settings
 
