@@ -3,7 +3,7 @@ import { ledgerTarget } from "../../ci/ledger.ts";
 import { billedCost } from "../../metrics/metrics.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import type { CompletionReport } from "../../orchestrator/reports.ts";
-import { readState } from "../../orchestrator/state.ts";
+import { type OrchestratorState, readState, timeboxEnd } from "../../orchestrator/state.ts";
 import type { ReadModel, Sourced, StoredRun } from "../data.ts";
 import {
   BarChart,
@@ -11,6 +11,7 @@ import {
   Empty,
   Ext,
   Layout,
+  launchPauses,
   Num,
   type PageContext,
   Pill,
@@ -62,22 +63,36 @@ function RunCounts(props: { runs: Sourced<ArchonRun[]> }) {
   );
 }
 
-export function autonomySummary(model: ReadModel): { label: string; tone: string } {
-  const s = readState(model.app.db);
-  if (s.emergencyStop)
-    return { label: `EMERGENCY STOP — ${s.stopReason ?? "engaged"}`, tone: "failed" };
-  if (model.app.config.access.readOnly)
-    return { label: "Read-only instance — autonomy inactive", tone: "muted" };
+function activeModeLabel(s: OrchestratorState, maxTimeboxHours: number): string {
   switch (s.mode) {
     case "disabled":
-      return { label: "Autonomy disabled", tone: "muted" };
-    case "timeboxed":
-      return { label: `Time-boxed until ${s.modeUntil ?? "?"}`, tone: "running" };
+      return "Autonomy disabled";
+    case "timeboxed": {
+      const until = timeboxEnd(s, maxTimeboxHours);
+      return `Time-boxed until ${until === null ? "?" : new Date(until).toISOString()}`;
+    }
     case "hours":
-      return { label: "Operating hours", tone: "running" };
+      return "Operating hours";
     case "continuous":
-      return { label: `Continuous (confirmed by ${s.modeSetBy ?? "operator"})`, tone: "running" };
+      return `Continuous (confirmed by ${s.modeSetBy ?? "operator"})`;
   }
+}
+
+export function autonomySummary(model: ReadModel): { label: string; tone: string } {
+  const s = readState(model.app.db);
+  const config = model.app.config;
+  if (s.emergencyStop)
+    return { label: `EMERGENCY STOP — ${s.stopReason ?? "engaged"}`, tone: "failed" };
+  if (config.access.readOnly)
+    return { label: "Read-only instance — autonomy inactive", tone: "muted" };
+  if (s.mode === "disabled") return { label: "Autonomy disabled", tone: "muted" };
+  const label = activeModeLabel(s, config.autonomy.maxTimeboxHours);
+  const paused = config.autonomy.allowedModes.includes(s.mode)
+    ? launchPauses(model)[0]
+    : `${s.mode} mode is not allowed by autonomy.allowedModes`;
+  return paused
+    ? { label: `${label} — paused: ${paused}`, tone: "paused" }
+    : { label, tone: "running" };
 }
 
 function HealthSummary(props: { model: ReadModel }) {
@@ -254,7 +269,7 @@ export function OverviewPage(props: { ctx: PageContext }) {
           <p>
             <Pill text={autonomy.label} tone={autonomy.tone} />
           </p>
-          {readState(model.app.db).mode === "disabled" && (
+          {!model.app.config.access.readOnly && readState(model.app.db).mode === "disabled" && (
             <p class="muted">Autonomy is off unless an operator enables it.</p>
           )}
         </Card>

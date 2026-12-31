@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { BILLING_REFUSAL } from "../../mocks/github.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
+import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
 import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { createServer } from "../../src/web/server.ts";
@@ -214,6 +215,46 @@ describe("read-only instance", () => {
       back: "/operator",
     });
     expect(flash(res)).toContain("read-only instance");
+    expect(await (await ops.get("/")).text()).not.toContain("unless an operator enables it");
+
+    const gate = (await (await ops.get("/decisions")).text())
+      .split("<li>")
+      .find((li) => li.includes("waits for an answer"));
+    expect(gate).toContain(
+      "Mission Control cannot send it there now: writes are off in the configuration (access.readOnly)",
+    );
+    expect(gate).not.toContain(">Approve<");
+  });
+
+  test("an emergency stop pauses launches without claiming GitHub writes stop", async () => {
+    const { h, web } = setup();
+    await h.app.orchestrator.tick();
+    setEmergencyStop(h.app.db, true, "synthetic drill", operatorActor, h.now());
+    const page = await (await new Browser(web).get("/")).text();
+    expect(page).toContain(
+      "Mission Control starts no Archon runs — emergency stop: synthetic drill",
+    );
+    expect(page).not.toContain("sends nothing to Archon or GitHub");
+  });
+
+  test("an active mode Archon refuses shows as paused, with the reason", async () => {
+    const h = harness({ archonVersion: "0.14.0" });
+    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+    await h.app.orchestrator.tick();
+    setMode(h.app.db, { mode: "continuous", confirm: true }, operatorActor, h.app.config, h.now());
+    const page = await (await new Browser(web).get("/")).text();
+    expect(page).toContain(
+      "Continuous (confirmed by ops) — paused: Archon 0.14.0 is untested and not acknowledged by an operator",
+    );
+  });
+
+  test("modes the policy leaves out are named, not silently missing", async () => {
+    const { web } = setup({ ...tokenAuth, autonomy: { allowedModes: ["timeboxed"] } });
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    expect(await (await ops.get("/operator")).text()).toContain(
+      "Not offered by this installation&#39;s policy (autonomy.allowedModes): Operating hours, Continuous mode.",
+    );
   });
 
   test("no banner when writes are allowed and Archon is tested", async () => {
