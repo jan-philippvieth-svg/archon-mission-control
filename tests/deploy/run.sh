@@ -1,0 +1,171 @@
+#!/bin/sh
+# Tests the deploy scripts against a stub docker in a throw-away bundle directory. POSIX sh, so
+# it runs under dash and busybox ash: SH=ash tests/deploy/run.sh
+# Checks keep running after a failure, so -e is off: each check reads the status of the line before.
+# shellcheck disable=SC2319
+set -u
+HERE=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
+REPO=$(CDPATH='' cd -- "$HERE/../.." && pwd)
+SH=${SH:-sh}
+WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
+PATH="$HERE/stub:$PATH"
+STUB_LOG="$WORK/docker.log"
+export PATH STUB_LOG
+
+B="$WORK/bundle"
+mkdir -p "$B/config/examples"
+cp "$REPO/compose.yaml" "$REPO/compose.build.yaml" "$REPO/.env.example" "$B/"
+cp "$REPO/config/examples/quickstart.json" "$B/config/examples/"
+cp -R "$REPO/deploy" "$B/deploy"
+printf '1.2.3-test\n' >"$B/VERSION"
+
+failures=0
+ok() { printf 'ok   %s\n' "$1"; }
+fail() {
+  printf 'FAIL %s\n' "$1"
+  failures=$((failures + 1))
+}
+check() {
+  if [ "$1" = 0 ]; then ok "$2"; else fail "$2"; fi
+}
+script() {
+  name=$1
+  shift
+  $SH "$B/deploy/$name.sh" "$@"
+}
+logged() { grep -q -- "$1" "$STUB_LOG"; }
+mutating() { grep -E -q ' (up|load|build|pull|down|run|exec|stop|rm) ' "$STUB_LOG"; }
+listing() { (cd "$B" && find . -print | sort); }
+reset_log() { : >"$STUB_LOG"; }
+line_of() { grep -n -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
+
+# --- install ------------------------------------------------------------------------------
+reset_log
+before=$(listing)
+out=$(script install --dry-run)
+[ "$(listing)" = "$before" ]
+check $? "install --dry-run creates no file"
+! mutating
+check $? "install --dry-run makes no mutating docker call"
+printf "%s" "$out" | grep -q "\[dry-run\] create .env"
+check $? "install --dry-run says what it would do"
+
+reset_log
+out=$(script install)
+grep -q "^AMC_VERSION=1.2.3-test$" "$B/.env"
+check $? "install creates .env with the bundle version"
+[ -n "$(find "$B/.env" -perm 600)" ]
+check $? "install keeps .env private"
+! grep -q "0000000000000000000000000000000000000000000000000000000000000000" "$B/mission-control.config.json"
+check $? "install replaces the placeholder token hash"
+[ "$(printf "%s\n" "$out" | grep -c "shown once")" = 1 ]
+check $? "install prints the sign-in token once"
+logged "up -d --wait"
+check $? "install starts and waits for health"
+config_sum=$(cksum <"$B/mission-control.config.json")
+
+reset_log
+out=$(script install)
+printf "%s" "$out" | grep -q "kept .env"
+check $? "a second install keeps .env"
+[ "$(cksum <"$B/mission-control.config.json")" = "$config_sum" ]
+check $? "a second install keeps the configuration"
+! printf "%s" "$out" | grep -q "shown once"
+check $? "a second install prints no new token"
+
+# --- image archives -----------------------------------------------------------------------
+R="$WORK/release"
+mkdir -p "$R"
+printf 'synthetic image archive\n' >"$R/image.tar"
+(cd "$R" && sha256sum image.tar >SHA256SUMS)
+reset_log
+script install --image-archive "$R/image.tar" --no-start >/dev/null
+logged "load -i $R/image.tar"
+check $? "a verified archive is loaded"
+printf 'tampered\n' >>"$R/image.tar"
+reset_log
+! script install --image-archive "$R/image.tar" --no-start 2>/dev/null >/dev/null
+check $? "a tampered archive is refused"
+! logged " load "
+check $? "a tampered archive is never loaded"
+printf 'unlisted\n' >"$R/other.tar"
+! script install --image-archive "$R/other.tar" --no-start 2>/dev/null >/dev/null
+check $? "an archive missing from SHA256SUMS is refused"
+
+# --- backup, update, rollback ---------------------------------------------------------------
+reset_log
+STUB_RUNNING=1 script backup --label drill >/dev/null
+ls "$B"/backups/amc-1.2.3-test-drill-*.db.sha256 >/dev/null 2>&1
+check $? "backup writes a file and its checksum"
+logged "exec -T mission-control amc backup --stdout"
+check $? "backup reads from the running service"
+
+reset_log
+STUB_RUNNING=1 script update --version 2.0.0 >/dev/null
+grep -q "^AMC_VERSION=2.0.0$" "$B/.env"
+check $? "update switches AMC_VERSION"
+[ "$(cat "$B/.amc-state/previous-version")" = 1.2.3-test ]
+check $? "update records the previous version"
+[ -f "$(cat "$B/.amc-state/previous-backup")" ]
+check $? "update records the pre-update snapshot"
+[ "$(line_of "amc backup")" -lt "$(line_of "up -d")" ]
+check $? "update backs up before it restarts"
+
+reset_log
+out=$(script update --version 2.0.0)
+printf "%s" "$out" | grep -q "nothing to do" && ! mutating
+check $? "a repeated update is a no-op"
+
+reset_log
+env_before=$(cksum <"$B/.env")
+! script rollback 2>/dev/null >/dev/null
+check $? "rollback without --yes is refused"
+[ "$(cksum <"$B/.env")" = "$env_before" ] && ! mutating
+check $? "a refused rollback changes nothing"
+script rollback --dry-run >/dev/null
+[ "$(cksum <"$B/.env")" = "$env_before" ] && ! mutating && [ -f "$B/.amc-state/previous-version" ]
+check $? "rollback --dry-run changes nothing"
+
+reset_log
+script rollback --yes >/dev/null
+grep -q "^AMC_VERSION=1.2.3-test$" "$B/.env"
+check $? "rollback restores AMC_VERSION"
+[ "$(line_of " stop ")" -lt "$(line_of "amc restore --stdin")" ] && [ "$(line_of "amc restore --stdin")" -lt "$(line_of "up -d")" ]
+check $? "rollback stops, restores, then starts"
+[ ! -f "$B/.amc-state/previous-version" ] && ls -d "$B"/.amc-state/rolled-back-* >/dev/null 2>&1
+check $? "rollback archives the update record"
+
+# --- restore --------------------------------------------------------------------------------
+backup=$(find "$B/backups" -name '*drill*.db' | head -n 1)
+reset_log
+! script restore "$backup" 2>/dev/null >/dev/null && ! mutating
+check $? "restore without --yes is refused"
+printf 'x' >>"$backup"
+! script restore "$backup" --yes 2>/dev/null >/dev/null && ! mutating
+check $? "restore refuses a backup that fails its checksum"
+
+# --- uninstall ------------------------------------------------------------------------------
+backups_before=$(find "$B/backups" -type f | wc -l)
+reset_log
+! script uninstall --purge-data 2>/dev/null >/dev/null
+check $? "uninstall --purge-data without --yes is refused"
+[ ! -s "$STUB_LOG" ]
+check $? "a refused purge calls no docker command"
+script uninstall >/dev/null
+logged " down" && ! logged "down -v"
+check $? "uninstall removes the container but keeps the volume"
+reset_log
+STUB_RUNNING=1 script uninstall --purge-data --yes >/dev/null
+[ "$(line_of "amc backup")" -lt "$(line_of "down -v")" ]
+check $? "a confirmed purge takes a final backup first"
+[ "$(find "$B/backups" -type f | wc -l)" -gt "$backups_before" ] && ls "$B"/backups/*final*.db >/dev/null 2>&1
+check $? "backups/ survives every script"
+[ -f "$B/.env" ] && [ -f "$B/mission-control.config.json" ]
+check $? ".env and the configuration survive uninstall"
+
+if [ "$failures" -gt 0 ]; then
+  printf '%s deploy script check(s) failed\n' "$failures"
+  exit 1
+fi
+printf 'all deploy script checks passed (%s)\n' "$SH"

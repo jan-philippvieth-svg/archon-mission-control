@@ -1,0 +1,14 @@
+#!/bin/sh
+# A stand-in for docker in the deploy script tests: records every call in $STUB_LOG and answers
+# the read-only probes. STUB_RUNNING=1 reports a running container; STUB_IMAGE=0 a missing image.
+set -eu
+printf '%s\n' "$*" >>"$STUB_LOG"
+case " $* " in
+  " compose version ") echo "Docker Compose version v2.99.0-stub" ;;
+  *" image inspect "*) [ "${STUB_IMAGE:-1}" = 1 ] ;;
+  *" ps -q --status running "*) if [ "${STUB_RUNNING:-0}" = 1 ]; then echo stub-container; fi ;;
+  *" ps --format "*) echo "${STUB_HEALTH:-healthy}" ;;
+  *" amc backup --stdout "*) printf 'SYNTHETIC BACKUP BYTES\n' ;;
+  *" amc restore --stdin "*) cat >/dev/null ;;
+  *) ;;
+esac

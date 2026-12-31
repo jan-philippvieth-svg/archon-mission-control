@@ -1,0 +1,153 @@
+# shellcheck shell=sh disable=SC2034  # the variables are read by the scripts that source this file
+# Shared by the deploy scripts. POSIX sh only. A script sets DRY_RUN=1 for --dry-run: every
+# command that changes something is then printed instead of run; read-only probes still run.
+
+ROOT=$(CDPATH='' cd -- "$(dirname -- "$0")/.." && pwd)
+STATE_DIR="$ROOT/.amc-state"
+BACKUP_DIR="$ROOT/backups"
+DRY_RUN=0
+BUILD=0
+
+say() { printf '%s\n' "$*"; }
+die() {
+  printf 'error: %s\n' "$*" >&2
+  exit 1
+}
+
+run() {
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] $*"
+  else
+    "$@"
+  fi
+}
+
+compose() {
+  if [ "$BUILD" = 1 ]; then
+    docker compose --project-directory "$ROOT" -f "$ROOT/compose.yaml" -f "$ROOT/compose.build.yaml" "$@"
+  else
+    docker compose --project-directory "$ROOT" -f "$ROOT/compose.yaml" "$@"
+  fi
+}
+
+require_docker() {
+  command -v docker >/dev/null 2>&1 || die "docker is not installed"
+  docker compose version >/dev/null 2>&1 || die "the docker compose plugin (v2) is not installed"
+}
+
+sha256_stdin() {
+  if command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | cut -d ' ' -f 1
+  else
+    shasum -a 256 | cut -d ' ' -f 1
+  fi
+}
+
+sha256_file() { sha256_stdin <"$1"; }
+
+env_get() {
+  [ -f "$ROOT/.env" ] || return 0
+  sed -n "s/^$1=//p" "$ROOT/.env" | tail -n 1
+}
+
+# Replaces KEY=... in .env through a temporary file, so a crash never leaves it half written.
+env_set() {
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] set $1=$2 in .env"
+    return 0
+  fi
+  tmp="$ROOT/.env.tmp.$$"
+  if grep -q "^$1=" "$ROOT/.env"; then
+    sed "s|^$1=.*|$1=$2|" "$ROOT/.env" >"$tmp"
+  else
+    { cat "$ROOT/.env" && printf '%s=%s\n' "$1" "$2"; } >"$tmp"
+  fi
+  chmod 600 "$tmp"
+  mv "$tmp" "$ROOT/.env"
+}
+
+check_version() {
+  case "$1" in
+    '' | *[!A-Za-z0-9._-]*) die "invalid version '$1' (letters, digits, '.', '_' and '-' only)" ;;
+  esac
+}
+
+current_version() {
+  v=$(env_get AMC_VERSION)
+  say "${v:-local}"
+}
+
+image_ref() {
+  image=$(env_get AMC_IMAGE)
+  say "${image:-archon-mission-control}:$1"
+}
+
+is_running() { [ -n "$(compose ps -q --status running mission-control 2>/dev/null)" ]; }
+
+health() { compose ps --format '{{.Health}}' mission-control 2>/dev/null; }
+
+# Refuses an archive whose SHA-256 is not listed in the SHA256SUMS file next to it.
+verify_archive() {
+  sums="$(dirname -- "$1")/SHA256SUMS"
+  name=$(basename -- "$1")
+  [ -f "$sums" ] || die "no SHA256SUMS next to $1; pass --no-verify to skip the check"
+  expected=$(awk -v n="$name" '$2 == n || $2 == "*" n { print $1 }' "$sums")
+  [ -n "$expected" ] || die "$name is not listed in $sums"
+  actual=$(sha256_file "$1")
+  [ "$actual" = "$expected" ] || die "checksum mismatch for $1: expected $expected, got $actual"
+  say "checksum ok: $name"
+}
+
+# ensure_image VERSION ARCHIVE VERIFY: loads, builds or pulls the image, or confirms it is present.
+ensure_image() {
+  if [ -n "$2" ]; then
+    [ -f "$2" ] || die "no such file: $2"
+    if [ "$3" = 1 ]; then verify_archive "$2"; fi
+    run docker load -i "$2"
+  elif [ "$BUILD" = 1 ]; then
+    AMC_VERSION=$1
+    export AMC_VERSION
+    run compose build mission-control
+  elif docker image inspect "$(image_ref "$1")" >/dev/null 2>&1; then
+    say "image $(image_ref "$1") present"
+  else
+    case "$(env_get AMC_IMAGE)" in
+      */*) AMC_VERSION=$1 && export AMC_VERSION && run compose pull mission-control ;;
+      *) die "image $(image_ref "$1") not found; pass --image-archive FILE or --build" ;;
+    esac
+  fi
+}
+
+# backup_database LABEL: sets BACKUP_FILE to backups/amc-<version>-<label>-<UTC time>.db.
+backup_database() {
+  BACKUP_FILE="$BACKUP_DIR/amc-$(current_version)-$1-$(date -u +%Y%m%dT%H%M%SZ).db"
+  if [ "$DRY_RUN" = 1 ]; then
+    say "[dry-run] back up the database to $BACKUP_FILE"
+    return 0
+  fi
+  mkdir -p "$BACKUP_DIR"
+  if is_running; then
+    compose exec -T mission-control amc backup --stdout >"$BACKUP_FILE.partial"
+  else
+    compose run --rm --no-deps -T mission-control amc backup --stdout >"$BACKUP_FILE.partial"
+  fi || {
+    rm -f "$BACKUP_FILE.partial"
+    die "backup failed; nothing was changed"
+  }
+  mv "$BACKUP_FILE.partial" "$BACKUP_FILE"
+  printf '%s  %s\n' "$(sha256_file "$BACKUP_FILE")" "$(basename -- "$BACKUP_FILE")" >"$BACKUP_FILE.sha256"
+  say "backup written: $BACKUP_FILE"
+}
+
+# restore_database FILE: stops the service, restores FILE with the configured image, starts it.
+restore_database() {
+  [ -f "$1" ] || die "no such backup: $1"
+  if [ -f "$1.sha256" ]; then
+    [ "$(sha256_file "$1")" = "$(cut -d ' ' -f 1 "$1.sha256")" ] || die "checksum mismatch for $1"
+  fi
+  run compose stop mission-control
+  run compose run --rm --no-deps -T mission-control amc restore --stdin <"$1"
+  start_service
+}
+
+start_service() { run compose up -d --wait --wait-timeout 180 mission-control; }
