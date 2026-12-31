@@ -13,7 +13,6 @@ limited to the repositories you configure, with **Read-only** access to:
 | Permission      | Used for                                                                   |
 | --------------- | -------------------------------------------------------------------------- |
 | Metadata        | required by GitHub                                                         |
-| Contents        | recent commits                                                             |
 | Pull requests   | open PRs, Draft state                                                      |
 | Issues          | open issues, milestones                                                    |
 | Actions         | workflows, workflow runs and jobs (CI & limits)                            |

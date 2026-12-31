@@ -153,8 +153,13 @@ describe("availability probe", () => {
         ...base,
         observed: [run("2026-06-01T09:00:00.000Z", false, "billing")],
         periodStart: null,
-      }).state,
-    ).toBe("blocked");
+      }),
+    ).toMatchObject({
+      state: "blocked",
+      evidence: [
+        "run 1 (created 2026-06-01 09:00:00 UTC) was refused for billing after the first block",
+      ],
+    });
     expect(probe({ ...base, observed: [], periodStart: "2026-06-02T00:00:00.000Z" }).state).toBe(
       "unknown",
     );

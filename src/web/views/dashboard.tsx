@@ -168,7 +168,9 @@ function ProjectCards(props: { model: ReadModel }) {
         const mine = items.filter((i) => i.projectId === p.id);
         const pulls = repo?.pulls.data ?? null;
         const failing =
-          pulls?.filter((pr) => pr.checks && checkCounts(pr.checks).failed > 0).length ?? null;
+          pulls?.filter(
+            (pr) => pr.checks && checkCounts(pr.checks, model.blockedChecks(p, pr)).failed > 0,
+          ).length ?? null;
         return (
           <article class="project" aria-label={p.name}>
             <h3>
@@ -477,7 +479,7 @@ export interface CheckCounts {
 /** Only `success` counts as passed; nothing GitHub did not run ever does. */
 export function checkCounts(
   checks: ReadonlyArray<{ name?: string; status: string; conclusion: string | null }>,
-  blocked: readonly string[] = [],
+  blocked: readonly string[],
 ): CheckCounts {
   const counts: CheckCounts = {
     passed: 0,
@@ -501,7 +503,7 @@ export function checkCounts(
 export function ChecksSummary(props: {
   checks: Array<{ name: string; status: string; conclusion: string | null }> | null;
   error: string | null;
-  blocked?: readonly string[];
+  blocked: readonly string[];
 }) {
   if (props.checks === null)
     return <span class="muted">unavailable: {props.error ?? "not fetched"}</span>;

@@ -45,7 +45,7 @@ export function probe(input: {
     return {
       repo,
       state: "available",
-      evidence: [`run ${ran.runId} (created ${ran.createdAt}) started its jobs: ${ran.url}`],
+      evidence: [`run ${ran.runId} (created ${utc(ran.createdAt)}) started its jobs: ${ran.url}`],
     };
   const refused = later.find((o) => o.blocked);
   if (refused)
@@ -53,7 +53,7 @@ export function probe(input: {
       repo,
       state: "blocked",
       evidence: [
-        `run ${refused.runId} (created ${refused.createdAt}) was refused again: ${refused.blocked}`,
+        `run ${refused.runId} (created ${utc(refused.createdAt)}) was refused for ${refused.blocked} after the first block`,
       ],
     };
   const spending = input.unverified.some((e) => e.reason === "billing" || e.reason === "quota");
@@ -68,8 +68,12 @@ export function probe(input: {
   return {
     repo,
     state: "blocked",
-    evidence: [`no run has started in this repository since the first block (${earliest})`],
+    evidence: [`no run has started in this repository since the first block (${utc(earliest)})`],
   };
+}
+
+function utc(iso: string): string {
+  return `${iso.replace("T", " ").slice(0, 19)} UTC`;
 }
 
 export interface ReplayStep {

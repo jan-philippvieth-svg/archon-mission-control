@@ -151,10 +151,10 @@ function Repository(props: { r: CiRepo }) {
             <thead>
               <tr>
                 <th scope="col">Workflow</th>
-                <th scope="col">Runs / jobs</th>
-                <th scope="col">Measured min</th>
                 <th scope="col">Billable min</th>
                 <th scope="col">Forecast</th>
+                <th scope="col">Measured min</th>
+                <th scope="col">Runs / jobs</th>
                 <th scope="col">Runners</th>
               </tr>
             </thead>
@@ -164,13 +164,13 @@ function Repository(props: { r: CiRepo }) {
                   <td>
                     {w.workflowName} <span class="muted">{w.workflowPath}</span>
                   </td>
-                  <td>
-                    {w.runs} / {w.jobs}
-                  </td>
-                  <td>{w.measuredMinutes}</td>
                   <td>{w.billableMinutes}</td>
                   <td>
                     <Num v={w.forecastBillable} />
+                  </td>
+                  <td>{w.measuredMinutes}</td>
+                  <td>
+                    {w.runs} / {w.jobs}
                   </td>
                   <td>{w.runnerClasses.join(", ")}</td>
                 </tr>
