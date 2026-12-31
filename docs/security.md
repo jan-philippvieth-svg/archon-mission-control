@@ -41,6 +41,7 @@ DENY`, `nosniff`, `no-referrer`.
 
 **Supply chain.** Two runtime dependencies (hono, zod), exact versions and a frozen lockfile, a
 license check, CI actions pinned by commit, gitleaks over the full history and a private-marker
-check on every push.
+check on every pull-request commit and every commit on `main`. A branch without a pull request is
+not scanned by CI; run `bun run check:markers` before pushing it.
 
 Report vulnerabilities privately through GitHub's security advisories for this repository.

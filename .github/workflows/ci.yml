@@ -20,8 +20,8 @@ env:
 
 jobs:
   # Documentation-only pull requests skip the heavy jobs at job level, so every check still
-  # reports (a skipped job counts as passed). docs/compatibility.md is read by a test and
-  # docs/screenshots are produced by the e2e job, so both count as code.
+  # reports (a skipped job counts as passed). scripts/ci-changes.sh decides what is
+  # documentation; tests/unit/ci-changes.test.ts keeps it in step with the docs tests read.
   changes:
     runs-on: ubuntu-latest
     outputs:
@@ -37,18 +37,7 @@ jobs:
           code=true
           if [ "$EVENT" = "pull_request" ]; then
             files=$(git diff --name-only HEAD^1 HEAD)
-            if [ -n "$files" ]; then
-              code=false
-              while IFS= read -r f; do
-                case "$f" in
-                  docs/compatibility.md | docs/screenshots/*) code=true ;;
-                  docs/*) ;;
-                  */*) code=true ;;
-                  *.md) ;;
-                  *) code=true ;;
-                esac
-              done <<< "$files"
-            fi
+            code=$(bash scripts/ci-changes.sh <<< "$files")
           fi
           echo "code=$code" >> "$GITHUB_OUTPUT"
 

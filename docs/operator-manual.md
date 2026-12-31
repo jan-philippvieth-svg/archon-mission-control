@@ -50,7 +50,7 @@ Mission Control escalates only what its policy cannot decide:
 | failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve                                                                                                                              |
 | owner died / stale run                                                                           | back up uncommitted work, abandon, then requeue to adopt                                                                                                                                          |
 | launch cannot be confirmed (Archon's search keeps failing)                                       | open the linked Archon run (found through the item's conversation; the evidence says when Archon lists none); the decision closes once the search answers, and the item stays reserved until then |
-| GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage)                 | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                  |
+| GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage, unrecognised)   | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                  |
 | Actions usage threshold reached or forecast (`ci-budget`)                                        | raise the limit, reduce CI usage (see the advisor), or resolve with a note; each threshold fires once per billing period                                                                          |
 | budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                                                                                                                  |
 
@@ -78,13 +78,19 @@ minutes. No per-OS multiplier is applied.
 
 **Period, forecast and alerts.** The billing period starts on `ci.accounts.<owner>.resetDay`
 (default the 1st) and the view shows its reset date. The forecast per workflow is billable
-minutes so far ÷ elapsed days × days in the period, with its sample; it shows "no data" in the
-first day. When GitHub-reported minutes or net spend, or the forecast, reach a percentage in
+minutes so far ÷ elapsed days × days in the period, measured from the watched repositories' job
+timestamps; it shows "no data" in the first day. GitHub reports account usage per calendar month,
+so the account forecast extrapolates GitHub's reported minutes the same way. When
+GitHub-reported minutes or net spend, or the account forecast, reach a percentage in
 `ci.alertPercent` of the operator-entered included minutes or budget, a `ci-budget` decision is
-raised once per threshold and period.
+raised once per threshold and period. With a `resetDay` other than 1 the calendar month is not
+the billing period: the reported figures are still shown, but the account forecast reads "not
+comparable" and they raise no alert. An included-minutes or budget limit you did not enter reads
+"not set" with its configuration key.
 
 **Blocked verification queue.** When GitHub refuses a job (the job's annotation names billing,
-a quota, a rate limit or an outage) or a run stays queued longer than `ci.queuedOutageMinutes`,
+a quota, a rate limit or an outage; a failed job that never ran a step under any other wording is
+`unrecognised`, quoting the annotation) or a run stays queued longer than `ci.queuedOutageMinutes`,
 the ledger records one entry per repository, head SHA and workflow: the reason and GitHub's
 message, when GitHub first refused it, the pending jobs, the workflow's dispatch inputs, the
 blocked run and the local evidence (the latest completion report Mission Control wrote for an

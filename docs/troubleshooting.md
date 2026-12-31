@@ -60,6 +60,9 @@ The job was not started because recent account payments have failed or your spen
 ```
 
 (older wording: "…because the spending limit for Actions and Packages has been exceeded").
+When GitHub words a refusal in a way Mission Control does not recognise, a failed job that never
+ran a step is recorded with reason `unrecognised` and its annotation quoted; read the annotation
+for the cause, then follow the same steps.
 
 **Cause:** GitHub did not run the job. Nothing was tested, so Mission Control does not count the
 check as passed, keeps the item in `waiting_external_ci`, and holds back items that depend on it.
@@ -85,8 +88,10 @@ Mission Control never starts, re-runs or cancels a run itself.
   and its reset date; set `ci.accounts.<owner>.resetDay` when the account does not reset on the
   1st. A reset alone does not prove GitHub runs jobs again: the probe says `unknown` until a run
   starts, so run step 1 of the replay plan alone first.
-- **Forecasts** are measured minutes so far ÷ elapsed days × days in the period. They show "no
-  data" during the first day of a period.
+- **Forecasts** are minutes so far ÷ elapsed days × days in the period. They show "no data"
+  during the first day of a period. GitHub reports usage per calendar month, so with a
+  `resetDay` other than 1 the account forecast reads "not comparable" and GitHub's figures raise
+  no `ci-budget` alert; the per-workflow forecasts still measure the period.
 - **GitHub API rate limit:** the view shows the remaining requests and the reset time. When
   fewer than 5% (at least 50) are left, the report notes "CI reads deferred" and the usage,
   history and advisor reads wait; blocked SHAs keep being checked. A rate-limited answer stops
