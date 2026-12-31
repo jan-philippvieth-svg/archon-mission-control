@@ -6,7 +6,7 @@ unchanged.
 
 ## Guarantees
 
-- **Read-only.** The eleven tools are the whole surface. They read through the same
+- **Read-only.** The twelve tools are the whole surface. They read through the same
   realm-filtered model as the dashboard and through pure helpers; no tool or AI route starts,
   stops, changes, merges or deploys anything, runs a command, calls a write endpoint of Archon or
   GitHub, or writes anything but its own audit entry. OAuth codes and tokens are signed instead of
@@ -107,7 +107,9 @@ change Mission Control, because it can only read.
 
 Hosted assistants (Claude remote connectors, ChatGPT) connect from their vendor's cloud over the
 public internet on port 443. Exposing Mission Control to them is an explicit, reviewed change.
-Nothing in the shipped configuration, compose files or installer does it.
+Nothing in the shipped configuration, compose files or installer does it. The prepared path is the
+optional Caddy overlay in the [go-public runbook](https-exposure.md), checked by
+`amc expose-check`; the steps below describe the same rules for your own reverse proxy.
 
 1. **Decide** which projects remote assistants may read and who approves OAuth consent. Prefer
    short expiries and one connection per assistant.
@@ -127,8 +129,9 @@ Nothing in the shipped configuration, compose files or installer does it.
    would have no sign-in) or without an `https` `publicUrl`, and warns on every start that the AI
    endpoints are exposed.
 3. **Keep the loopback publish** (`AMC_PUBLISH_ADDRESS=127.0.0.1`) and put a TLS reverse proxy in
-   front that forwards only the AI paths to the internet. The dashboard, including the consent
-   page, stays behind your usual sign-in or SSO:
+   front that forwards only MCP and the OAuth paths to the internet. The dashboard stays private;
+   the consent page and its sign-in sit behind your usual sign-in or SSO. List the proxy's address
+   in `server.trustedProxies` so the session cookie is `Secure` and `__Host-` prefixed:
 
    ```nginx
    server {
@@ -137,20 +140,23 @@ Nothing in the shipped configuration, compose files or installer does it.
      ssl_certificate     /etc/ssl/mission-control.example.com.pem;
      ssl_certificate_key /etc/ssl/mission-control.example.com.key;
 
-     # Public: MCP, the read API and the OAuth endpoints that need no session.
-     location = /mcp                   { proxy_pass http://127.0.0.1:4310; proxy_set_header Host $host; }
-     location /api/read/v1             { proxy_pass http://127.0.0.1:4310; proxy_set_header Host $host; }
-     location = /oauth/token           { proxy_pass http://127.0.0.1:4310; proxy_set_header Host $host; }
-     location /.well-known/oauth-      { proxy_pass http://127.0.0.1:4310; proxy_set_header Host $host; }
-     # The consent page: an operator signs in to the dashboard first.
-     location = /oauth/authorize       { proxy_pass http://127.0.0.1:4310; proxy_set_header Host $host; }
-     location = /login                 { proxy_pass http://127.0.0.1:4310; proxy_set_header Host $host; }
-     location /static/                 { proxy_pass http://127.0.0.1:4310; proxy_set_header Host $host; }
+     proxy_set_header Host $host;
+     proxy_set_header X-Forwarded-Proto https;
+     # Public: MCP and the OAuth endpoints that need no session.
+     location = /mcp                   { proxy_pass http://127.0.0.1:4310; }
+     location = /oauth/token           { proxy_pass http://127.0.0.1:4310; }
+     location /.well-known/oauth-      { proxy_pass http://127.0.0.1:4310; }
+     # The consent page: an operator signs in to the dashboard first; add your SSO here.
+     location = /oauth/authorize       { proxy_pass http://127.0.0.1:4310; }
+     location = /login                 { proxy_pass http://127.0.0.1:4310; }
+     location = /logout                { proxy_pass http://127.0.0.1:4310; }
+     location /static/                 { proxy_pass http://127.0.0.1:4310; }
      location /                        { return 404; }
    }
    ```
 
    `proxy_set_header Host $host` is required: Mission Control answers only the `publicUrl` host.
+   The read API (`/api/read/v1`) stays internal; hosted clients use `/mcp`.
    Never add identity headers (`x-forwarded-user` and the like) on these paths. With proxy sign-in
    (`auth.mode: "proxy"`), protect `/oauth/authorize` and `/login` with your authenticating proxy
    instead of exposing `/login`.
@@ -160,5 +166,6 @@ Nothing in the shipped configuration, compose files or installer does it.
 5. **Create the connections** (`claude-remote` or `chatgpt`), test them, and watch "Recent calls
    and changes" and the audit export.
 
-To withdraw: revoke the connections (immediate), then set `ai.http.exposure` back to `loopback`
-and remove the proxy paths.
+To withdraw: revoke the connections (immediate, also with `amc connection revoke`), then set
+`ai.http.exposure` back to `loopback` and remove the proxy paths. The runbook's
+[rollback](https-exposure.md#rollback) does the same for the overlay.

@@ -13,8 +13,11 @@ loopback behind TLS.
 
 **Authentication.** Token mode stores only SHA-256 hashes of sign-in tokens in the configuration
 and only SHA-256 hashes of session tokens in the database. The session cookie is `HttpOnly`,
-`SameSite=Strict`, and `Secure` over HTTPS. Proxy mode trusts identity headers only from
-`auth.proxy.trustedCidrs`.
+`SameSite=Strict`, and `Secure` whenever the browser uses HTTPS — directly, or through a reverse
+proxy listed in `server.trustedProxies` that sends `X-Forwarded-Proto: https` — and always once an
+`https` `ai.http.publicUrl` is configured. Over HTTPS it is named `__Host-amc_session`, which binds
+it to the exact origin. `X-Forwarded-Proto` from any other peer is ignored, and forwarded headers
+decide nothing else. Proxy mode trusts identity headers only from `auth.proxy.trustedCidrs`.
 
 **Authorisation.** Roles viewer < developer < operator. Every POST needs the operator role and a
 CSRF token, and is checked on the server. Instance-wide controls (mode, emergency stop, version
@@ -25,13 +28,25 @@ every configured project.
 and `business`). Users see only their realms; all reads — pages, JSON, metrics, activity, audit —
 are filtered on the server, and actions on items, runs or decisions of another realm are refused.
 
-**AI assistant access.** ChatGPT, Claude and other MCP clients read through eleven read-only
+**AI assistant access.** ChatGPT, Claude and other MCP clients read through twelve read-only
 tools, over stdio or `/mcp` and `/api/read/v1` on the same port. Each connection is created by an
 operator with explicit projects and an expiry, authenticates with a hashed bearer token or OAuth
 2.1 with PKCE, is re-checked on every request (revocation is immediate), rate limited and audited
 per call. Text from repositories, runs and reports comes back redacted and marked as untrusted
 data. The endpoints answer only loopback hosts unless `ai.http.exposure` is set to `external` in
-a reviewed configuration change. Threat model and remote exposure: [AI security](ai-security.md).
+a reviewed configuration change. Connections can also be managed headless with `amc connection`
+(same rules, same audit entries; the secret is printed once). Threat model and remote exposure:
+[AI security](ai-security.md).
+
+**Public HTTPS (prepared, off).** An optional compose overlay puts Caddy in front for hosted
+assistants: automatic certificates, HSTS, only `/mcp` and the OAuth endpoints public, the consent
+sign-in behind an extra Basic auth layer, everything else `404`. It is off until an operator
+follows the [go-public runbook](https-exposure.md); `amc expose-check` verifies the setup before
+and after publishing.
+
+**PR hygiene** is read-only: Mission Control classifies open pull requests and shows `gh`/`git`
+commands for a human, but never closes, merges, comments on or deletes anything. Commands are
+built only from PR numbers, commit SHAs and the configured repository name.
 
 **GitHub.** Read-only token by default; a separate write token only for explicitly enabled
 actions; a write allowlist without merge, ready-for-review, releases, deployments, workflow
@@ -57,7 +72,8 @@ configured Archon API and GitHub API (the AI endpoints add inbound paths on the 
 outbound connection); tests fail on any other destination, in process and on a
 Docker network without egress. Every connection and an egress allowlist example are in the
 [enterprise guide](enterprise-installation.md#network-and-egress). `amc validate` sends only
-GET and HEAD requests.
+GET and HEAD requests; `amc expose-check --url` sends only GET requests, to the public address
+an operator names.
 
 **Container.** Non-root user, read-only root file system, tini as PID 1, all capabilities
 dropped, `no-new-privileges`, PID, memory and CPU limits, state on a volume. No privileged mode

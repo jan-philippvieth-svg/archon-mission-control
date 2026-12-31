@@ -104,10 +104,12 @@ server {
 }
 ```
 
-Server-Sent Events on `/events` need buffering off and a long read timeout. Mission Control marks
-the session cookie `Secure` only when the request it receives is HTTPS; behind a proxy that
-terminates TLS it arrives over HTTP, so let the proxy add the flag (nginx:
-`proxy_cookie_flags ~ secure;`).
+Server-Sent Events on `/events` need buffering off and a long read timeout. Behind a proxy that
+terminates TLS, requests arrive over HTTP: list the proxy's address in `server.trustedProxies`
+(for example `["127.0.0.1/32"]` when it runs on the host) and let it send
+`X-Forwarded-Proto: https` (nginx: `proxy_set_header X-Forwarded-Proto $scheme;`). The session
+cookie is then `__Host-amc_session` with `Secure`. `X-Forwarded-Proto` from any other address is
+ignored, and an `https` `ai.http.publicUrl` makes the cookie `Secure` regardless.
 
 ## RBAC mapping
 
@@ -226,7 +228,9 @@ on a schedule with `--since` set to the last exported time.
 AI access adds the actions `ai.tool.<tool>` (actor `ai:<connection id>`, kind `ai-connection`;
 detail: connection, client type, transport, path, result bytes, error code), `ai.auth` (refused
 bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
-`ai.connection.create`, `.revoke` and `.test` by operators.
+`ai.connection.create`, `.revoke` and `.test` by operators — from the dashboard or from
+`amc connection`, identical but for the tool calls of a test, whose path is `dashboard-test` or
+`cli-test`.
 
 ## Hardening checklist
 
@@ -248,6 +252,9 @@ bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
 - [ ] `ai.http.exposure` stays `loopback` unless remote AI access was approved
       ([AI security](ai-security.md#remote-exposure)); unused AI connections are revoked and
       expiries are short.
+- [ ] `AMC_HTTPS_OVERLAY` stays `off` and `AMC_HTTPS_PUBLISH_ADDRESS` loopback unless public HTTPS
+      was approved; when it is on, `amc expose-check --url https://<public host>` passes.
+- [ ] `server.trustedProxies` lists only your TLS proxy's address, never a whole network.
 
 ## Change management for writes and autonomy
 
@@ -264,7 +271,9 @@ Two keys, held by different people where possible:
    then consider operating hours. Every change is audited (`mode.set`, `mode.expired`).
 
 Exposing the AI endpoints to hosted assistants (`ai.http.exposure: "external"` with an `https`
-`ai.http.publicUrl`) is the same kind of reviewed configuration change, with the proxy rules in
+`ai.http.publicUrl`) is the same kind of reviewed configuration change, following the
+[go-public runbook](https-exposure.md) — the optional Caddy overlay, `amc expose-check` before and
+after publishing, and its rollback — or the proxy rules in
 [AI security](ai-security.md#remote-exposure). It grants reading only; it never enables writes.
 
 To back out: the emergency stop halts launches and Draft enforcement immediately (operator

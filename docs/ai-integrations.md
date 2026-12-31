@@ -10,7 +10,7 @@ serves one read-only interface, the [read API v1](ai-read-api.md), in three ways
   deliberate configuration change, for hosted clients;
 - **plain HTTP** at `/api/read/v1` for scripts.
 
-All three call the same eleven tools, which only read. No tool or route starts, stops, changes,
+All three call the same twelve tools, which only read. No tool or route starts, stops, changes,
 merges or deploys anything, runs a command, or writes anything except its own audit entry. The
 [security guide](ai-security.md) has the threat model and the rules for remote access.
 
@@ -18,7 +18,9 @@ merges or deploys anything, runs a command, or writes anything except its own au
 
 `list_projects`, `get_project_status`, `list_active_runs`, `get_run_progress`, `get_backlog`,
 `get_pending_decisions`, `get_recent_reports`, `get_host_health`, `get_resource_usage`,
-`get_ci_status` and `get_autonomy_status`. Each answer names its sources and when they were
+`get_ci_status`, `get_autonomy_status` and `get_pr_hygiene` (which open pull requests are
+integrated, superseded, duplicates, stack bases, waiting on checks or stale, with evidence and
+commands for you to run). Each answer names its sources and when they were
 fetched, says whether they are fresh, stale or unavailable, and marks text written by
 repositories, runs, reports or users as `untrusted-text`. Billed cost and estimated cost are
 separate fields; what is unknown reads `unavailable`. Details: [read API](ai-read-api.md).
@@ -75,6 +77,27 @@ through the read API as that connection and reports the outcome. A connection's 
 only successful calls its client made, not tests or refused calls, so it shows whether the client
 has actually connected. Revoked and expired connections show neither instructions nor the test.
 
+### Without the dashboard
+
+On a headless host the same connections are managed with `amc` next to the service (in the
+container: `docker compose exec mission-control amc …`). It works on the configured database with
+the dashboard's rules and audit entries:
+
+```sh
+amc connection create --name "Claude Code" --client claude-code --transport http \
+  --scope cb-demo-api --scope cb-demo-docs --expires 30
+amc connection list
+amc connection test <id>
+amc connection revoke <id>
+```
+
+`create` prints the token — or, with `--auth oauth --redirect-uri URI`, the client ID and client
+secret — **once** on standard output and nothing else there; Mission Control stores only its hash.
+`--expires` defaults to 30 days. In `token` and `proxy` sign-in mode, `--as <operator>` names the
+operator the command acts for; in `token` mode it must be a configured operator who sees every
+chosen project. `test` makes the same two calls as **Test connection**, audited with path
+`cli-test`. Exit codes: 0 ok, 1 refused or failed, 2 usage or configuration error.
+
 ## Claude Desktop (local, stdio)
 
 Mission Control runs in Docker next to Claude Desktop. Create a `claude-desktop` connection, then
@@ -128,7 +151,7 @@ claude mcp add --transport http archon-mission-control http://127.0.0.1:4310/mcp
 ## Claude remote connector
 
 Claude's custom connectors connect from Anthropic's cloud, so Mission Control must first be
-[exposed](ai-security.md#remote-exposure) at an `https` address. Then create a `claude-remote`
+[exposed](https-exposure.md) at an `https` address. Then create a `claude-remote`
 connection and, in Claude, Customize → Connectors → Add custom connector:
 
 - **URL**: `https://<your public host>/mcp`;
@@ -140,7 +163,7 @@ connection and, in Claude, Customize → Connectors → Add custom connector:
 
 ## ChatGPT
 
-ChatGPT supports OAuth only. After [exposing](ai-security.md#remote-exposure) Mission Control at
+ChatGPT supports OAuth only. After [exposing](https-exposure.md) Mission Control at
 an `https` address, create a `chatgpt` connection with OAuth. In ChatGPT on the web, enable
 developer mode (Settings → Apps & Connectors → Advanced), create a connector with:
 
@@ -185,3 +208,5 @@ creator is no longer an operator covering its projects stops working the same wa
 | 429 with `Retry-After`                           | more than `ai.rateLimitPerMinute` calls per connection, or repeated failed sign-ins from one address                      |
 | `amc mcp` exits 2: "unknown, revoked or expired" | the token is wrong, revoked, expired or belongs to an HTTP connection                                                     |
 | `amc mcp` exits 2 naming `AMC_MCP_TOKEN`         | the token is not in the environment; check `-e AMC_MCP_TOKEN` in the client's command                                     |
+| 404 at the public address                        | the HTTPS overlay forwards only `/mcp`, the OAuth endpoints and the consent sign-in; use `/mcp`, not `/api/read/v1`       |
+| 401 with `WWW-Authenticate: Basic`               | the consent pages sit behind the overlay's extra Basic auth (`AMC_CONSENT_USER`); enter that credential first             |

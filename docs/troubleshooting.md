@@ -97,6 +97,55 @@ Mission Control never starts, re-runs or cancels a run itself.
   history and advisor reads wait; blocked SHAs keep being checked. A rate-limited answer stops
   the tick's remaining CI reads, and entries stay UNVERIFIED until GitHub answers again.
 
+## Sign-in loops or the cookie is not `Secure` behind a proxy
+
+Behind a TLS-terminating reverse proxy, Mission Control sees plain HTTP. It treats a request as
+HTTPS only when the proxy's address is in `server.trustedProxies` and the proxy sends
+`X-Forwarded-Proto: https`; the cookie is then `__Host-amc_session; Secure`.
+
+- **Cookie without `Secure` behind your proxy:** the peer address Mission Control sees is not in
+  `server.trustedProxies` (in Docker it is often the bridge gateway, not `127.0.0.1`), or the
+  proxy does not set `X-Forwarded-Proto`. Entries are IPv4 addresses or CIDRs; `/0` is refused.
+- **Sign-in on `http://127.0.0.1:4310` does not stick once `ai.http.publicUrl` is `https`:** the
+  cookie is then always `Secure`, and some browsers (Safari among them) do not store `Secure`
+  cookies over plain HTTP, even on loopback. Use the public HTTPS address, an SSH tunnel with a
+  browser that treats `localhost` as secure, or sign in through your proxy.
+- **Signed out after switching between HTTP and HTTPS:** the two use different cookie names
+  (`amc_session` and `__Host-amc_session`); sign in once on the address you use.
+
+## `amc expose-check` fails
+
+Each line names its check ([runbook](https-exposure.md)):
+
+- `expose.config` — set `ai.http.exposure: "external"` and `auth.mode: "token"` in a reviewed change.
+- `expose.tls` — `ai.http.publicUrl` must be `https` on a DNS name, and equal `AMC_PUBLIC_HOST`.
+  A warning that the overlay is off is expected when your own proxy terminates TLS.
+- `expose.cookie` — a warning means `server.trustedProxies` lacks `127.0.0.1/32`, the overlay's
+  Caddy; the cookie is `Secure` but not `__Host-` prefixed.
+- `expose.routes` — a forwarded path answered without credentials; the line lists it. Do not go
+  public until it passes.
+- `expose.scopes` — a warning that no HTTP connection is active yet is normal before step 7.
+- `expose.dashboard` — `AMC_PUBLISH_ADDRESS` is not loopback; the dashboard port would be public.
+- `expose.live` — `--url` must be the `https` public address. "unreachable" means DNS, the
+  firewall, or `AMC_HTTPS_PUBLISH_ADDRESS` still on `127.0.0.1`; any non-404 for the dashboard,
+  `/api/read/v1` or `/healthz` means a proxy forwards more than it should.
+
+## Caddy gets no certificate
+
+`docker compose -f compose.yaml -f compose.https.yaml logs caddy` shows the ACME attempts. The
+DNS name in `AMC_PUBLIC_HOST` must resolve to this host, ports 80 and 443 must be reachable from
+the internet, and `AMC_HTTPS_PUBLISH_ADDRESS` must no longer be `127.0.0.1`. Caddy keeps its
+certificates in the `amc-caddy-data` volume and retries on its own.
+
+## PR hygiene says "ancestry unavailable" or "not evaluated yet"
+
+PR hygiene compares each open PR's head with its base and default branch tips through GitHub's
+compare API, at most every ten minutes while the heads stay unchanged. "Not evaluated yet" clears
+with the next refresh. "Ancestry unavailable" carries GitHub's answer: a head in a deleted fork,
+a token without Contents read access, or the rate limit. Those PRs are then classified only by
+checks and age, never recommended for closing. "Inconclusive" means GitHub listed only part of a
+very long commit list.
+
 ## Other
 
 | Symptom                                     | Check                                                                                                                                                                           |

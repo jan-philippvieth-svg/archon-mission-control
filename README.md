@@ -10,7 +10,8 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
   block names its source and fetch time; stale or unavailable data is marked, and numbers that were
   never measured read "no data".
 - **Views** for management (status, delivered work, cost trend, risks, metrics), developers (runs,
-  errors, CI, artifacts, recovery history) and operators (mode, limits, priorities, permissions,
+  errors, CI, artifacts, recovery history, PR hygiene: which open PRs are integrated, superseded,
+  duplicates or stack bases, with evidence and commands it never runs itself) and operators (mode, limits, priorities, permissions,
   emergency stop, audit history).
 - **One backlog** shared by the UI and the orchestrator: ↑/↓ buttons and keyboard drag-and-drop,
   pin, pause, defer, dependencies, Mission Control's recommended priority with its reasons versus
@@ -22,7 +23,7 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
   that PID 1 is an init that reaps, growth rate, history, and an operator-confirmed recovery
   runbook.
 - **AI assistant access**: ChatGPT, Claude and any MCP client can read project state — runs,
-  backlog, decisions, reports, host health, cost, CI, autonomy — through eleven read-only tools
+  backlog, decisions, reports, host health, cost, CI, autonomy — through twelve read-only tools
   over MCP (stdio or Streamable HTTP) or a plain read API, with per-connection project scopes,
   expiry, immediate revocation, redaction and an audit entry per call.
 - **Autonomy is disabled by default.** It never merges, marks a PR ready, publishes, deploys,
@@ -92,9 +93,10 @@ autonomy stays off until an operator enables it in the Operator view.
 | [Backup, restore, updates](docs/backup-restore-update.md)  | deploy scripts, rollback, what a backup contains                                                    |
 | [Security](docs/security.md)                               | security concept                                                                                    |
 | [AI integrations](docs/ai-integrations.md)                 | connecting Claude, ChatGPT and other MCP clients; tested and untested paths                         |
-| [Read API](docs/ai-read-api.md)                            | the eleven read-only tools, envelope, pagination, errors, versioning                                |
+| [Read API](docs/ai-read-api.md)                            | the twelve read-only tools, envelope, pagination, errors, versioning                                |
 | [AI security](docs/ai-security.md)                         | threat model, prompt-injection hardening, remote exposure behind TLS                                |
-| [Troubleshooting](docs/troubleshooting.md)                 | zombies and PID exhaustion, `workflow` scope, `/tmp`, jobs refused for billing, quota resets        |
+| [Go public over HTTPS](docs/https-exposure.md)             | optional Caddy overlay for hosted AI clients, `amc expose-check`, rollback                          |
+| [Troubleshooting](docs/troubleshooting.md)                 | zombies, `workflow` scope, `/tmp`, billing, quota resets, cookies behind a proxy, `expose-check`    |
 | [Licenses](docs/licenses.md)                               | dependencies, image and CI tools                                                                    |
 
 ## Development

@@ -89,6 +89,10 @@ docker compose exec mission-control amc validate
 - Updates, backups and rollback: `deploy/update.sh`, `deploy/backup.sh`, `deploy/rollback.sh`
   ([backup-restore-update](backup-restore-update.md)).
 - Let ChatGPT, Claude or another MCP client read project state: [AI integrations](ai-integrations.md)
-  (read-only, per-connection projects, audited; local by default).
+  (read-only, per-connection projects, audited; local by default). On a host without a browser,
+  `docker compose exec mission-control amc connection create …` creates a connection and prints
+  its token once.
+- Public HTTPS for hosted clients stays **off**: `AMC_HTTPS_OVERLAY=off` in `.env`. Turning it on
+  is a reviewed change that follows the [go-public runbook](https-exposure.md).
 - Remove it: `deploy/uninstall.sh` keeps your data; `--purge-data --yes` deletes it after a final
   backup.
