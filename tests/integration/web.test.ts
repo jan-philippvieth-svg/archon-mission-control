@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { audit, ORCHESTRATOR } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { createServer } from "../../src/web/server.ts";
@@ -152,11 +153,31 @@ describe("operator surfaces say what holds", () => {
     await ops.post("/actions/mode", { mode: "timeboxed", hours: "1", confirm: "true", csrf });
     expect(await (await ops.get("/")).text()).not.toContain(offText);
 
+    const itemId = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-web", title: "Synthetic web task" },
+      { name: "seed", kind: "operator" },
+    ) as string;
+    raiseDecision(
+      h.app.db,
+      {
+        kind: "operator",
+        category: "launch-unconfirmed",
+        itemId,
+        projectId: "cb-demo-web",
+        title: "Launch of synthetic item cannot be confirmed",
+        why: "synthetic",
+      },
+      h.now(),
+    );
     const decisions = (await (await ops.get("/decisions")).text()).split("<li>");
     const gate = decisions.find((li) => li.includes("waits for an answer"));
     expect(gate).toContain("Closes on its own once Archon no longer waits");
     expect(gate).not.toContain(">Resolve<");
     expect(decisions.some((li) => li.includes(">Resolve<"))).toBe(true);
+    const unconfirmed = decisions.find((li) => li.includes("cannot be confirmed"));
+    expect(unconfirmed).toContain("Closes once Archon&#39;s search answers");
+    expect(unconfirmed).not.toContain("Requeue item");
+    expect(unconfirmed).not.toContain(">Resolve<");
 
     const viewer = new Browser(web);
     await viewer.login(TOKENS.viewer);

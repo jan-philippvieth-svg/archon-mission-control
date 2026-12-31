@@ -434,9 +434,14 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
           true,
         )}
       {d.itemId &&
+        d.category !== "launch-unconfirmed" &&
         form({ type: "requeue", itemId: d.itemId }, null, "Requeue item (adopts the run's work)")}
       {d.category === "gate" ? (
         <p class="muted">Closes on its own once Archon no longer waits for an answer.</p>
+      ) : d.category === "launch-unconfirmed" ? (
+        <p class="muted">
+          Closes once Archon's search answers; the item stays reserved until then.
+        </p>
       ) : (
         form(
           { type: "dismissDecision", decisionId: d.id },

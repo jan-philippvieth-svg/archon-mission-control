@@ -16,6 +16,7 @@ export type DecisionCategory =
   | "runtime"
   | "auto-resume"
   | "launch"
+  | "launch-unconfirmed"
   | "recovery"
   | "compat";
 

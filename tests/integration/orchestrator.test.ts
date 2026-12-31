@@ -408,6 +408,16 @@ describe("duplicate launches", () => {
     const titles = listDecisions(h.app.db, { status: "open" }).map((d) => d.title);
     expect(titles.filter((t) => t.includes("cannot be confirmed"))).toHaveLength(1);
     expect(titles.some((t) => t.includes("was not confirmed"))).toBe(false);
+
+    h.app.archon.dashboardRuns = search;
+    await h.app.orchestrator.tick();
+    const [unconfirmable] = listDecisions(h.app.db).filter((d) =>
+      d.title.includes("cannot be confirmed"),
+    );
+    expect(unconfirmable?.status).toBe("resolved");
+    expect(unconfirmable?.resolution).toBe("Archon's search answers again");
+    const reopened = listDecisions(h.app.db, { status: "open" }).map((d) => d.title);
+    expect(reopened.some((t) => t.includes("was not confirmed"))).toBe(true);
   });
 });
 

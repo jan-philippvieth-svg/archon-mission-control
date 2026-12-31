@@ -472,7 +472,7 @@ export class Orchestrator {
           this.d.db,
           {
             kind: "operator",
-            category: "launch",
+            category: "launch-unconfirmed",
             itemId,
             projectId: item.projectId,
             title: `Launch of "${item.title}" cannot be confirmed: Archon search fails`,
@@ -485,6 +485,13 @@ export class Orchestrator {
       }
       return;
     }
+    resolveByKeyPrefix(
+      this.d.db,
+      `launch-unconfirmable:${intent.id}`,
+      new Set(),
+      "Archon's search answers again",
+      this.now(),
+    );
     if (run && Date.parse(run.started_at) >= Date.parse(intent.createdAt) - 60_000) {
       if (item.state !== "active" || item.currentRunId !== run.id) {
         this.linkRun(item, run, { name: intent.actor, kind: intent.actorKind as Actor["kind"] });

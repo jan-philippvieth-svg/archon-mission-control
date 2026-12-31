@@ -44,12 +44,13 @@ launch adopts their work).
 
 Mission Control escalates only what its policy cannot decide:
 
-| Decision                                                                                         | Your options                                                                                                   |
-| ------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------- |
-| gate (approval or question in a workflow)                                                        | approve, reject, answer — Mission Control never answers gates; the decision closes once Archon no longer waits |
-| failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve                                           |
-| owner died / stale run                                                                           | back up uncommitted work, abandon, then requeue to adopt                                                       |
-| budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                               |
+| Decision                                                                                         | Your options                                                                                                       |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------ |
+| gate (approval or question in a workflow)                                                        | approve, reject, answer — Mission Control never answers gates; the decision closes once Archon no longer waits     |
+| failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve                                               |
+| owner died / stale run                                                                           | back up uncommitted work, abandon, then requeue to adopt                                                           |
+| launch cannot be confirmed (Archon's search keeps failing)                                       | check the Archon conversation; the decision closes once the search answers, and the item stays reserved until then |
+| budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                                   |
 
 Automatic actions (for example resuming a failed publish step once) are documented on the
 Decisions page with what, why and evidence links.
