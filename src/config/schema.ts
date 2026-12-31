@@ -90,6 +90,8 @@ export const configSchema = z.object({
     .object({
       apiUrl: z.string().url().default("https://api.github.com"),
       webUrl: z.string().url().default("https://github.com"),
+      /** PRs whose head branch starts with this prefix are governed (Archon names its branches `archon/...`). */
+      governedBranchPrefix: z.string().default("archon/"),
       priorityLabels: z.record(z.string(), z.number().int()).default({
         "priority:critical": 40,
         "priority:high": 20,

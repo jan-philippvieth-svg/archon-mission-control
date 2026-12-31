@@ -23,7 +23,7 @@
     "licenses:update": "bun scripts/check-licenses.ts",
     "check:markers": "bun scripts/check-private-markers.ts",
     "demo": "bun scripts/demo.ts",
-    "demo:mocks": "bun tests/mocks/serve.ts"
+    "demo:mocks": "bun mocks/serve.ts"
   },
   "dependencies": {
     "hono": "4.12.18",
