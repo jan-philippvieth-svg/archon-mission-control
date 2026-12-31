@@ -1,0 +1,50 @@
+{
+  "_comment": "SYNTHETIC DEMO DATA for the compose smoke test. Sign-in tokens: smoke-operator-token, smoke-viewer-token.",
+  "server": { "host": "0.0.0.0", "port": 4310, "demoBanner": true },
+  "auth": {
+    "mode": "token",
+    "users": [
+      {
+        "name": "smoke-operator",
+        "role": "operator",
+        "tokenSha256": "376f218aed756c13091fa137efdec7c531a1f89caaa185163c7fc88477d4f530",
+        "realms": ["private", "business"]
+      },
+      {
+        "name": "smoke-viewer",
+        "role": "viewer",
+        "tokenSha256": "a9588c07cd9d0548f16cce6ce331efe0ed0f348377e3b86e4fe4f2ae75bc63e5",
+        "realms": ["business"]
+      }
+    ]
+  },
+  "archon": { "baseUrl": "http://mock-archon:3090" },
+  "github": { "apiUrl": "http://mock-github:3091", "webUrl": "https://github.example.com" },
+  "orchestrator": { "tickSeconds": 10 },
+  "projects": [
+    {
+      "codebaseId": "cb-demo-api",
+      "name": "demo-api",
+      "repo": "demo-org/demo-api",
+      "realm": "private",
+      "priority": 60,
+      "workflow": "demo-implement"
+    },
+    {
+      "codebaseId": "cb-demo-web",
+      "name": "demo-web",
+      "repo": "demo-org/demo-web",
+      "realm": "business",
+      "priority": 50,
+      "workflow": "demo-implement"
+    },
+    {
+      "codebaseId": "cb-demo-docs",
+      "name": "demo-docs",
+      "repo": "demo-org/demo-docs",
+      "realm": "private",
+      "priority": 40,
+      "workflow": "demo-implement"
+    }
+  ]
+}

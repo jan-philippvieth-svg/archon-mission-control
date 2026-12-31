@@ -4,8 +4,12 @@ title = "archon-mission-control"
 useDefault = true
 
 [allowlist]
-description = "Synthetic fixtures and hashed denylist"
+description = "Hashed denylist, lockfile integrity hashes, and SHA-256 digests of sign-in tokens"
 paths = [
   '''scripts/private-markers\.sha256''',
   '''bun\.lock''',
+]
+regexTarget = "line"
+regexes = [
+  '''"tokenSha256":\s*"[a-f0-9]{64}"''',
 ]

@@ -1,0 +1,30 @@
+# Archon Mission Control. Copy .env.example to .env and a file from config/examples to
+# mission-control.config.json first; see docs/install-local.md and docs/deploy-linux.md.
+services:
+  mission-control:
+    build: .
+    image: archon-mission-control:local
+    # An init as PID 1 reaps orphaned children, so zombies cannot pile up and exhaust PIDs.
+    init: true
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    env_file:
+      - path: .env
+        required: false
+    volumes:
+      # State lives on a named volume, never in /tmp: it survives container recreation.
+      - amc-data:/var/lib/archon-mission-control
+      - ./mission-control.config.json:/etc/archon-mission-control/config.json:ro
+    ports:
+      # Published on loopback only; put an authenticating reverse proxy in front for remote use.
+      - "127.0.0.1:4310:4310"
+    # To see Archon's processes in the host health panel, share its PID namespace and mount
+    # its cgroup read-only (docs/deploy-linux.md):
+    # pid: "container:archon"
+    # volumes:
+    #   - /sys/fs/cgroup:/host-cgroup:ro
+
+volumes:
+  amc-data:

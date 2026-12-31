@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadSecrets, parseConfig } from "../../src/config/load.ts";
@@ -53,5 +53,13 @@ describe("configuration", () => {
       githubReadToken: "synthetic-read-token",
       githubWriteToken: "synthetic-write",
     });
+  });
+});
+
+describe("example configurations", () => {
+  const dir = join(import.meta.dir, "../../config/examples");
+  test.each(readdirSync(dir).filter((f) => f.endsWith(".json")))("%s is valid", (file) => {
+    const raw = JSON.parse(readFileSync(join(dir, file), "utf8"));
+    expect(() => parseConfig(raw)).not.toThrow();
   });
 });
