@@ -42,6 +42,7 @@ const ARGS: Record<ToolName, Record<string, unknown>> = {
   get_resource_usage: {},
   get_ci_status: {},
   get_autonomy_status: {},
+  get_capacity: {},
   get_pr_hygiene: {},
 };
 
@@ -212,6 +213,34 @@ describe("read tools", () => {
     ]);
   });
 
+  test("get_capacity explains each visible item against the configured windows", async () => {
+    const { h, service } = await ready({
+      quota: {
+        windows: [
+          { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+        ],
+      },
+    });
+    const own = create(h, "synthetic api item");
+    create(h, "synthetic web item", "cb-demo-web");
+    const { connection } = connect(h, { scopes: ["cb-demo-api"] });
+    const out = await service.call(connection.id, "get_capacity", {}, "read-api");
+    const data = envelopeOf(CONTRACTS.get_capacity, out.envelope).data;
+    expect(data.strategy.mode).toBe("conservative");
+    expect(data.aiWindows).toMatchObject([
+      { id: "five-hour", source: "unknown", freshness: "none", status: "unknown" },
+    ]);
+    expect(data.items.map((i) => i.itemId)).toEqual([own]);
+    expect(data.items[0]).toMatchObject({
+      verdict: "wait",
+      limit: { text: "5-hour window usage unknown (no fresh reading)" },
+      demand: {
+        ai: [{ windowId: "five-hour", percent: 9.2, basis: "scaled from measured tokens (1 run)" }],
+      },
+    });
+    expect(JSON.stringify(data)).not.toContain("synthetic web item");
+  });
+
   test("prompt-injection fixtures come back as inert, sanitized, redacted data", async () => {
     const { h, service } = await ready();
     const item = create(h, INJECTION.slice(0, 200));
@@ -351,6 +380,8 @@ describe("read tools", () => {
       /operatorAction/,
       /setMode/,
       /setEmergencyStop/,
+      /setStrategyMode/,
+      /recordManualReading/,
       /autonomyActive/,
       /sampleHealth/,
       /createIssue/,
@@ -375,6 +406,7 @@ describe("read tools", () => {
       "get_host_health",
       "get_resource_usage",
       "get_ci_status",
+      "get_capacity",
       "get_autonomy_status",
       "get_pr_hygiene",
     ]);

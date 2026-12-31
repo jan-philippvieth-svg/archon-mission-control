@@ -6,7 +6,7 @@ unchanged.
 
 ## Guarantees
 
-- **Read-only.** The twelve tools are the whole surface. They read through the same
+- **Read-only.** The thirteen tools are the whole surface. They read through the same
   realm-filtered model as the dashboard and through pure helpers; no tool or AI route starts,
   stops, changes, merges or deploys anything, runs a command, calls a write endpoint of Archon or
   GitHub, or writes anything but its own audit entry. OAuth codes and tokens are signed instead of

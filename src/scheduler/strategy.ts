@@ -43,7 +43,7 @@ export function aiDemand(
   if (estimate.tokens.basis.startsWith("measured") && classTokens > 0)
     return {
       value: Math.round(((base * estimate.tokens.value) / classTokens) * 10) / 10,
-      basis: `scaled from measured tokens, ${estimate.tokens.basis.replace(/^measured /, "")}`,
+      basis: `scaled from measured tokens ${estimate.tokens.basis.replace(/^measured /, "")}`,
     };
   return { value: base, basis: `estimate (config, ${estimate.taskClass})` };
 }

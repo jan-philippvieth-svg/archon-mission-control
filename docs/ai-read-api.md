@@ -21,13 +21,15 @@ time. MCP `tools/list` advertises each tool with its input and output schema and
 | `get_host_health`       | —                               | latest host sample: CPU cores and load, memory, disks, PIDs and headroom, processes, zombies by command, PID 1, alerts                  | host sample (`/proc` and cgroup); stale after three sampling intervals           |
 | `get_resource_usage`    | `project?`, `days?` (1–90, 30)  | `billed`: operator-entered subscription and GitHub-reported Actions usage per owner; `estimated`: provider-reported run cost and tokens | database; GitHub billing usage snapshots                                         |
 | `get_ci_status`         | `project?`, `cursor?`, `limit?` | per repository: visibility, last ten workflow runs, CI that GitHub never ran, billable minutes per workflow this period                 | database; GitHub repository and workflow run snapshots                           |
+| `get_capacity`          | —                               | strategy mode; AI quota windows (source, freshness, reset); Actions minutes; host; forecast; start, wait or downsize per item, why      | database; Archon attention list                                                  |
 | `get_autonomy_status`   | —                               | read-only flag, mode and its end, emergency stop and reason, allowed modes, launch blockers, summary, operating hours, last tick        | database                                                                         |
 | `get_pr_hygiene`        | `project?`, `cursor?`, `limit?` | per repository: each open PR's class, recommendation, evidence (SHAs, compare results) and copyable commands Mission Control never runs | database; GitHub open pull request, branch and compare snapshots                 |
 
 A `project` outside the connection's scope answers `not_found`, exactly like one that does not
 exist; so does a `run` of such a project. Instance-wide figures that span projects — the
 subscription, and an owner's GitHub Actions usage — are `unavailable` unless the connection sees
-every project they cover. Billed and estimated cost never share a field.
+every project they cover (`get_capacity` reports such an owner as `hidden`). Its AI windows and
+host figures are instance-wide, like `get_host_health`; its items are only those in scope. Billed and estimated cost never share a field.
 
 ## Envelope
 

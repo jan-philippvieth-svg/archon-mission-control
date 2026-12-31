@@ -444,6 +444,100 @@ export const CONTRACTS = {
     }),
     paged: false,
   }),
+  get_capacity: contract({
+    name: "get_capacity",
+    title: "Capacity and strategy",
+    description:
+      "AI subscription quota windows (source official/manual/unknown, freshness, reset), GitHub Actions minutes, host headroom, the strategy mode, a forecast per window, and for each queued item whether it would start now, wait (which limit, until when) or should be downsized, with its demand estimate and basis.",
+    input: z.strictObject({}),
+    data: z.strictObject({
+      strategy: z.strictObject({
+        mode: z.enum(["conservative", "balanced", "maximize-included-usage"]),
+        setBy: z.string().nullable(),
+        setAt: iso.nullable(),
+        autonomy: ut,
+      }),
+      aiWindows: z.array(
+        z.strictObject({
+          id: z.string(),
+          label: ut,
+          provider: ut,
+          unit: z.enum(["percent", "units"]),
+          source: z.enum(["official", "manual", "unknown"]),
+          freshness: z.enum(["fresh", "stale", "obsolete", "none"]),
+          observedAt: iso.nullable(),
+          ageMinutes: z.number().nullable(),
+          usedPercent: z.number().nullable(),
+          used: z.number().nullable(),
+          limit: z.number().nullable(),
+          resetAt: iso.nullable(),
+          status: z.enum(["available", "near-exhaustion", "exhausted", "unknown"]),
+          note: ut.nullable(),
+        }),
+      ),
+      actions: z.array(
+        z.discriminatedUnion("status", [
+          z.strictObject({ status: z.literal("hidden"), owner: z.string() }),
+          z.strictObject({
+            status: z.enum(["enforced", "not-enforced"]),
+            owner: z.string(),
+            reportedMinutes: z.number().nullable(),
+            includedMinutes: z.number().nullable(),
+            periodEnd: iso,
+          }),
+        ]),
+      ),
+      host: z
+        .strictObject({
+          at: iso,
+          memoryAvailableMiB: z.number().nullable(),
+          load1: z.number().nullable(),
+          cores: z.number().nullable(),
+          pidHeadroom: z.number().nullable(),
+          requiredPidHeadroom: z.number().nullable(),
+          blockingAlerts: z.array(ut),
+        })
+        .nullable(),
+      forecast: z.array(
+        z.strictObject({
+          windowId: z.string(),
+          usedPercent: z.number().nullable(),
+          resetAt: iso.nullable(),
+          burnPerHour: z.number().nullable(),
+          burnBasis: z.string(),
+          projectedAtReset: z.number().nullable(),
+          exhaustsAt: iso.nullable(),
+          reservedPercent: z.number(),
+          queuedPercent: z.number(),
+          fitBeforeReset: z.number().int(),
+        }),
+      ),
+      items: z.array(
+        z.strictObject({
+          itemId: z.string(),
+          project: z.string(),
+          title: ut,
+          taskClass: z.enum(["light", "medium", "heavy"]),
+          verdict: z.enum(["start", "wait", "downsize"]),
+          isNext: z.boolean(),
+          reasons: z.array(ut),
+          limit: ut.nullable(),
+          until: iso.nullable(),
+          demand: z.strictObject({
+            ai: z.array(
+              z.strictObject({ windowId: z.string(), percent: z.number(), basis: z.string() }),
+            ),
+            ciMinutes: z.strictObject({ value: z.number(), basis: z.string() }).nullable(),
+            cpuCores: z.number(),
+            memMiB: z.number(),
+            pids: z.number().nullable(),
+            runtimeMin: z.strictObject({ value: z.number(), basis: z.string() }),
+          }),
+        }),
+      ),
+    }),
+    paged: false,
+  }),
   get_pr_hygiene: contract({
     name: "get_pr_hygiene",
     title: "PR hygiene",
