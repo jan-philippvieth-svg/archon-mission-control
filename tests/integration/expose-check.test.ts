@@ -131,6 +131,20 @@ describe("amc expose-check", () => {
     expect(statusOf(other)["expose.tls"]).toBe("fail");
     const off = await runExposeCheck({ config: prepared(), env: {} });
     expect(statusOf(off)["expose.tls"]).toBe("warn");
+    const limits = off.checks.find((c) => c.id === "expose.rate-limits")?.details.join("\n");
+    expect(limits).toContain("set a body limit at your proxy");
+    expect(limits).not.toContain("Caddy");
+  });
+
+  test("a check that cannot run fails on its own; the others still report", async () => {
+    const config = prepared();
+    writeFileSync(join(config.dataDir, DB_FILE), "not a database");
+    const report = await runExposeCheck({ config, env: OVERLAY_ENV });
+    const scopes = report.checks.find((c) => c.id === "expose.scopes");
+    expect(scopes?.status).toBe("fail");
+    expect(scopes?.summary).toStartWith("check could not run: ");
+    expect(statusOf(report)["expose.dashboard"]).toBe("pass");
+    expect(report.status).toBe("fail");
   });
 
   test("--url probes the public address with GET requests only", async () => {

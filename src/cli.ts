@@ -147,6 +147,13 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
       "redirect-uri": { type: "string", multiple: true },
       as: { type: "string" },
     });
+    const missing = (["name", "client", "transport", "scope"] as const).filter(
+      (flag) => !(Array.isArray(v[flag]) ? v[flag].length : v[flag]),
+    );
+    if (missing.length)
+      throw new UsageError(
+        `connection create needs ${missing.map((flag) => `--${flag}`).join(", ")}`,
+      );
     const user = operatorFor(config, v.as as string | undefined);
     const model = new ReadModel(app, user);
     const { connection, secret } = createConnection(
@@ -206,6 +213,8 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
     io.stderr(
       `test passed: the read API answered; ${out.projects} project(s) visible to ${conn.name}\n`,
     );
+    if (out.projects === 0)
+      io.stderr(`warning: no project is visible to ${conn.name}; check its scopes\n`);
     return 0;
   }
   throw new UsageError("connection needs create, list, revoke or test");

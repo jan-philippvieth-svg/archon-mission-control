@@ -257,13 +257,19 @@ function scopesCheck(config: Config, now: number): Check {
   }
 }
 
-function rateLimitsCheck(config: Config): Check {
+function rateLimitsCheck(config: Config, env: NodeJS.ProcessEnv): Check {
   const perMinute = config.ai.rateLimitPerMinute;
+  const overlay = env.AMC_HTTPS_OVERLAY === "on";
+  const bodyKb = MAX_MCP_BODY_BYTES / 1024;
   const details = [
     `tool calls: ${perMinute} per connection and minute (ai.rateLimitPerMinute)`,
     `token endpoint: ${perMinute} requests per client and minute`,
-    `failed bearer sign-ins: ${FAILED_AUTH_PER_MINUTE} per minute per peer; behind the overlay every request comes from ${OVERLAY_PEER}, so this is one shared limit`,
-    `request bodies: at most ${MAX_MCP_BODY_BYTES / 1024} KB at Caddy and at /mcp`,
+    overlay
+      ? `failed bearer sign-ins: ${FAILED_AUTH_PER_MINUTE} per minute per peer; behind the overlay every request comes from ${OVERLAY_PEER}, so this is one shared limit`
+      : `failed bearer sign-ins: ${FAILED_AUTH_PER_MINUTE} per minute per peer`,
+    overlay
+      ? `request bodies: at most ${bodyKb} KB at Caddy and at /mcp`
+      : `request bodies: at most ${bodyKb} KB at /mcp; set a body limit at your proxy`,
   ];
   return perMinute > MAX_RATE_PER_MINUTE
     ? check(
@@ -350,16 +356,24 @@ async function liveCheck(config: Config, url: string, inner: typeof fetch): Prom
 export async function runExposeCheck(opts: ExposeOptions): Promise<ExposeReport> {
   const { config, env } = opts;
   const now = (opts.now ?? Date.now)();
+  const run = async (id: string, f: () => Check | Promise<Check>): Promise<Check> => {
+    try {
+      return await f();
+    } catch (err) {
+      return check(id, "fail", `check could not run: ${(err as Error).message}`);
+    }
+  };
   const checks = [
-    configCheck(config),
-    tlsCheck(config, env),
-    cookieCheck(config),
-    await routesCheck(config),
-    scopesCheck(config, now),
-    rateLimitsCheck(config),
-    dashboardCheck(env),
-    ...(opts.url ? [await liveCheck(config, opts.url, opts.fetch ?? fetch)] : []),
+    await run("expose.config", () => configCheck(config)),
+    await run("expose.tls", () => tlsCheck(config, env)),
+    await run("expose.cookie", () => cookieCheck(config)),
+    await run("expose.routes", () => routesCheck(config)),
+    await run("expose.scopes", () => scopesCheck(config, now)),
+    await run("expose.rate-limits", () => rateLimitsCheck(config, env)),
+    await run("expose.dashboard", () => dashboardCheck(env)),
   ];
+  const url = opts.url;
+  if (url) checks.push(await run("expose.live", () => liveCheck(config, url, opts.fetch ?? fetch)));
   return {
     generatedAt: new Date(now).toISOString(),
     status: worst(checks.map((c) => c.status)),

@@ -197,5 +197,8 @@ describe("amc connection", () => {
     expect((await amc("connection", "revoke")).code).toBe(2);
     expect((await amc("connection", "test", "--as", "ops")).code).toBe(2);
     expect((await amc("connection", "list", "extra")).code).toBe(2);
+    const bare = await amc("connection", "create", "--name", "synthetic");
+    expect(bare.code).toBe(2);
+    expect(bare.stderr).toContain("connection create needs --client, --transport, --scope");
   });
 });
