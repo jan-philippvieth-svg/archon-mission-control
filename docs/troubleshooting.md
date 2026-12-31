@@ -144,9 +144,10 @@ compare API, at most every ten minutes while the heads stay unchanged. "Not eval
 with the next refresh. "Ancestry unavailable" carries GitHub's answer: a head in a deleted fork,
 a token without Contents read access, or the rate limit. A failed refresh is retried after ten
 minutes. Ancestry Mission Control could not read never leads to a close recommendation by
-itself: such a PR is classified as "unverified" with "review: ancestry unavailable" unless other
-evidence holds — another open PR builds on its branch, an older PR has the same head, or its head
-is one of another open PR's commits. Its checks and age stay listed in the evidence.
+itself: such a PR is classified as "unverified" with "review: ancestry unavailable" unless another
+comparison Mission Control could read already decides it — for example a readable default-branch
+compare that shows its head already integrated, or another open PR that builds on its branch.
+The evidence list names which comparisons were read. Its checks and age stay listed there too.
 "Inconclusive" means GitHub listed only part of a very long commit list.
 
 ## Other
