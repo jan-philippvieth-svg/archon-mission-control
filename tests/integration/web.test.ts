@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { BILLING_REFUSAL } from "../../mocks/github.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
@@ -264,6 +265,36 @@ describe("authentication and roles", () => {
 });
 
 describe("CI & limits", () => {
+  test("a check GitHub refused on a pull request's head is unverified, not failing", async () => {
+    const { h, web } = setup(tokenAuth);
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const failingCi = async () => {
+      const html = await (await ops.get("/")).text();
+      const web17 = html.split('aria-label="demo-web"')[1] ?? "";
+      return web17.match(/PRs with failing CI<\/dt><dd><span>(\d+)/)?.[1];
+    };
+    await h.app.orchestrator.tick();
+    expect(await failingCi()).toBe("1");
+
+    const pull = h.github.pulls.get("demo-org/demo-web")?.find((p) => p.number === 17);
+    if (!pull) throw new Error("fixture missing");
+    h.github.ci.addRun({
+      repo: "demo-org/demo-web",
+      sha: pull.head.sha,
+      branch: pull.head.ref,
+      jobs: [
+        { name: "lint", conclusion: "success" },
+        { name: "test", conclusion: "failure", annotations: [BILLING_REFUSAL] },
+      ],
+    });
+    await h.app.orchestrator.tick();
+    const risks = await (await ops.get("/management")).text();
+    expect(risks).toContain(`CI unverified on demo-org/demo-web#17 (${pull.head.sha.slice(0, 7)})`);
+    expect(risks).not.toContain("CI failing on demo-org/demo-web#17");
+    expect(await failingCi()).toBe("0");
+  });
+
   test("confirming a replay step needs the operator role, CSRF and the checkbox, and is audited", async () => {
     const { h, web } = setup(tokenAuth);
     await h.app.orchestrator.tick();
