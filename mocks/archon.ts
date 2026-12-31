@@ -29,6 +29,8 @@ export interface MockArchon {
   app: Hono;
   actions: RecordedAction[];
   runs: SyntheticRun[];
+  /** Runs Archon reports as stopped at a provider usage limit. */
+  usageLimits: { runId: string; workflow: string; resetAt?: string }[];
   reset(): void;
 }
 
@@ -39,9 +41,11 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
     app: new Hono(),
     actions: [],
     runs: syntheticRuns(now()),
+    usageLimits: [],
     reset() {
       state.actions.length = 0;
       state.runs = syntheticRuns(now());
+      state.usageLimits = [];
       conversations.clear();
       attentionAnswered.clear();
     },
@@ -158,17 +162,20 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
   app.get("/api/runs/attention", (c) =>
     c.json({
       runs: [],
-      items: state.runs
-        .filter((r) => r.status === "paused" && !attentionAnswered.has(r.id))
-        .map((r) => ({
-          kind: "awaiting_response",
-          runId: r.id,
-          workflow: r.workflow_name,
-          node: r.current_step_name ?? "gate",
-          occurrence: `${r.id}:1`,
-          message: "Approve the synthetic plan before implementation continues?",
-          pausedAt: r.last_activity_at,
-        })),
+      items: [
+        ...state.runs
+          .filter((r) => r.status === "paused" && !attentionAnswered.has(r.id))
+          .map((r) => ({
+            kind: "awaiting_response",
+            runId: r.id,
+            workflow: r.workflow_name,
+            node: r.current_step_name ?? "gate",
+            occurrence: `${r.id}:1`,
+            message: "Approve the synthetic plan before implementation continues?",
+            pausedAt: r.last_activity_at,
+          })),
+        ...state.usageLimits.map((l) => ({ kind: "usage_limit", ...l })),
+      ],
     }),
   );
 

@@ -14,13 +14,14 @@ import type { HealthAssessment } from "../health/monitor.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
 import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
-import { exhaustedSince, readStrategy, refreshOfficialReadings } from "../scheduler/capacity.ts";
+import { readStrategy, refreshOfficialReadings } from "../scheduler/capacity.ts";
 import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
 import {
   type Evidence,
   hasDecision,
+  openByKeyPrefix,
   raiseDecision,
   resolveByKeyPrefix,
   resolveDecision,
@@ -94,6 +95,8 @@ export class Orchestrator {
   compat: CompatReport | null = null;
   private ticking = false;
   private readonly launching = new Set<string>();
+  /** The decision key of each window's ongoing exhaustion without a reset time. */
+  private unknownExhaustions = new Map<string, string>();
 
   constructor(private readonly d: OrchestratorDeps) {}
 
@@ -868,23 +871,25 @@ export class Orchestrator {
 
   /**
    * Records each exhausted window once per reset, naming the work that continues; nothing is
-   * cancelled. Without a reset time there is no period to key by, so each exhaustion is keyed by
-   * its own start: the Archon run that hit the limit, or the first exhausted reading since the
-   * window last read otherwise. A dismissed decision therefore stays dismissed while the window
-   * stays exhausted. Once the window no longer reads exhausted, admission lifts the hold and
-   * launches resume only through the autonomy gate in `tick`.
+   * cancelled. Without a reset time there is no period to key by, so an exhaustion keeps the key
+   * it was first seen under for as long as the window keeps reading exhausted: a dismissed
+   * decision stays dismissed, and the next exhaustion raises a new one. The key lives in memory;
+   * after a restart an open decision is picked up again, a dismissed one is raised anew. Once the
+   * window no longer reads exhausted, admission lifts the hold and launches resume only through
+   * the autonomy gate in `tick`.
    */
   private syncCapacity(autonomyActive: boolean): void {
     const ctx = strategyContext(this.d.db, this.d.config, this.now());
     const keep = new Set<string>();
     const inFlight = this.d.queue.items({ states: ["active"] }).length;
     const windows = ctx?.windows ?? [];
+    const unknownExhaustions = new Map<string, string>();
     for (const w of windows) {
       if (w.status !== "exhausted") continue;
-      const exhaustion = w.resetAt
-        ? w.resetAt
-        : `unknown:${w.limitReached ? `run-${w.limitReached.runId}` : exhaustedSince(this.d.db, w.id)}`;
-      const key = `capacity-exhausted:${w.id}:${exhaustion}`;
+      const key = w.resetAt
+        ? `capacity-exhausted:${w.id}:${w.resetAt}`
+        : this.unknownExhaustionKey(w.id);
+      if (!w.resetAt) unknownExhaustions.set(w.id, key);
       keep.add(key);
       raiseDecision(
         this.d.db,
@@ -896,7 +901,11 @@ export class Orchestrator {
             w.limitReached
               ? `Archon reported run ${w.limitReached.runId} stopped at a provider usage limit.`
               : `The latest ${w.source} reading shows ${w.usedPercent}% used.`
-          } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. ${inFlight} item(s) in flight continue. After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives.`,
+          } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. ${inFlight} item(s) in flight continue. ${
+            w.resetAt
+              ? "After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives."
+              : "Its reset time is unknown, so Mission Control cannot see it reset: record a fresh reading on Capacity & strategy once the provider has reset. Launches then resume only while autonomy is active."
+          }`,
           evidence: w.limitReached
             ? [
                 {
@@ -910,6 +919,7 @@ export class Orchestrator {
         this.now(),
       );
     }
+    this.unknownExhaustions = unknownExhaustions;
     const resume = autonomyActive
       ? "launches resume while autonomy is active"
       : "autonomy is not active, nothing starts automatically";
@@ -929,6 +939,15 @@ export class Orchestrator {
       keep,
       "the window is no longer configured",
       this.now(),
+    );
+  }
+
+  private unknownExhaustionKey(windowId: string): string {
+    const prefix = `capacity-exhausted:${windowId}:unknown:`;
+    return (
+      this.unknownExhaustions.get(windowId) ??
+      openByKeyPrefix(this.d.db, prefix)[0]?.dedupe_key ??
+      `${prefix}${new Date(this.now()).toISOString()}`
     );
   }
 

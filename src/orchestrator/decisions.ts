@@ -155,7 +155,7 @@ export function resolveByKeyPrefix(
     if (!keep.has(d.dedupe_key)) resolveDecision(db, d.id, "orchestrator", resolution, now);
 }
 
-function openByKeyPrefix(db: Db, prefix: string): { id: string; dedupe_key: string }[] {
+export function openByKeyPrefix(db: Db, prefix: string): { id: string; dedupe_key: string }[] {
   return db
     .query<{ id: string; dedupe_key: string }, [string]>(
       "SELECT id, dedupe_key FROM decisions WHERE status = 'open' AND dedupe_key LIKE ?",
