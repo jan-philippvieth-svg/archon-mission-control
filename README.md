@@ -52,7 +52,9 @@ cp .env.example .env                                         # add a read-only G
 bun run start                                                # Bun loads .env itself
 ```
 
-Or with Docker: `docker compose up -d --build` (see [deploy-linux](docs/deploy-linux.md)).
+With Docker, start from `config/examples/server-token.json` (or `server-proxy.json`) instead:
+local sign-in only accepts a loopback bind, and the container binds `0.0.0.0`. Then run
+`docker compose up -d --build` (see [deploy-linux](docs/deploy-linux.md)).
 Start read-only: autonomy stays off until you enable it in the Operator view.
 
 ## Documentation
