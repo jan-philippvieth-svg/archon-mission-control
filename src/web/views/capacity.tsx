@@ -1,5 +1,6 @@
 import { strategyModes } from "../../config/schema.ts";
 import type { WindowState } from "../../scheduler/capacity.ts";
+import { json } from "../../store/db.ts";
 import { atLeast } from "../auth.ts";
 import type { Capacity, CapacityItem } from "../data.ts";
 import { Card, Empty, Form, Layout, Num, type PageContext, Pill, When } from "./ui.tsx";
@@ -24,6 +25,14 @@ const VERDICT_TONE: Record<CapacityItem["verdict"], string> = {
   downsize: "blocked",
 };
 
+/** The recorded values of an audit entry, e.g. ` — used 42, resetAt …`. */
+function auditValues(detail: string): string {
+  const pairs = Object.entries(json<Record<string, unknown>>(detail, {})).filter(
+    ([, v]) => v !== null && v !== undefined,
+  );
+  return pairs.length ? ` — ${pairs.map(([k, v]) => `${k} ${String(v)}`).join(", ")}` : "";
+}
+
 function Countdown(props: { at: string | null; now: number }) {
   if (!props.at) return <span class="muted">reset unknown</span>;
   const minutes = Math.max(0, Math.round((Date.parse(props.at) - props.now) / 60_000));
@@ -40,167 +49,193 @@ function Windows(props: { c: Capacity; now: number }) {
       <Empty text="No quota windows configured (quota.windows); AI subscription usage is not tracked and does not hold work." />
     );
   return (
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">Window</th>
-          <th scope="col">Status</th>
-          <th scope="col">Used</th>
-          <th scope="col">Source</th>
-          <th scope="col">Observed</th>
-          <th scope="col">Resets</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.c.windows.map((w) => (
+    <div class="scroll">
+      <table>
+        <thead>
           <tr>
-            <td>
-              {w.label} <span class="muted">({w.provider})</span>
-            </td>
-            <td>
-              <Pill text={w.status} tone={STATUS_TONE[w.status]} />
-              {w.limitReached && (
-                <span class="muted"> Archon run {w.limitReached.runId} hit a usage limit</span>
-              )}
-            </td>
-            <td>
-              <Num v={w.usedPercent} unit="%" />
-              {w.reading?.limit != null && (
-                <span class="muted">
-                  {" "}
-                  ({w.reading.used} of {w.reading.limit})
-                </span>
-              )}
-            </td>
-            <td>{w.source}</td>
-            <td>
-              {w.reading ? (
-                <>
-                  <When at={w.reading.observedAt} /> · {w.ageMinutes} min ago · {w.freshness}
-                  {w.reading.source === "manual" && ` · by ${w.reading.recordedBy}`}
-                </>
-              ) : (
-                <span class="muted">no reading</span>
-              )}
-            </td>
-            <td>
-              <Countdown at={w.resetAt} now={props.now} />
-            </td>
+            <th scope="col">Window</th>
+            <th scope="col">Status</th>
+            <th scope="col">Used</th>
+            <th scope="col">Source</th>
+            <th scope="col">Observed</th>
+            <th scope="col">Resets</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {props.c.windows.map((w) => (
+            <tr>
+              <td>
+                {w.label} <span class="muted">({w.provider})</span>
+              </td>
+              <td>
+                <Pill text={w.status} tone={STATUS_TONE[w.status]} />
+                {w.limitReached && (
+                  <span class="muted"> Archon run {w.limitReached.runId} hit a usage limit</span>
+                )}
+              </td>
+              <td>
+                <Num v={w.usedPercent} unit="%" />
+                {w.reading?.limit != null && (
+                  <span class="muted">
+                    {" "}
+                    ({w.reading.used} of {w.reading.limit})
+                  </span>
+                )}
+              </td>
+              <td>{w.source}</td>
+              <td>
+                {w.reading ? (
+                  <>
+                    <When at={w.reading.observedAt} /> · {w.ageMinutes} min ago · {w.freshness}
+                    {w.reading.source === "manual" && ` · by ${w.reading.recordedBy}`}
+                  </>
+                ) : (
+                  <span class="muted">no reading</span>
+                )}
+              </td>
+              <td>
+                <Countdown at={w.resetAt} now={props.now} />
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
 function Forecast(props: { c: Capacity }) {
   if (props.c.forecast.length === 0) return <Empty text="Nothing to forecast." />;
   return (
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">Window</th>
-          <th scope="col">Used now</th>
-          <th scope="col">Burn rate</th>
-          <th scope="col">Projected at reset</th>
-          <th scope="col">Exhausts at</th>
-          <th scope="col">Reserved for running work</th>
-          <th scope="col">Queued demand</th>
-          <th scope="col">Queued items that fit before the reset</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.c.forecast.map((f) => (
+    <div class="scroll">
+      <table>
+        <thead>
           <tr>
-            <td>{f.windowId}</td>
-            <td>
-              <Num v={f.usedPercent} unit="%" />
-            </td>
-            <td>
-              <Num v={f.burnPerHour} unit="%/h" /> <span class="muted">({f.burnBasis})</span>
-            </td>
-            <td>
-              <Num v={f.projectedAtReset} unit="%" />
-            </td>
-            <td>{f.exhaustsAt ? <When at={f.exhaustsAt} /> : <span class="muted">—</span>}</td>
-            <td>{f.reservedPercent}%</td>
-            <td>{f.queuedPercent}%</td>
-            <td>{f.fitBeforeReset}</td>
+            <th scope="col">Window</th>
+            <th scope="col">Used now</th>
+            <th scope="col">Burn rate</th>
+            <th scope="col">Projected at reset</th>
+            <th scope="col">Exhausts at</th>
+            <th scope="col">Reserved for running work</th>
+            <th scope="col">Queued demand</th>
+            <th scope="col">Queued items that fit before the reset</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {props.c.forecast.map((f) => (
+            <tr>
+              <td>{f.windowId}</td>
+              <td>
+                <Num v={f.usedPercent} unit="%" />
+              </td>
+              <td>
+                {f.burnPerHour === null ? (
+                  <span class="muted">{f.burnBasis}</span>
+                ) : (
+                  <>
+                    <Num v={f.burnPerHour} unit="%/h" /> <span class="muted">({f.burnBasis})</span>
+                  </>
+                )}
+              </td>
+              <td>
+                {f.projectedAtReset === null ? (
+                  <span class="muted">insufficient data</span>
+                ) : f.exhaustsAt ? (
+                  "reaches 100 % before the reset"
+                ) : (
+                  <Num v={f.projectedAtReset} unit="%" />
+                )}
+              </td>
+              <td>
+                {f.exhaustsAt ? (
+                  <When at={f.exhaustsAt} />
+                ) : (
+                  <span class="muted">
+                    {f.projectedAtReset === null ? "insufficient data" : "not before the reset"}
+                  </span>
+                )}
+              </td>
+              <td>{f.reservedPercent}%</td>
+              <td>{f.queuedPercent}%</td>
+              <td>{f.fitBeforeReset}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
 function Items(props: { c: Capacity }) {
   if (props.c.items.length === 0) return <Empty text="Nothing queued." />;
   return (
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">Item</th>
-          <th scope="col">Verdict</th>
-          <th scope="col">Why</th>
-          <th scope="col">Until</th>
-          <th scope="col">Demand (estimate basis)</th>
-        </tr>
-      </thead>
-      <tbody>
-        {props.c.items.map((i) => (
+    <div class="scroll">
+      <table>
+        <thead>
           <tr>
-            <td>
-              <a href={`/queue#${i.itemId}`}>{i.itemId}</a> {i.title}{" "}
-              <span class="muted">({i.taskClass})</span>
-            </td>
-            <td>
-              <Pill text={i.isNext ? "next" : i.verdict} tone={VERDICT_TONE[i.verdict]} />
-              {i.limit && <div class="muted">{i.limit}</div>}
-            </td>
-            <td>
-              {i.reasons.length ? (
-                <ul>
-                  {i.reasons.map((r) => (
-                    <li>{r}</li>
-                  ))}
-                </ul>
-              ) : (
-                "admitted"
-              )}
-            </td>
-            <td>{i.until ? <When at={i.until} /> : <span class="muted">—</span>}</td>
-            <td>
-              <ul class="small">
-                {i.demand.ai.map((d) => (
-                  <li>
-                    {d.windowId}: {d.value}% ({d.basis})
-                  </li>
-                ))}
-                <li>
-                  CI:{" "}
-                  {i.demand.ciMinutes
-                    ? `${i.demand.ciMinutes.value} min (${i.demand.ciMinutes.basis})`
-                    : "no repository"}
-                </li>
-                <li>
-                  CPU {i.demand.cpuCores.value} cores, memory {i.demand.memMiB.value} MiB (
-                  {i.demand.memMiB.basis})
-                </li>
-                <li>
-                  PIDs:{" "}
-                  {i.demand.pids
-                    ? `${i.demand.pids.value} (${i.demand.pids.basis})`
-                    : "not estimated"}
-                </li>
-                <li>
-                  runtime {i.demand.runtimeMin.value} min ({i.demand.runtimeMin.basis})
-                </li>
-              </ul>
-            </td>
+            <th scope="col">Item</th>
+            <th scope="col">Verdict</th>
+            <th scope="col">Why</th>
+            <th scope="col">Until</th>
+            <th scope="col">Demand (estimate basis)</th>
           </tr>
-        ))}
-      </tbody>
-    </table>
+        </thead>
+        <tbody>
+          {props.c.items.map((i) => (
+            <tr>
+              <td>
+                <a href={`/queue#${i.itemId}`}>{i.itemId}</a> {i.title}{" "}
+                <span class="muted">({i.taskClass})</span>
+              </td>
+              <td>
+                <Pill text={i.isNext ? "next" : i.verdict} tone={VERDICT_TONE[i.verdict]} />
+                {i.limit && <div class="muted">{i.limit}</div>}
+              </td>
+              <td>
+                {i.reasons.length ? (
+                  <ul>
+                    {i.reasons.map((r) => (
+                      <li>{r}</li>
+                    ))}
+                  </ul>
+                ) : (
+                  "admitted"
+                )}
+              </td>
+              <td>{i.until ? <When at={i.until} /> : <span class="muted">—</span>}</td>
+              <td>
+                <ul class="small">
+                  {i.demand.ai.map((d) => (
+                    <li>
+                      {d.windowId}: {d.value}% ({d.basis})
+                    </li>
+                  ))}
+                  <li>
+                    CI:{" "}
+                    {i.demand.ciMinutes
+                      ? `${i.demand.ciMinutes.value} min (${i.demand.ciMinutes.basis})`
+                      : "no repository"}
+                  </li>
+                  <li>
+                    CPU {i.demand.cpuCores.value} cores, memory {i.demand.memMiB.value} MiB (
+                    {i.demand.memMiB.basis})
+                  </li>
+                  <li>
+                    PIDs:{" "}
+                    {i.demand.pids
+                      ? `${i.demand.pids.value} (${i.demand.pids.basis})`
+                      : "not estimated"}
+                  </li>
+                  <li>
+                    runtime {i.demand.runtimeMin.value} min ({i.demand.runtimeMin.basis})
+                  </li>
+                </ul>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
   );
 }
 
@@ -266,10 +301,18 @@ export function CapacityPage(props: { ctx: PageContext }) {
     .filter((d) => d.category === "capacity")
     .slice(0, 20);
   const log = [
-    ...model.audit(30, { prefix: "strategy." }),
-    ...model.audit(30, { prefix: "quota." }),
+    ...decisions.map((d) => ({
+      at: d.at,
+      text: `${d.title} — ${d.status}${d.resolution ? `: ${d.resolution}` : ""}`,
+    })),
+    ...[...model.audit(30, { prefix: "strategy." }), ...model.audit(30, { prefix: "quota." })].map(
+      (e) => ({
+        at: e.at,
+        text: `${e.actor} ${e.action} ${e.target ?? ""} (${e.outcome})${auditValues(e.detail)}`,
+      }),
+    ),
   ]
-    .sort((a, b) => b.id - a.id)
+    .sort((a, b) => b.at.localeCompare(a.at))
     .slice(0, 30);
   return (
     <Layout ctx={ctx} title="Capacity & strategy">
@@ -290,6 +333,12 @@ export function CapacityPage(props: { ctx: PageContext }) {
           autonomy runs: {c.autonomy.label}
           {c.autonomy.pausedBy ? ` (${c.autonomy.pausedBy})` : ""}.
         </p>
+        {c.windows.length === 0 && (
+          <p class="muted">
+            No quota windows are configured, so the mode holds no AI work; only enforced GitHub
+            Actions minutes and host limits apply.
+          </p>
+        )}
         {atLeast(ctx.user, "operator") && <Controls ctx={ctx} c={c} />}
       </Card>
       <Card title="AI subscription windows" wide>
@@ -349,19 +398,13 @@ export function CapacityPage(props: { ctx: PageContext }) {
         )}
       </Card>
       <Card title="Decisions log" wide>
-        {decisions.length === 0 && log.length === 0 ? (
+        {log.length === 0 ? (
           <Empty text="No capacity decisions, mode changes or manual entries yet." />
         ) : (
           <ul>
-            {decisions.map((d) => (
-              <li>
-                <When at={d.at} /> {d.title} — {d.status}
-                {d.resolution ? `: ${d.resolution}` : ""}
-              </li>
-            ))}
             {log.map((e) => (
               <li>
-                <When at={e.at} /> {e.actor} {e.action} {e.target ?? ""} ({e.outcome})
+                <When at={e.at} /> {e.text}
               </li>
             ))}
           </ul>

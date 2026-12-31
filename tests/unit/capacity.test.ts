@@ -97,6 +97,21 @@ describe("manual quota entry", () => {
     });
   });
 
+  test("an update without a reset time keeps the known reset while it is ahead", () => {
+    const db = openMemoryDatabase();
+    const read = (used: number, minutes: number, resetAt?: string) =>
+      recordManualReading(
+        db,
+        config,
+        { windowId: "five-hour", used, resetAt },
+        OPERATOR,
+        NOW + minutes * 60_000,
+      );
+    read(40, 0, at(60));
+    expect(read(50, 30).resetAt).toBe(at(60));
+    expect(read(5, 90).resetAt).toBeNull();
+  });
+
   test("units are converted against the configured limit", () => {
     const db = openMemoryDatabase();
     recordManualReading(db, config, { windowId: "daily", used: 1425 }, OPERATOR, NOW);
@@ -208,7 +223,7 @@ describe("forecast", () => {
     );
     const one = forecastWindow(db, config, known(db, "five-hour", NOW), 0, [8, 8], NOW);
     expect(one).toMatchObject({ burnPerHour: null, projectedAtReset: null, fitBeforeReset: 2 });
-    expect(one.burnBasis).toContain("no data");
+    expect(one.burnBasis).toContain("insufficient data");
     const later = NOW + 60 * 60_000;
     recordManualReading(
       db,
@@ -220,10 +235,44 @@ describe("forecast", () => {
     const two = forecastWindow(db, config, known(db, "five-hour", later), 8, [42, 8], later);
     expect(two).toMatchObject({
       burnPerHour: 30,
-      projectedAtReset: 140,
+      burnBasis: "measured over 1h 0m (2 readings)",
+      projectedAtReset: 100,
       exhaustsAt: at(160),
       reservedPercent: 8,
       fitBeforeReset: 1,
+    });
+  });
+
+  test("readings too close together give no burn rate, projection or exhaustion time", () => {
+    const db = openMemoryDatabase();
+    const read = (used: number, minutes: number) =>
+      recordManualReading(
+        db,
+        config,
+        { windowId: "five-hour", used, resetAt: at(240) },
+        OPERATOR,
+        NOW + minutes * 60_000,
+      );
+    read(20, 0);
+    read(30, 2);
+    const close = forecastWindow(db, config, known(db, "five-hour", NOW + 2 * 60_000), 0, [], NOW);
+    expect(close).toMatchObject({ burnPerHour: null, projectedAtReset: null, exhaustsAt: null });
+    expect(close.burnBasis).toBe(
+      "insufficient data (needs two readings of this period at least 30 min apart)",
+    );
+    read(35, 40);
+    const spread = forecastWindow(
+      db,
+      config,
+      known(db, "five-hour", NOW + 40 * 60_000),
+      0,
+      [],
+      NOW + 40 * 60_000,
+    );
+    expect(spread).toMatchObject({
+      burnPerHour: 22.5,
+      burnBasis: "measured over 0h 40m (3 readings)",
+      projectedAtReset: 100,
     });
   });
 });

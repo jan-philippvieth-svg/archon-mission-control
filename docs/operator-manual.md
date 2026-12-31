@@ -77,8 +77,10 @@ or should be downsized.
   and starts only light items near the end. The selector needs an operator who sees every realm;
   every change is audited.
 - **Enter a reading** when no official source feeds a window: the used share in percent (or the
-  used units for a units window), optionally the reset time (UTC) and a note. It is stamped with
-  your name and the time, stays fresh for `quota.manualMaxAgeMinutes` (120) and is audited. Read
+  used units for a units window), optionally the reset time (UTC) and a note. Without a reset
+  time the entry keeps the window's known reset while that is still ahead; an empty used share is
+  refused, never read as 0 %. It is stamped with your name and the time, stays fresh for
+  `quota.manualMaxAgeMinutes` (120) and is audited. Read
   the value from the provider's own display, for example `/usage` in Claude Code or `/status` in
   the Codex CLI.
 - **Unknown is careful.** A window without a fresh reading admits only light items, in every mode.
