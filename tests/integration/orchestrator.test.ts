@@ -9,6 +9,7 @@ import { recordRun } from "../../src/orchestrator/poller.ts";
 import { listReports } from "../../src/orchestrator/reports.ts";
 import {
   acquireLease,
+  autonomyActive,
   readState,
   setEmergencyStop,
   setMode,
@@ -94,6 +95,29 @@ describe("read-only instance", () => {
     expect(() => enable(h, 3 * 60)).toThrow(/at most 2 hours/);
     enable(h, 2 * 60);
     expect(readState(h.app.db).mode).toBe("timeboxed");
+  });
+
+  test("narrowing the autonomy policy also binds a mode set before", () => {
+    const h = harness();
+    const narrowed = (autonomy: typeof h.app.config.autonomy) => ({ ...h.app.config, autonomy });
+    setMode(h.app.db, { mode: "continuous", confirm: true }, operator, h.app.config, h.now());
+    expect(
+      autonomyActive(
+        h.app.db,
+        narrowed({ allowedModes: ["timeboxed"], maxTimeboxHours: 24 }),
+        h.now(),
+      ),
+    ).toEqual({ active: false, reason: "continuous mode is not allowed by autonomy.allowedModes" });
+
+    enable(h, 20 * 60);
+    const shorter = narrowed({ allowedModes: ["timeboxed"], maxTimeboxHours: 2 });
+    expect(autonomyActive(h.app.db, shorter, h.now())).toEqual({
+      active: true,
+      reason: "time-boxed until 2026-06-01T12:00:00.000Z",
+    });
+    h.advance(3 * 3_600_000);
+    expect(autonomyActive(h.app.db, shorter, h.now()).active).toBe(false);
+    expect(readState(h.app.db).mode).toBe("disabled");
   });
 });
 

@@ -152,7 +152,10 @@ export function withinWindows(windows: OperatingWindow[], timezone: string, now:
   });
 }
 
-/** Whether autonomous actions may run now, and why not when they may not. Expired time boxes revert to disabled. */
+/**
+ * Whether autonomous actions may run now, and why not when they may not. Expired time boxes revert to disabled.
+ * The autonomy policy binds the persisted mode too, so narrowing it in the config takes effect on restart.
+ */
 export function autonomyActive(
   db: Db,
   config: Config,
@@ -162,12 +165,15 @@ export function autonomyActive(
   const s = readState(db);
   if (s.emergencyStop)
     return { active: false, reason: `emergency stop: ${s.stopReason ?? "engaged"}` };
+  if (s.mode !== "disabled" && !config.autonomy.allowedModes.includes(s.mode))
+    return { active: false, reason: `${s.mode} mode is not allowed by autonomy.allowedModes` };
   switch (s.mode) {
     case "disabled":
       return { active: false, reason: "autonomy disabled" };
-    case "timeboxed":
-      if (s.modeUntil && Date.parse(s.modeUntil) > now)
-        return { active: true, reason: `time-boxed until ${s.modeUntil}` };
+    case "timeboxed": {
+      const until = timeboxEnd(s, config.autonomy.maxTimeboxHours);
+      if (until !== null && until > now)
+        return { active: true, reason: `time-boxed until ${new Date(until).toISOString()}` };
       db.query(
         "UPDATE orchestrator_state SET mode = 'disabled', mode_until = NULL WHERE id = 1",
       ).run();
@@ -181,6 +187,7 @@ export function autonomyActive(
         new Date(now).toISOString(),
       );
       return { active: false, reason: "time box expired; autonomy disabled" };
+    }
     case "hours":
       return withinWindows(config.orchestrator.operatingHours, config.orchestrator.timezone, now)
         ? { active: true, reason: "inside operating hours" }
@@ -191,6 +198,14 @@ export function autonomyActive(
         reason: `continuous (confirmed by ${s.modeSetBy ?? "operator"} at ${s.modeSetAt})`,
       };
   }
+}
+
+/** A time box ends at its recorded end, or earlier when autonomy.maxTimeboxHours has since been lowered. */
+export function timeboxEnd(s: OrchestratorState, maxHours: number): number | null {
+  if (!s.modeUntil) return null;
+  const until = Date.parse(s.modeUntil);
+  const setAt = s.modeSetAt ? Date.parse(s.modeSetAt) : Number.NaN;
+  return Number.isFinite(setAt) ? Math.min(until, setAt + maxHours * 3_600_000) : until;
 }
 
 /** Only one instance acts at a time; the lease expires if its holder stops renewing it. */
