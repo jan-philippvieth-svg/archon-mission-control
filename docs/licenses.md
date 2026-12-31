@@ -10,8 +10,12 @@ Mission Control contains no Archon code and only calls its HTTP API.
 one of MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, 0BSD, BlueOak-1.0.0 or
 "MIT OR Apache-2.0", or when the committed file is out of date.
 
-Runtime: hono (MIT), zod (MIT). Development only: TypeScript (Apache-2.0), Biome (MIT OR
-Apache-2.0), Playwright (Apache-2.0), @types/bun and bun-types (MIT).
+Runtime: hono (MIT), zod (MIT), the official MCP TypeScript SDK server package
+@modelcontextprotocol/server with @modelcontextprotocol/core and @opentelemetry/api (all
+Apache-2.0; the OpenTelemetry package is the API only, with no exporter). Development only:
+TypeScript (Apache-2.0), Biome (MIT OR Apache-2.0), Playwright (Apache-2.0), @types/bun and
+bun-types (MIT), and @modelcontextprotocol/client (Apache-2.0) with its dependencies (MIT and
+ISC), used by the MCP conformance tests.
 
 ## Platform, image and CI tools
 
