@@ -96,8 +96,8 @@ the ledger records one entry per repository, head SHA and workflow: the reason a
 message, when GitHub first refused it, the pending jobs, the workflow's dispatch inputs, the
 blocked run and the local evidence (the latest completion report Mission Control wrote for an
 item on that branch). The entry is **UNVERIFIED** until a run of the same workflow passes on that
-exact SHA (**verified**). A run that executes and fails marks it **failed**; a run cancelled
-before any job ran leaves it unverified. When the pull
+exact SHA (**verified**). A run in which a job executes and fails marks it **failed**; a run
+whose unfinished jobs were cancelled before they started leaves it unverified. When the pull
 request's head moves or it closes, the entry is **superseded** and never counts as passed. Every
 change is in the CI history and the audit log. While an entry is unverified, the pull request's
 checks show "blocked" instead of passed, a paused item stays in `waiting_external_ci`, and items

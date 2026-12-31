@@ -311,7 +311,7 @@ export class CiMonitor {
     }
     block ??= refusal;
     observe(started(jobs), block?.reason ?? null);
-    if (!block) return jobs.some(ran) ? { kind: "failed" } : { kind: "not-run" };
+    if (!block) return notPassed.some(ran) ? { kind: "failed" } : { kind: "not-run" };
     return { ...block, kind: "blocked", pendingJobs: notPassed.map((j) => j.name) };
   }
 
