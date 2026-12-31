@@ -116,18 +116,12 @@ function judgeWindow(
       until: w.resetAt,
     };
   }
-  const unknown = (why: string): Outcome | null =>
-    taskClass === "light"
-      ? null
-      : {
-          verdict: "wait",
-          reason: `${w.label} ${why}; only light items start until a fresh reading arrives`,
-          limit: `${w.label} usage unknown (no fresh reading)`,
-          until: null,
-        };
+  const lightOnly = (reason: string, limit: string): Outcome | null =>
+    taskClass === "light" ? null : { verdict: "wait", reason, limit, until: null };
   if (w.usedPercent === null)
-    return unknown(
-      w.freshness === "none" ? "has no reading" : `has no fresh reading (latest is ${w.freshness})`,
+    return lightOnly(
+      `${w.label} ${w.freshness === "none" ? "has no reading" : `has no fresh reading (latest is ${w.freshness})`}; only light items start until a fresh reading arrives`,
+      `${w.label} usage unknown (no fresh reading)`,
     );
   const u = w.usedPercent;
   const reserve = inFlightReserve(running, cfg);
@@ -156,7 +150,11 @@ function judgeWindow(
         );
       return null;
     case "balanced": {
-      if (!w.resetAt) return unknown("has no known reset time");
+      if (!w.resetAt)
+        return lightOnly(
+          `${w.label} has no known reset time, so balanced mode cannot pace it; only light items start until a reading with a reset time arrives`,
+          `${w.label} reset unknown`,
+        );
       const hoursLeft = (Date.parse(w.resetAt) - ctx.now) / 3_600_000;
       const pace = Math.min(100, Math.max(0, 100 * (1 - hoursLeft / cfg.durationHours)));
       const target = u + reserve + d;
@@ -245,8 +243,8 @@ export function judge(c: Candidate, running: RunningWork[], ctx: StrategyContext
   const until = known.length === binding.length ? new Date(Math.max(...known)).toISOString() : null;
   return {
     verdict: waits.length > 0 ? "wait" : "downsize",
-    reasons: outcomes.map((o) => o.reason),
-    limit: binding.map((o) => o.limit).join(", "),
+    reasons: [...new Set(outcomes.map((o) => o.reason))],
+    limit: [...new Set(binding.map((o) => o.limit))].join(", "),
     until,
   };
 }
