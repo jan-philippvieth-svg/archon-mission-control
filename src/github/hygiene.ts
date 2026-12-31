@@ -89,8 +89,9 @@ function headsSignature(pulls: readonly PullWithChecks[]): string {
 /**
  * Re-reads branch tips and compares new tip/head pairs when the open PR heads changed or the last
  * attempt is older than HYGIENE_REFRESH_MS; after a failed attempt it waits HYGIENE_REFRESH_MS
- * even if the heads changed, so a failing read is not retried every tick. A failed compare is kept per pair; a failed branch
- * read fails the refresh and leaves the last good snapshot marked with the error.
+ * even if the heads changed, so a failing read is not retried every tick. A failed compare is
+ * kept per pair; a failed branch read fails the refresh and leaves the last good snapshot marked
+ * with the error.
  */
 export async function refreshHygiene(
   db: Db,
