@@ -1,4 +1,9 @@
-import type { Config, ResourceEstimate, TaskClass } from "../config/schema.ts";
+import {
+  type Config,
+  type ResourceEstimate,
+  type TaskClass,
+  taskClasses,
+} from "../config/schema.ts";
 import type { Db } from "../store/db.ts";
 
 export interface Figure {
@@ -18,6 +23,8 @@ export interface Estimate {
   pids: Figure | null;
   /** GitHub Actions minutes; null when the project has no repository. */
   ciMinutes: Figure | null;
+  /** Tokens measured on runs of items of each class; a class without such runs is absent. */
+  classTokens: Partial<Record<TaskClass, Figure>>;
 }
 
 const ALPHA = 0.3;
@@ -32,6 +39,8 @@ export interface MeasuredHistory {
   runtimeMin: number[];
   tokens: number[];
   costUsd: number[];
+  /** `tokens` split by the class of the item each run worked on; runs without an item count in none. */
+  classTokens: Record<TaskClass, number[]>;
 }
 
 /** Completed runs of a workflow, oldest first; Archon reports duration and usage but not per-run CPU or memory. */
@@ -44,23 +53,27 @@ export function measuredHistory(db: Db, workflow: string, limit = 20): MeasuredH
         tokens_in: number | null;
         tokens_out: number | null;
         cost_usd: number | null;
+        task_class: string | null;
       },
       [string, number]
     >(
-      `SELECT started_at, completed_at, tokens_in, tokens_out, cost_usd FROM runs
-       WHERE workflow = ? AND status = 'completed' AND completed_at IS NOT NULL
-       ORDER BY completed_at DESC LIMIT ?`,
+      `SELECT r.started_at, r.completed_at, r.tokens_in, r.tokens_out, r.cost_usd, w.task_class
+       FROM runs r LEFT JOIN work_items w ON w.id = r.item_id
+       WHERE r.workflow = ? AND r.status = 'completed' AND r.completed_at IS NOT NULL
+       ORDER BY r.completed_at DESC LIMIT ?`,
     )
     .all(workflow, limit)
     .reverse();
+  const tokenRows = rows.filter((r) => r.tokens_in !== null && r.tokens_out !== null);
+  const total = (r: (typeof rows)[number]) => (r.tokens_in ?? 0) + (r.tokens_out ?? 0);
+  const ofClass = (c: TaskClass) => tokenRows.filter((r) => r.task_class === c).map(total);
   return {
     runtimeMin: rows
       .map((r) => (Date.parse(r.completed_at) - Date.parse(r.started_at)) / 60_000)
       .filter((v) => v > 0),
-    tokens: rows
-      .filter((r) => r.tokens_in !== null && r.tokens_out !== null)
-      .map((r) => (r.tokens_in ?? 0) + (r.tokens_out ?? 0)),
+    tokens: tokenRows.map(total),
     costUsd: rows.filter((r) => r.cost_usd !== null).map((r) => r.cost_usd ?? 0),
+    classTokens: { light: ofClass("light"), medium: ofClass("medium"), heavy: ofClass("heavy") },
   };
 }
 
@@ -117,5 +130,11 @@ export function estimate(
             basis: `measured per commit (${ci.history.commits} commit${ci.history.commits === 1 ? "" : "s"}, last 30 days)`,
           }
         : cfg(config.quota.ciMinutesPerItem[taskClass]),
+    classTokens: Object.fromEntries(
+      taskClasses.flatMap((c) => {
+        const values = history.classTokens[c];
+        return values.length > 0 ? [[c, refined(values, 0)]] : [];
+      }),
+    ),
   };
 }

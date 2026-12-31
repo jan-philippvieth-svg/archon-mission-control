@@ -1,20 +1,27 @@
 import { describe, expect, test } from "bun:test";
 import { parseConfig } from "../../src/config/load.ts";
-import { type StrategyMode, strategyModes, type TaskClass } from "../../src/config/schema.ts";
+import {
+  type QuotaWindowConfig,
+  type StrategyMode,
+  strategyModes,
+  type TaskClass,
+  taskClasses,
+} from "../../src/config/schema.ts";
 import { assess } from "../../src/health/monitor.ts";
 import type { WorkItem } from "../../src/queue/queue.ts";
 import { admit, type Candidate, type RunningWork } from "../../src/scheduler/admission.ts";
 import type { WindowState } from "../../src/scheduler/capacity.ts";
 import { conflicts, globsOverlap } from "../../src/scheduler/conflicts.ts";
 import { estimate } from "../../src/scheduler/estimate.ts";
-import type { StrategyContext } from "../../src/scheduler/strategy.ts";
+import { aiDemand, type StrategyContext } from "../../src/scheduler/strategy.ts";
 import { checkCounts } from "../../src/web/views/dashboard.tsx";
 import { simulatedSample } from "../fixtures/harness.ts";
 
 const config = parseConfig({});
 const NOW = Date.parse("2026-06-01T10:00:00Z");
 const healthy = assess(simulatedSample(NOW), [], config.health);
-const noHistory = { runtimeMin: [], tokens: [], costUsd: [] };
+const noClassTokens = { light: [], medium: [], heavy: [] };
+const noHistory = { runtimeMin: [], tokens: [], costUsd: [], classTokens: noClassTokens };
 
 function item(id: string, overrides: Partial<WorkItem> = {}): WorkItem {
   return {
@@ -233,7 +240,7 @@ describe("estimates", () => {
   test("runtime and tokens are refined from measured history, CPU and memory stay config", () => {
     const e = estimate(
       "medium",
-      { runtimeMin: [40, 50], tokens: [300_000], costUsd: [1.2] },
+      { runtimeMin: [40, 50], tokens: [300_000], costUsd: [1.2], classTokens: noClassTokens },
       config,
     );
     expect(e.runtimeMin).toEqual({ value: 43, basis: "measured (2 runs)" });
@@ -319,6 +326,61 @@ describe("quota strategy", () => {
   const medium = () => qcandidate(item("m"));
   const verdict = (r: ReturnType<typeof admit>, id: string) =>
     r.decisions.find((d) => d.itemId === id)?.strategy;
+
+  const measured = (classTokens: Partial<Record<TaskClass, number[]>>) => ({
+    ...noHistory,
+    tokens: Object.values(classTokens).flat(),
+    classTokens: { ...noClassTokens, ...classTokens },
+  });
+  const demands = (history: ReturnType<typeof measured>) =>
+    taskClasses.map((c) => {
+      const window = qconfig.quota.windows[0] as QuotaWindowConfig;
+      return aiDemand(estimate(c, history, qconfig), window, qconfig);
+    });
+
+  test("measured tokens scale only their own class's demand, so light never outranks heavier classes", () => {
+    expect(demands(measured({ medium: [100_000] }))).toEqual([
+      { value: 2, basis: "estimate (config, light)" },
+      { value: 2, basis: "scaled from measured medium tokens (1 run)" },
+      { value: 20, basis: "estimate (config, heavy)" },
+    ]);
+  });
+
+  test("a larger class never needs less than a smaller class measured", () => {
+    expect(demands(measured({ light: [300_000] }))).toEqual([
+      { value: 12, basis: "scaled from measured light tokens (1 run)" },
+      {
+        value: 12,
+        basis: "raised to the light figure, scaled from measured light tokens (1 run)",
+      },
+      { value: 20, basis: "estimate (config, heavy)" },
+    ]);
+  });
+
+  test("maximize suggests downsizing only when the measured light figure fits", () => {
+    const heavy = (history: ReturnType<typeof measured>) => ({
+      item: item("h", { taskClass: "heavy" }),
+      estimate: estimate("heavy", history, qconfig),
+      blockers: [],
+      agingMaxed: false,
+    });
+    const run = (history: ReturnType<typeof measured>) =>
+      verdict(
+        admit(
+          [heavy(history)],
+          [],
+          healthy,
+          [],
+          qconfig,
+          ctx("maximize-included-usage", [win({ usedPercent: 80 })]),
+        ),
+        "h",
+      );
+    expect(run(measured({}))?.verdict).toBe("downsize");
+    const held = run(measured({ light: [400_000] }));
+    expect(held?.verdict).toBe("wait");
+    expect(held?.limit).toBe("5-hour window remaining");
+  });
 
   test("without quota inputs the strategy adds nothing", () => {
     const cs = [medium(), light()];

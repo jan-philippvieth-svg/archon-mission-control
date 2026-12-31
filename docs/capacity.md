@@ -86,13 +86,19 @@ fill the gap.
 
 Every figure carries its basis.
 
-| Demand            | Source                                                                                                                                                                                     |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| AI, per window    | `quota.windows[].demandPercent.<class>` (2 / 8 / 20 %), "estimate (config, class)"; scaled by measured tokens ÷ the class's configured tokens when Archon reported tokens for the workflow |
-| CI minutes        | billable minutes per tested commit of the project's repository over 30 days, "measured per commit (n commits)"; else `quota.ciMinutesPerItem.<class>` (5 / 15 / 30)                        |
-| CPU, memory, disk | `resources.classes.<class>`, as before                                                                                                                                                     |
-| PIDs              | `resources.classes.<class>.pids`, only when set; otherwise "not estimated" and not checked                                                                                                 |
-| Runtime           | measured from completed runs of the workflow, else configured                                                                                                                              |
+| Demand            | Source                                                                                                                                                                                                   |
+| ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| AI, per window    | `quota.windows[].demandPercent.<class>` (2 / 8 / 20 %), "estimate (config, class)"; scaled by measured tokens ÷ the class's configured tokens when Archon reported tokens for runs of that class (below) |
+| CI minutes        | billable minutes per tested commit of the project's repository over 30 days, "measured per commit (n commits)"; else `quota.ciMinutesPerItem.<class>` (5 / 15 / 30)                                      |
+| CPU, memory, disk | `resources.classes.<class>`, as before                                                                                                                                                                   |
+| PIDs              | `resources.classes.<class>.pids`, only when set; otherwise "not estimated" and not checked                                                                                                               |
+| Runtime           | measured from completed runs of the workflow, else configured                                                                                                                                            |
+
+Measured tokens never cross classes: a run counts only for the class of the item it worked on,
+and a run without an item counts for none. A class without such runs keeps its configured
+figure. A larger class never needs less than a smaller one: when a smaller class measures
+higher, the larger class is raised to that figure and its basis says so ("raised to the light
+figure, …").
 
 Job timings carry no item or branch, so CI minutes are a repository figure, labelled so. Public
 repositories on standard runners measure 0.

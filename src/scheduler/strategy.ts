@@ -1,7 +1,13 @@
 // The quota strategy: one more check inside admission. It only ever holds work back — it never
 // launches, never removes another check's reason and never creates work — so security, gates,
 // Draft rules, operator decisions and host limits keep precedence by construction.
-import type { Config, QuotaWindowConfig, StrategyMode, TaskClass } from "../config/schema.ts";
+import {
+  type Config,
+  type QuotaWindowConfig,
+  type StrategyMode,
+  type TaskClass,
+  taskClasses,
+} from "../config/schema.ts";
 import type { Candidate, RunningWork } from "./admission.ts";
 import type { ActionsState, WindowState } from "./capacity.ts";
 import type { Estimate, Figure } from "./estimate.ts";
@@ -34,20 +40,45 @@ function windowConfig(config: Config, id: string): QuotaWindowConfig | undefined
   return config.quota.windows.find((w) => w.id === id);
 }
 
-/** Share of a window one item is expected to use; scaled by measured tokens when Archon reported them. */
+/**
+ * Share of a window one item of `taskClass` is expected to use. A class's measured tokens scale
+ * only that class's configured share; measurements never cross classes. A larger class never
+ * needs less than a smaller one: its figure is raised to the smaller class's when that is higher.
+ */
 export function aiDemand(
-  estimate: Pick<Estimate, "taskClass" | "tokens">,
+  estimate: Pick<Estimate, "taskClass" | "classTokens">,
+  window: QuotaWindowConfig,
+  config: Config,
+  taskClass: TaskClass = estimate.taskClass,
+): Figure {
+  const demand = (c: TaskClass) => classDemand(c, estimate.classTokens[c], window, config);
+  const own = demand(taskClass);
+  const smaller = taskClasses.slice(0, taskClasses.indexOf(taskClass));
+  const floor = smaller
+    .map((c) => ({ taskClass: c, ...demand(c) }))
+    .reduce<(Figure & { taskClass: TaskClass }) | null>(
+      (max, f) => (max === null || f.value > max.value ? f : max),
+      null,
+    );
+  return floor && floor.value > own.value
+    ? { value: floor.value, basis: `raised to the ${floor.taskClass} figure, ${floor.basis}` }
+    : own;
+}
+
+function classDemand(
+  taskClass: TaskClass,
+  measured: Figure | undefined,
   window: QuotaWindowConfig,
   config: Config,
 ): Figure {
-  const base = window.demandPercent[estimate.taskClass];
-  const classTokens = config.resources.classes[estimate.taskClass].tokens;
-  if (estimate.tokens.basis.startsWith("measured") && classTokens > 0)
+  const base = window.demandPercent[taskClass];
+  const classTokens = config.resources.classes[taskClass].tokens;
+  if (measured && classTokens > 0)
     return {
-      value: Math.round(((base * estimate.tokens.value) / classTokens) * 10) / 10,
-      basis: `scaled from measured tokens ${estimate.tokens.basis.replace(/^measured /, "")}`,
+      value: Math.round(((base * measured.value) / classTokens) * 10) / 10,
+      basis: `scaled from measured ${taskClass} tokens ${measured.basis.replace(/^measured /, "")}`,
     };
-  return { value: base, basis: `estimate (config, ${estimate.taskClass})` };
+  return { value: base, basis: `estimate (config, ${taskClass})` };
 }
 
 /** Demand held back for work already running, so new starts never eat into what it still needs. */
@@ -148,7 +179,10 @@ function judgeWindow(
     }
     case "maximize-included-usage": {
       if (d > avail - s.maximizeReservePercent) {
-        if (taskClass !== "light" && cfg.demandPercent.light <= avail - s.maximizeReservePercent)
+        if (
+          taskClass !== "light" &&
+          aiDemand(c.estimate, cfg, ctx.config, "light").value <= avail - s.maximizeReservePercent
+        )
           return {
             verdict: "downsize",
             reason: `${room}; it would fit as a light item; ${DOWNSIZE_HINT}`,
