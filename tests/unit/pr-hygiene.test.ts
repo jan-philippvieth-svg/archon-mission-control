@@ -209,7 +209,7 @@ describe("PR hygiene classification", () => {
     expect(of(1).classification).toBe("active");
   });
 
-  test("missing, failed or truncated ancestry is evidence, never a close or keep recommendation", () => {
+  test("missing, failed or truncated ancestry is evidence, never a close or keep recommendation, even over checks", () => {
     const [h1, h2] = [sha("1"), sha("2")];
     const unverified = {
       classification: "unverified",
@@ -233,7 +233,8 @@ describe("PR hygiene classification", () => {
 
     const pending = [{ name: "test", status: "queued", conclusion: null }];
     const checked = classify([pull(1, h1, { checks: pending })], null);
-    expect(checked(1).classification).toBe("checks-pending");
+    expect(checked(1)).toMatchObject(unverified);
+    expect(checked(1).evidence).toContainEqual({ check: "checks pending", result: "test: queued" });
 
     const truncated = classify(
       [pull(1, h1), pull(2, h2)],

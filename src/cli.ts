@@ -214,7 +214,9 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
       `test passed: the read API answered; ${out.projects} project(s) visible to ${conn.name}\n`,
     );
     if (out.projects === 0)
-      io.stderr(`warning: no project is visible to ${conn.name}; check its scopes\n`);
+      io.stderr(
+        `warning: no project is visible to ${conn.name}; check its scopes, or whether Mission Control has read Archon yet\n`,
+      );
     return 0;
   }
   throw new UsageError("connection needs create, list, revoke or test");
