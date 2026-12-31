@@ -158,6 +158,20 @@ describe("blocked verification ledger", () => {
     expect(openCi(h, "ci-blocked")).toHaveLength(1);
   });
 
+  test("a --failed re-run whose refused job is cancelled before starting stays unverified", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    h.github.ci.rerun(onlyEntry(h).blockedRunId as number, [
+      { name: "lint", conclusion: "success" },
+      { name: "test", conclusion: "success" },
+      { name: "e2e", conclusion: "cancelled", started: false },
+    ]);
+    await h.app.orchestrator.tick();
+    expect(onlyEntry(h)).toMatchObject({ status: "unverified", reason: "billing" });
+    expect(openCi(h, "ci-blocked")).toHaveLength(1);
+  });
+
   test("a confirmation covers one blocked run: an entry that failed and is refused again needs a new one", async () => {
     const h = harness();
     await h.app.orchestrator.tick();
