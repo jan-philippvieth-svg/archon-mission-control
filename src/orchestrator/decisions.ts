@@ -163,11 +163,6 @@ function openByKeyPrefix(db: Db, prefix: string): { id: string; dedupe_key: stri
     .all(`${prefix}%`);
 }
 
-/** Keys of the open decisions whose key starts with `prefix`. */
-export function openDedupeKeys(db: Db, prefix: string): string[] {
-  return openByKeyPrefix(db, prefix).map((d) => d.dedupe_key);
-}
-
 export function listDecisions(
   db: Db,
   filter: {

@@ -150,7 +150,9 @@ window is exhausted it:
   the provider limit itself. The run's worktree and branch are its checkpoint (adopted by the next
   launch, see [operator manual](operator-manual.md#recovery-runbook));
 - raises a `capacity` decision naming the window and its reset, once per reset; without a reset
-  time, once per exhaustion — the next exhaustion after one cleared raises a new decision;
+  time, once per exhaustion — keyed by when it began (the first exhausted reading since the window
+  last read otherwise, or the Archon run that hit the limit), so a dismissed decision stays
+  dismissed while the window stays exhausted, and the next exhaustion raises a new one;
 - resolves it once the window no longer reads exhausted — its reset passed, or a newer reading
   shows room — saying whether launches resume. It never claims a reset that was not observed.
 

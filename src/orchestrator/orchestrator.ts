@@ -14,14 +14,13 @@ import type { HealthAssessment } from "../health/monitor.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
 import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
-import { readStrategy, refreshOfficialReadings } from "../scheduler/capacity.ts";
+import { exhaustedSince, readStrategy, refreshOfficialReadings } from "../scheduler/capacity.ts";
 import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
 import {
   type Evidence,
   hasDecision,
-  openDedupeKeys,
   raiseDecision,
   resolveByKeyPrefix,
   resolveDecision,
@@ -869,9 +868,11 @@ export class Orchestrator {
 
   /**
    * Records each exhausted window once per reset, naming the work that continues; nothing is
-   * cancelled. Without a reset time there is no period to key by, so each exhaustion after the
-   * previous one cleared gets its own decision. Once the window no longer reads exhausted,
-   * admission lifts the hold and launches resume only through the autonomy gate in `tick`.
+   * cancelled. Without a reset time there is no period to key by, so each exhaustion is keyed by
+   * its own start: the Archon run that hit the limit, or the first exhausted reading since the
+   * window last read otherwise. A dismissed decision therefore stays dismissed while the window
+   * stays exhausted. Once the window no longer reads exhausted, admission lifts the hold and
+   * launches resume only through the autonomy gate in `tick`.
    */
   private syncCapacity(autonomyActive: boolean): void {
     const ctx = strategyContext(this.d.db, this.d.config, this.now());
@@ -880,11 +881,10 @@ export class Orchestrator {
     const windows = ctx?.windows ?? [];
     for (const w of windows) {
       if (w.status !== "exhausted") continue;
-      const unknownReset = `capacity-exhausted:${w.id}:unknown:`;
-      const key = w.resetAt
-        ? `capacity-exhausted:${w.id}:${w.resetAt}`
-        : (openDedupeKeys(this.d.db, unknownReset)[0] ??
-          `${unknownReset}${new Date(this.now()).toISOString()}`);
+      const exhaustion = w.resetAt
+        ? w.resetAt
+        : `unknown:${w.limitReached ? `run-${w.limitReached.runId}` : exhaustedSince(this.d.db, w.id)}`;
+      const key = `capacity-exhausted:${w.id}:${exhaustion}`;
       keep.add(key);
       raiseDecision(
         this.d.db,
