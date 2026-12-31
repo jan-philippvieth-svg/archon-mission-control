@@ -43,7 +43,7 @@ re-sent blindly.
 2. Verify and install the new release:
 
    ```sh
-   sha256sum -c SHA256SUMS
+   sha256sum -c --ignore-missing SHA256SUMS
    ./deploy/update.sh --version <new> --image-archive archon-mission-control-<new>-image.tar
    ```
 
@@ -64,7 +64,9 @@ Running `update.sh` again with the version already running and healthy does noth
 
 Returns to the previous image tag **and** the pre-update backup recorded by the last update, so
 nothing written by the newer version stays behind (migrations only run forward). The replaced
-database is kept under `pre-restore/`. Without `--yes` it only says what it would do.
+database is kept under `pre-restore/`. Without `--yes` it says what it would do and exits with an
+error; `--dry-run` previews without one. If the restore fails, `AMC_VERSION` is set back, the
+service stays stopped and the update record is kept, so the rollback can be retried.
 
 ## Uninstall
 

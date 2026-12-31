@@ -41,8 +41,14 @@ say "the database files replaced are kept in pre-restore/ inside the data volume
 if [ "$YES" != 1 ] && [ "$DRY_RUN" != 1 ]; then
   die "add --yes to roll back"
 fi
+check_backup "$SNAPSHOT"
+CURRENT=$(current_version)
 env_set AMC_VERSION "$PREVIOUS"
-restore_database "$SNAPSHOT"
+if ! replace_database "$SNAPSHOT"; then
+  env_set AMC_VERSION "$CURRENT"
+  die "rollback failed: AMC_VERSION is $CURRENT again, the service is stopped, and a database the restore replaced is kept under pre-restore/ in the data volume; start it with: docker compose up -d"
+fi
+start_service || die "the database is restored, but $PREVIOUS did not become healthy; see: docker compose logs mission-control"
 done_dir="$STATE_DIR/rolled-back-$(date -u +%Y%m%dT%H%M%SZ)"
 run mkdir -p "$done_dir"
 run mv "$STATE_DIR/previous-version" "$STATE_DIR/previous-backup" "$done_dir/"

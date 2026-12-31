@@ -139,14 +139,26 @@ backup_database() {
   say "backup written: $BACKUP_FILE"
 }
 
-# restore_database FILE: stops the service, restores FILE with the configured image, starts it.
-restore_database() {
+# check_backup FILE: refuses a missing backup or one that fails its .sha256 file.
+check_backup() {
   [ -f "$1" ] || die "no such backup: $1"
   if [ -f "$1.sha256" ]; then
     [ "$(sha256_file "$1")" = "$(cut -d ' ' -f 1 "$1.sha256")" ] || die "checksum mismatch for $1"
   fi
-  run compose stop mission-control
-  run compose run --rm --no-deps -T mission-control amc restore --stdin <"$1"
+}
+
+# replace_database FILE: stops the service and restores FILE with the configured image. Returns
+# non-zero on failure instead of exiting, so a caller can undo its own changes first.
+replace_database() {
+  run compose stop mission-control || return 1
+  run compose run --rm --no-deps -T mission-control amc restore --stdin <"$1" || return 1
+}
+
+# restore_database FILE: stops the service, restores FILE with the configured image, starts it.
+restore_database() {
+  check_backup "$1"
+  replace_database "$1" ||
+    die "restore of $1 failed; the service is stopped and a database it replaced is kept under pre-restore/ in the data volume"
   start_service
 }
 
