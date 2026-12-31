@@ -448,7 +448,7 @@ export const CONTRACTS = {
     name: "get_pr_hygiene",
     title: "PR hygiene",
     description:
-      "Per repository: each open pull request classified as stacked base, duplicate, integrated, superseded, failing/blocked/pending checks, stale, unverified (ancestry unavailable) or active, with the evidence (SHAs, ancestry) and a recommendation. Mission Control never closes, merges or deletes; the commands are for a human to run.",
+      "Per repository: each open pull request classified as stacked base, duplicate, integrated, superseded, unverified (ancestry unavailable), failing/blocked/pending checks, stale or active, with the evidence (SHAs, ancestry) and a recommendation. Mission Control never closes, merges or deletes; the commands are for a human to run.",
     input: z.strictObject({ project: projectId.optional(), ...paging }),
     data: z.strictObject({
       repos: z.array(

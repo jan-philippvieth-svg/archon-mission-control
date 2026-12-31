@@ -19,11 +19,11 @@ export const HYGIENE_CLASSES = [
   "duplicate",
   "integrated",
   "superseded",
+  "unverified",
   "checks-failing",
   "checks-blocked",
   "checks-pending",
   "stale",
-  "unverified",
   "active",
 ] as const;
 export type HygieneClass = (typeof HYGIENE_CLASSES)[number];

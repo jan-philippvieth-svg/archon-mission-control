@@ -143,9 +143,11 @@ PR hygiene compares each open PR's head with its base and default branch tips th
 compare API, at most every ten minutes while the heads stay unchanged. "Not evaluated yet" clears
 with the next refresh. "Ancestry unavailable" carries GitHub's answer: a head in a deleted fork,
 a token without Contents read access, or the rate limit. A failed refresh is retried after ten
-minutes. Those PRs are never recommended for closing: they are classified by checks and age, else
-as "unverified" with "review: ancestry unavailable". "Inconclusive" means GitHub listed only part
-of a very long commit list.
+minutes. Ancestry Mission Control could not read never leads to a close recommendation by
+itself: such a PR is classified as "unverified" with "review: ancestry unavailable" unless other
+evidence holds — another open PR builds on its branch, an older PR has the same head, or its head
+is one of another open PR's commits. Its checks and age stay listed in the evidence.
+"Inconclusive" means GitHub listed only part of a very long commit list.
 
 ## Other
 

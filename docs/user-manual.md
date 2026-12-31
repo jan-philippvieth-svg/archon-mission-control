@@ -35,10 +35,11 @@ the Operator view and every action). You only ever see projects in your realms.
 - **PR hygiene** — per repository, each open pull request classified as stacked base (another PR
   builds on its branch), duplicate (same head as an older PR), integrated (its head is already in
   the base or default branch, or in another open PR), superseded (contained in a newer PR with the
-  same base), failing, blocked or pending checks, stale (no update for 30 days), unverified
-  (ancestry unavailable) or active, in that order of precedence. Each shows the evidence — SHAs
-  and GitHub compare results — a recommendation such as "close with reference to #N" or "keep:
-  base of #M", and `gh`/`git` commands to copy. Mission Control never runs them: it closes, merges and deletes nothing.
+  same base), unverified (ancestry unavailable), failing, blocked or pending checks, stale (no
+  update for 30 days) or active, in that order of precedence. Each shows the evidence — SHAs and
+  GitHub compare results — a recommendation such as "close with reference to #N" or "keep: base
+  of #M", and `gh`/`git` commands to copy. Mission Control never runs them: it closes, merges and
+  deletes nothing.
 - **Run page** — steps with progress, events, artifacts and decisions, read live from Archon.
 - **Completion report** — outcome, runtime, cost, attempts, interventions, and every decision
   Mission Control took on its own with what, why and evidence.
