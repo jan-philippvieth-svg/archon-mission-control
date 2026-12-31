@@ -222,8 +222,10 @@ describe("forecast", () => {
       OPERATOR,
       NOW,
     );
-    const one = forecastWindow(db, config, known(db, "five-hour", NOW), 0, [8, 8], NOW);
+    const one = forecastWindow(db, config, known(db, "five-hour", NOW), 0, 0, [8, 8], NOW);
     expect(one).toMatchObject({ burnPerHour: null, projectedAtReset: null, fitBeforeReset: 2 });
+    const keep70 = forecastWindow(db, config, known(db, "five-hour", NOW), 0, 70, [8, 8], NOW);
+    expect(keep70.fitBeforeReset).toBe(1);
     expect(one.burnBasis).toContain("insufficient data");
     const later = NOW + 60 * 60_000;
     recordManualReading(
@@ -233,7 +235,7 @@ describe("forecast", () => {
       OPERATOR,
       later,
     );
-    const two = forecastWindow(db, config, known(db, "five-hour", later), 8, [42, 8], later);
+    const two = forecastWindow(db, config, known(db, "five-hour", later), 8, 0, [42, 8], later);
     expect(two).toMatchObject({
       burnPerHour: 30,
       burnBasis: "measured over 1h 0m (2 readings)",
@@ -242,6 +244,12 @@ describe("forecast", () => {
       reservedPercent: 8,
       fitBeforeReset: 1,
     });
+  });
+
+  test("no fit count while the used share is unknown", () => {
+    const db = openMemoryDatabase();
+    const unknown = forecastWindow(db, config, known(db, "five-hour", NOW), 0, 0, [8], NOW);
+    expect(unknown).toMatchObject({ usedPercent: null, fitBeforeReset: null });
   });
 
   test("an exhaustion without a reset time starts at its first exhausted reading", () => {
@@ -278,7 +286,15 @@ describe("forecast", () => {
       );
     read(20, 0);
     read(30, 2);
-    const close = forecastWindow(db, config, known(db, "five-hour", NOW + 2 * 60_000), 0, [], NOW);
+    const close = forecastWindow(
+      db,
+      config,
+      known(db, "five-hour", NOW + 2 * 60_000),
+      0,
+      0,
+      [],
+      NOW,
+    );
     expect(close).toMatchObject({ burnPerHour: null, projectedAtReset: null, exhaustsAt: null });
     expect(close.burnBasis).toBe(
       "insufficient data (needs two readings of this period at least 30 min apart)",
@@ -288,6 +304,7 @@ describe("forecast", () => {
       db,
       config,
       known(db, "five-hour", NOW + 40 * 60_000),
+      0,
       0,
       [],
       NOW + 40 * 60_000,

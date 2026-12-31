@@ -55,7 +55,12 @@ import {
   type WindowState,
 } from "../scheduler/capacity.ts";
 import type { Figure } from "../scheduler/estimate.ts";
-import { aiDemand, inFlightReserve, type StrategyVerdict } from "../scheduler/strategy.ts";
+import {
+  aiDemand,
+  inFlightReserve,
+  modeReservePercent,
+  type StrategyVerdict,
+} from "../scheduler/strategy.ts";
 import { type AuditEntry, type AuditFilter, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
 import { type Freshness, freshness, getSnapshot, type Snapshot } from "../store/snapshots.ts";
@@ -388,14 +393,17 @@ export class ReadModel {
     const view = this.queueView();
     const windows = view.strategy?.windows ?? [];
     const configs = new Map(config.quota.windows.map((w) => [w.id, w]));
+    const strategy = readStrategy(db);
+    const keep = modeReservePercent(strategy.mode, config);
     const forecast = windows.flatMap((w) => {
       const cfg = configs.get(w.id);
       if (!cfg) return [];
       const queued = view.entries.map((e) => aiDemand(e.estimate, cfg, config).value);
-      return [forecastWindow(db, config, w, inFlightReserve(view.running, cfg), queued, this.now)];
+      const reserved = inFlightReserve(view.running, cfg);
+      return [forecastWindow(db, config, w, reserved, keep, queued, this.now)];
     });
     return {
-      strategy: readStrategy(db),
+      strategy,
       autonomy: autonomySummary(this),
       windows,
       actions: this.ciAccounts().map((a) => ({

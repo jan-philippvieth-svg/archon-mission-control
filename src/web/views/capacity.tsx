@@ -104,6 +104,9 @@ function Windows(props: { c: Capacity; now: number }) {
   );
 }
 
+const exhaustedNow = (f: Capacity["forecast"][number]) =>
+  f.usedPercent !== null && f.usedPercent >= 100;
+
 function Forecast(props: { c: Capacity }) {
   if (props.c.forecast.length === 0) return <Empty text="Nothing to forecast." />;
   return (
@@ -118,7 +121,7 @@ function Forecast(props: { c: Capacity }) {
             <th scope="col">Exhausts at</th>
             <th scope="col">Reserved for running work</th>
             <th scope="col">Queued demand</th>
-            <th scope="col">Queued items that fit before the reset</th>
+            <th scope="col">Queued items that fit before the reset (after the mode's reserve)</th>
           </tr>
         </thead>
         <tbody>
@@ -138,7 +141,9 @@ function Forecast(props: { c: Capacity }) {
                 )}
               </td>
               <td>
-                {f.projectedAtReset === null ? (
+                {exhaustedNow(f) ? (
+                  "exhausted now"
+                ) : f.projectedAtReset === null ? (
                   <span class="muted">insufficient data</span>
                 ) : f.exhaustsAt ? (
                   "reaches 100 % before the reset"
@@ -147,7 +152,9 @@ function Forecast(props: { c: Capacity }) {
                 )}
               </td>
               <td>
-                {f.exhaustsAt ? (
+                {exhaustedNow(f) ? (
+                  "exhausted now"
+                ) : f.exhaustsAt ? (
                   <When at={f.exhaustsAt} />
                 ) : (
                   <span class="muted">
@@ -157,7 +164,13 @@ function Forecast(props: { c: Capacity }) {
               </td>
               <td>{f.reservedPercent}%</td>
               <td>{f.queuedPercent}%</td>
-              <td>{f.fitBeforeReset}</td>
+              <td>
+                {f.fitBeforeReset === null ? (
+                  <span class="muted">usage unknown</span>
+                ) : (
+                  f.fitBeforeReset
+                )}
+              </td>
             </tr>
           ))}
         </tbody>
