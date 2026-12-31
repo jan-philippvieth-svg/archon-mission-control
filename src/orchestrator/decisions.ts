@@ -151,13 +151,21 @@ export function resolveByKeyPrefix(
   resolution: string,
   now: number,
 ): void {
-  const open = db
+  for (const d of openByKeyPrefix(db, prefix))
+    if (!keep.has(d.dedupe_key)) resolveDecision(db, d.id, "orchestrator", resolution, now);
+}
+
+function openByKeyPrefix(db: Db, prefix: string): { id: string; dedupe_key: string }[] {
+  return db
     .query<{ id: string; dedupe_key: string }, [string]>(
       "SELECT id, dedupe_key FROM decisions WHERE status = 'open' AND dedupe_key LIKE ?",
     )
     .all(`${prefix}%`);
-  for (const d of open)
-    if (!keep.has(d.dedupe_key)) resolveDecision(db, d.id, "orchestrator", resolution, now);
+}
+
+/** Keys of the open decisions whose key starts with `prefix`. */
+export function openDedupeKeys(db: Db, prefix: string): string[] {
+  return openByKeyPrefix(db, prefix).map((d) => d.dedupe_key);
 }
 
 export function listDecisions(
