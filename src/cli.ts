@@ -3,10 +3,19 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
-import { authenticateBearer } from "./ai/connections.ts";
+import {
+  authenticateBearer,
+  ConnectionError,
+  connectionState,
+  createConnection,
+  getConnection,
+  listConnections,
+  manageableBy,
+  revokeConnection,
+} from "./ai/connections.ts";
 import { serveMcpStdio } from "./ai/mcp.ts";
-import { ReadService } from "./ai/service.ts";
-import { createApp } from "./app.ts";
+import { ReadService, testConnection } from "./ai/service.ts";
+import { type App, createApp } from "./app.ts";
 import { ConfigError, loadConfig, loadSecrets, readSecret } from "./config/load.ts";
 import type { Config } from "./config/schema.ts";
 import { logToStderr, registerSecret } from "./log.ts";
@@ -18,6 +27,8 @@ import {
   runValidate,
   type ValidateOptions,
 } from "./validate/validate.ts";
+import { LOCAL_OPERATOR, operatorActor, type User } from "./web/auth.ts";
+import { ReadModel } from "./web/data.ts";
 
 const USAGE = `usage: amc <command> [options]
 
@@ -27,6 +38,13 @@ const USAGE = `usage: amc <command> [options]
   audit-export [--since ISO] [--out FILE]  audit log as JSON Lines
   mcp                                   read-only MCP server on stdio for one AI connection
                                         (its token in AMC_MCP_TOKEN or AMC_MCP_TOKEN_FILE)
+  connection create --name N --client TYPE --transport stdio|http --scope PROJECT...
+             [--expires DAYS] [--auth token|oauth] [--redirect-uri URI...] [--as OPERATOR]
+                                        new AI connection; its secret is printed once on stdout
+  connection list                       AI connections and their state; never a secret
+  connection revoke ID [--as OPERATOR]  refuse the connection's next call
+  connection test ID [--as OPERATOR]    call the read API as the connection, like the dashboard
+                                        (--as names the operator in token and proxy auth mode)
 
 Exit codes: 0 ok (validate: pass or warnings), 1 failed, 2 usage or configuration error.
 `;
@@ -42,7 +60,10 @@ export interface CliIo {
 
 class UsageError extends Error {}
 
-function args(argv: string[], options: Record<string, { type: "string" | "boolean" }>) {
+function args(
+  argv: string[],
+  options: Record<string, { type: "string" | "boolean"; multiple?: boolean }>,
+) {
   try {
     return parseArgs({ args: argv, options, strict: true, allowPositionals: false }).values;
   } catch (err) {
@@ -57,6 +78,132 @@ function scratch<T>(use: (file: string) => T): T {
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
+}
+
+/** The operator a connection command acts as; audit rows name them exactly as the dashboard would. */
+function operatorFor(config: Config, as: string | undefined): User {
+  if (config.auth.mode === "local") {
+    if (as) throw new UsageError("--as applies only to token and proxy auth mode");
+    return LOCAL_OPERATOR;
+  }
+  if (!as) throw new UsageError(`auth mode ${config.auth.mode} needs --as OPERATOR`);
+  if (config.auth.mode === "proxy") return { name: as, role: "operator", realms: "all" };
+  const user = config.auth.users.find((u) => u.name === as);
+  if (user?.role !== "operator") throw new ConnectionError(`${as} is not a configured operator`);
+  return { name: user.name, role: user.role, realms: user.realms };
+}
+
+function table(rows: string[][]): string {
+  const widths = rows[0]?.map((_, i) => Math.max(...rows.map((r) => r[i]?.length ?? 0))) ?? [];
+  return rows
+    .map(
+      (r) =>
+        `${r
+          .map((cell, i) => cell.padEnd(widths[i] ?? 0))
+          .join("  ")
+          .trimEnd()}\n`,
+    )
+    .join("");
+}
+
+async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<number> {
+  const { config, db } = app;
+  const [sub, ...more] = rest;
+  const now = app.clock();
+  if (sub === "list") {
+    args(more, {});
+    const rows = listConnections(db).map((c) => [
+      c.id,
+      c.name,
+      c.clientType,
+      c.transport,
+      c.auth,
+      connectionState(c, config, now),
+      c.expiresAt.slice(0, 10),
+      c.scopes.join(","),
+      c.createdBy,
+    ]);
+    await io.stdout(
+      table([
+        ["ID", "NAME", "CLIENT", "TRANSPORT", "AUTH", "STATE", "EXPIRES", "SCOPES", "CREATED BY"],
+        ...rows,
+      ]),
+    );
+    return 0;
+  }
+  if (sub === "create") {
+    const v = args(more, {
+      name: { type: "string" },
+      client: { type: "string" },
+      transport: { type: "string" },
+      scope: { type: "string", multiple: true },
+      expires: { type: "string" },
+      auth: { type: "string" },
+      "redirect-uri": { type: "string", multiple: true },
+      as: { type: "string" },
+    });
+    const user = operatorFor(config, v.as as string | undefined);
+    const model = new ReadModel(app, user);
+    const { connection, secret } = createConnection(
+      db,
+      config,
+      {
+        name: v.name ?? "",
+        clientType: v.client,
+        transport: v.transport,
+        auth: v.auth ?? "token",
+        scopes: v.scope ?? [],
+        expiresInDays: v.expires ?? Math.min(30, config.ai.maxConnectionDays),
+        redirectUris: v["redirect-uri"] ?? [],
+      },
+      {
+        actor: operatorActor(user),
+        visibleProjects: config.projects.map((p) => p.codebaseId).filter((id) => model.canSee(id)),
+      },
+      now,
+    );
+    io.stderr(
+      `created ${connection.id} (${connection.name}, ${connection.transport}, expires ${connection.expiresAt}); the secret below is shown only now\n`,
+    );
+    if (secret.kind === "token") {
+      registerSecret(secret.token);
+      await io.stdout(`${secret.token}\n`);
+    } else {
+      registerSecret(secret.clientSecret);
+      await io.stdout(`client_id ${secret.clientId}\nclient_secret ${secret.clientSecret}\n`);
+    }
+    return 0;
+  }
+  if (sub === "revoke" || sub === "test") {
+    const [id, ...options] = more;
+    if (!id || id.startsWith("-")) throw new UsageError(`connection ${sub} needs a connection id`);
+    const v = args(options, { as: { type: "string" } });
+    const user = operatorFor(config, v.as as string | undefined);
+    const conn = getConnection(db, id);
+    if (!conn || !manageableBy(new ReadModel(app, user), conn))
+      throw new ConnectionError(`unknown connection ${id}`);
+    if (sub === "revoke") {
+      revokeConnection(db, conn.id, operatorActor(user), now);
+      io.stderr(`${conn.name} revoked; its next call is refused\n`);
+      return 0;
+    }
+    const out = await testConnection(
+      new ReadService(app),
+      db,
+      conn,
+      operatorActor(user),
+      "cli-test",
+    );
+    if (!out.ok) {
+      io.stderr(`test failed: ${out.tool} answered ${out.code} — ${out.message}\n`);
+      return 1;
+    }
+    io.stderr(
+      `test passed: the read API answered; ${out.projects} project(s) visible to ${conn.name}\n`,
+    );
+    return 0;
+  }
+  throw new UsageError("connection needs create, list, revoke or test");
 }
 
 async function run(command: string | undefined, rest: string[], io: CliIo): Promise<number> {
@@ -131,6 +278,14 @@ async function run(command: string | undefined, rest: string[], io: CliIo): Prom
       app.db.close();
       return 0;
     }
+    case "connection": {
+      const app = createApp({ config: config(), secrets: loadSecrets(io.env), reader: true });
+      try {
+        return await connectionCommand(app, rest, io);
+      } finally {
+        app.db.close();
+      }
+    }
     case undefined:
     case "help":
     case "--help":
@@ -154,7 +309,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       io.stderr(`${err.message}\n`);
       return 2;
     }
-    if (err instanceof BackupError) {
+    if (err instanceof BackupError || err instanceof ConnectionError) {
       io.stderr(`${err.message}\n`);
       return 1;
     }

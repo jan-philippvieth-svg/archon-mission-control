@@ -1,9 +1,10 @@
 // The single entry point every transport calls: the read API, MCP over HTTP and stdio, and the
-// dashboard's connection test. Each call re-checks its connection, is rate limited, runs one
+// dashboard's and the CLI's connection test. Each call re-checks its connection, is rate limited, runs one
 // read-only tool and writes exactly one audit row, whatever its outcome.
 import type { App } from "../app.ts";
 import { log } from "../log.ts";
-import { audit } from "../store/audit.ts";
+import { type Actor, audit } from "../store/audit.ts";
+import type { Db } from "../store/db.ts";
 import { ReadModel } from "../web/data.ts";
 import {
   actorOf,
@@ -12,11 +13,21 @@ import {
   getConnection,
   principalOf,
 } from "./connections.ts";
-import { ERROR_CODES, type ErrorEnvelope, NOTICE, READ_API_VERSION } from "./contract.ts";
+import {
+  CONTRACTS,
+  ERROR_CODES,
+  type ErrorCode,
+  type ErrorEnvelope,
+  NOTICE,
+  READ_API_VERSION,
+} from "./contract.ts";
 import { RateLimiter } from "./ratelimit.ts";
 import { findTool, READ_TOOLS, ReadError, type ToolContext } from "./tools.ts";
 
-export type Via = "read-api" | "mcp-http" | "mcp-stdio" | "dashboard-test";
+export type Via = "read-api" | "mcp-http" | "mcp-stdio" | "dashboard-test" | "cli-test";
+
+/** Paths that test a connection on an operator's behalf; their calls do not show the client connected. */
+export const TEST_VIAS: readonly Via[] = ["dashboard-test", "cli-test"];
 
 export type CallOutcome =
   | { ok: true; status: 200; envelope: Record<string, unknown> }
@@ -138,4 +149,30 @@ export class ReadService {
       },
     };
   }
+}
+
+export type TestResult =
+  { ok: true; projects: number } | { ok: false; tool: string; code: ErrorCode; message: string };
+
+/** Calls two tools as the connection would and audits the outcome as `ai.connection.test`. */
+export async function testConnection(
+  service: ReadService,
+  db: Db,
+  conn: Connection,
+  actor: Actor,
+  via: Via,
+): Promise<TestResult> {
+  let projects = 0;
+  for (const tool of ["list_projects", "get_autonomy_status"] as const) {
+    const out = await service.call(conn.id, tool, {}, via);
+    if (!out.ok) {
+      const { code, message } = out.envelope.error;
+      audit(db, actor, "ai.connection.test", conn.id, "refused", { tool, error: code });
+      return { ok: false, tool, code, message };
+    }
+    if (tool === "list_projects")
+      projects = CONTRACTS.list_projects.data.parse(out.envelope.data).projects.length;
+  }
+  audit(db, actor, "ai.connection.test", conn.id, "ok", { projects });
+  return { ok: true, projects };
 }
