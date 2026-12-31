@@ -13,7 +13,7 @@ Download `archon-mission-control-<version>.tar.gz`, `archon-mission-control-<ver
 and `SHA256SUMS` from the release (or the `release` artifact of a CI run) into one directory, then:
 
 ```sh
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 tar -xzf archon-mission-control-<version>.tar.gz
 cd archon-mission-control-<version>
 ```

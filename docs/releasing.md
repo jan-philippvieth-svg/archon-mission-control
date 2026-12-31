@@ -30,8 +30,8 @@ The version comes from `package.json`. On a commit tagged `v<version>` the relea
 2. Merge, tag the merge commit `v<version>` and push the tag.
 3. Run CI on the tag (or `scripts/release.sh` locally with Docker Buildx and a
    `docker-container` builder) and download the `release` artifact.
-4. Verify: `sha256sum -c SHA256SUMS`, and `scripts/release.sh --bundle-only --out /tmp/check`
-   must produce a byte-identical bundle.
+4. Verify: `sha256sum -c --ignore-missing SHA256SUMS`, and
+   `scripts/release.sh --bundle-only --out /tmp/check` must produce a byte-identical bundle.
 5. Create the GitHub release by hand and attach the five files.
 
 ## Reproducibility
@@ -70,7 +70,7 @@ cosign verify-blob --bundle SHA256SUMS.sigstore.json \
   --certificate-identity-regexp '^https://github.com/<owner>/archon-mission-control/' \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   SHA256SUMS
-sha256sum -c SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
 ```
 
 For a signature made interactively, use your e-mail identity and its OIDC issuer instead.
