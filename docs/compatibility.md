@@ -11,25 +11,26 @@ The probe reads `GET /api/health` (version) and `GET /api/openapi.json` on every
 operation. A missing read marks that data unavailable; a missing action disables only that action
 and the UI says why. The list lives in `src/archon/compat.ts` (`REQUIRED_OPERATIONS`).
 
-| Operation                                  | Kind   | Used for                                    |
-| ------------------------------------------ | ------ | ------------------------------------------- |
-| `GET /api/health`                          | read   | version and liveness                        |
-| `GET /api/codebases`                       | read   | projects                                    |
-| `GET /api/dashboard/runs`                  | read   | runs across projects, current step, counts  |
-| `GET /api/workflows/runs/{runId}`          | read   | node states, events, failing node           |
-| `GET /api/runs/attention`                  | read   | open operator decisions (gates, questions)  |
-| `GET /api/workflows`                       | read   | available workflows                         |
-| `GET /api/runs/{runId}/artifacts`          | read   | run artifacts and reports                   |
-| `GET /api/conversations/{id}`              | read   | conversation database id for the run lookup |
-| `GET /api/workflows/runs`                  | read   | runs of a conversation, to link a launch    |
-| `POST /api/conversations`                  | action | one conversation per work item              |
-| `POST /api/workflows/{name}/run`           | action | invoke, and adopt with `adopt_run_id`       |
-| `POST /api/workflows/runs/{runId}/resume`  | action | resume a failed run                         |
-| `POST /api/workflows/runs/{runId}/abandon` | action | abandon a run whose owner died              |
-| `POST /api/workflows/runs/{runId}/cancel`  | action | operator-confirmed pause or emergency stop  |
-| `POST /api/workflows/runs/{runId}/approve` | action | operator answers an approval gate           |
-| `POST /api/workflows/runs/{runId}/reject`  | action | operator rejects an approval gate           |
-| `POST /api/workflows/runs/{runId}/answer`  | action | operator answers an attention wait          |
+| Operation                                  | Kind   | Used for                                      |
+| ------------------------------------------ | ------ | --------------------------------------------- |
+| `GET /api/health`                          | read   | version and liveness                          |
+| `GET /api/codebases`                       | read   | projects                                      |
+| `GET /api/dashboard/runs`                  | read   | runs across projects, current step, counts    |
+| `GET /api/workflows/runs/{runId}`          | read   | node states, events, failing node             |
+| `GET /api/runs/attention`                  | read   | open operator decisions (gates, questions)    |
+| `GET /api/workflows`                       | read   | available workflows                           |
+| `GET /api/providers`                       | read   | registered providers, built-in and extensions |
+| `GET /api/runs/{runId}/artifacts`          | read   | run artifacts and reports                     |
+| `GET /api/conversations/{id}`              | read   | conversation database id for the run lookup   |
+| `GET /api/workflows/runs`                  | read   | runs of a conversation, to link a launch      |
+| `POST /api/conversations`                  | action | one conversation per work item                |
+| `POST /api/workflows/{name}/run`           | action | invoke, and adopt with `adopt_run_id`         |
+| `POST /api/workflows/runs/{runId}/resume`  | action | resume a failed run                           |
+| `POST /api/workflows/runs/{runId}/abandon` | action | abandon a run whose owner died                |
+| `POST /api/workflows/runs/{runId}/cancel`  | action | operator-confirmed pause or emergency stop    |
+| `POST /api/workflows/runs/{runId}/approve` | action | operator answers an approval gate             |
+| `POST /api/workflows/runs/{runId}/reject`  | action | operator rejects an approval gate             |
+| `POST /api/workflows/runs/{runId}/answer`  | action | operator answers an attention wait            |
 
 Fields read from runs: `id, workflow_name, conversation_id, codebase_id, status, outcome,
 user_message, metadata (total_cost_usd, total_tokens_in, total_tokens_out, total_tokens_unknown),

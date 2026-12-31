@@ -10,6 +10,7 @@ export type OperationId =
   | "runDetail"
   | "attention"
   | "workflows"
+  | "providers"
   | "artifacts"
   | "conversation"
   | "conversationRuns"
@@ -66,6 +67,13 @@ export const REQUIRED_OPERATIONS: readonly Operation[] = [
     path: "/api/workflows",
     kind: "read",
     purpose: "available workflows",
+  },
+  {
+    id: "providers",
+    method: "GET",
+    path: "/api/providers",
+    kind: "read",
+    purpose: "registered providers, built-in and extensions",
   },
   {
     id: "artifacts",
