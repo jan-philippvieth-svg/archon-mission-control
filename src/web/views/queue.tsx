@@ -1,4 +1,5 @@
 import type { QueueEntry, QueueView } from "../../orchestrator/planner.ts";
+import { STRATEGY_PREFIX } from "../../scheduler/admission.ts";
 import type { Figure } from "../../scheduler/estimate.ts";
 import { atLeast } from "../auth.ts";
 import { Card, Empty, Form, Layout, Num, type PageContext, Pill, When } from "./ui.tsx";
@@ -146,6 +147,9 @@ function ItemRow(props: {
   const { ctx, e, operator } = props;
   const item = e.item;
   const reasons = e.admission?.reasons ?? e.blockers;
+  const heldByStrategyOnly =
+    reasons.length > 0 && reasons.every((r) => r.startsWith(STRATEGY_PREFIX));
+  const strategy = e.admission?.strategy;
   return (
     <li
       class={e.isNext ? "item next" : "item"}
@@ -176,7 +180,18 @@ function ItemRow(props: {
       </div>
       <Priority e={e} />
       {reasons.length > 0 ? (
-        <p class="waiting">Waiting: {reasons.join("; ")}</p>
+        <p class="waiting">
+          {heldByStrategyOnly && strategy?.verdict === "downsize"
+            ? "Downsize suggested"
+            : "Waiting"}
+          : {reasons.join("; ")}
+          {strategy?.until && (
+            <>
+              {" "}
+              (until <When at={strategy.until} />)
+            </>
+          )}
+        </p>
       ) : (
         <p class="muted">startable when autonomy allows</p>
       )}
@@ -266,9 +281,16 @@ function ItemRow(props: {
           <Form ctx={ctx} action="/actions/orchestrator" class="inline">
             <input type="hidden" name="type" value="start" />
             <input type="hidden" name="itemId" value={item.id} />
-            <button type="submit" disabled={!e.admission?.startable}>
-              Start now
-            </button>
+            {heldByStrategyOnly ? (
+              <>
+                <input type="hidden" name="overrideStrategy" value="true" />
+                <button type="submit">Start (override strategy)</button>
+              </>
+            ) : (
+              <button type="submit" disabled={!e.admission?.startable}>
+                Start now
+              </button>
+            )}
           </Form>
           <Form ctx={ctx} action="/actions/queue" class="inline">
             <input type="hidden" name="type" value="drop" />

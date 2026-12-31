@@ -48,6 +48,7 @@ const VIEWS = [
   "/management",
   "/developer",
   "/ci",
+  "/capacity",
   "/pr-hygiene",
   "/operator",
   "/queue",
@@ -540,6 +541,76 @@ describe("CI & limits", () => {
   });
 });
 
+describe("capacity & strategy", () => {
+  const quota = {
+    ...tokenAuth,
+    quota: {
+      windows: [
+        { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+      ],
+    },
+  };
+
+  test("developers read the panel; only an operator sets the mode or enters a reading, audited", async () => {
+    const { h, web } = setup(quota);
+    const itemId = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-web", title: "Synthetic web task" },
+      operatorActor,
+    ) as string;
+    h.app.sampleHealth();
+    await h.app.orchestrator.tick();
+    const dev = new Browser(web);
+    await dev.login(TOKENS.developer);
+    const page = await (await dev.get("/capacity")).text();
+    expect(page).toContain("5-hour window");
+    expect(page).toContain("usage unknown (no fresh reading)");
+    expect(page).not.toContain('action="/actions/strategy"');
+    const csrf = await dev.csrf("/capacity");
+    expect((await dev.post("/actions/strategy", { mode: "balanced", csrf })).status).toBe(403);
+    expect(
+      (await dev.post("/actions/quota", { windowId: "five-hour", used: "5", csrf })).status,
+    ).toBe(403);
+
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const opsCsrf = await ops.csrf("/capacity");
+    expect(await (await ops.get("/queue")).text()).toContain("Start (override strategy)");
+    const start = { type: "start", itemId, csrf: opsCsrf };
+    expect(flash(await ops.post("/actions/orchestrator", start))).toContain(
+      "start with the strategy override",
+    );
+    const overridden = await ops.post("/actions/orchestrator", {
+      ...start,
+      overrideStrategy: "true",
+    });
+    expect(flash(overridden, "ok")).toBe(`launched ${itemId}`);
+    const set = await ops.post("/actions/strategy", {
+      mode: "maximize-included-usage",
+      csrf: opsCsrf,
+    });
+    expect(flash(set, "ok")).toBe("strategy set to maximize-included-usage");
+    const entered = await ops.post("/actions/quota", {
+      windowId: "five-hour",
+      used: "42",
+      resetAt: "2026-06-01T14:00",
+      csrf: opsCsrf,
+    });
+    expect(flash(entered, "ok")).toBe("recorded 42% for five-hour");
+    const refused = await ops.post("/actions/quota", {
+      windowId: "five-hour",
+      used: "142",
+      csrf: opsCsrf,
+    });
+    expect(flash(refused)).toContain("between 0 and 100");
+    expect(recentAudit(h.app.db, 10).map((e) => e.action)).toEqual(
+      expect.arrayContaining(["strategy.override", "strategy.set", "quota.manual-entry"]),
+    );
+    const after = await (await ops.get("/capacity")).text();
+    expect(after).toContain("42 %");
+    expect(after).toContain("in 4h 0m");
+  });
+});
+
 describe("realm separation", () => {
   test("a business-only user never sees private projects in HTML or JSON, and cannot act on them", async () => {
     const { h, web } = setup(tokenAuth);
@@ -564,6 +635,7 @@ describe("realm separation", () => {
       "/api/runs",
       "/ci",
       "/api/ci",
+      "/capacity",
     ]) {
       const text = await (await dev.get(path)).text();
       for (const leak of [
