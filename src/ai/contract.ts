@@ -1,7 +1,10 @@
 // Read API v1: the one contract the HTTP read API and the MCP server both serve. Additive
 // output fields are allowed within v1; removing or renaming anything needs v2.
 import { z } from "zod";
+import { quotaUnits, strategyModes, taskClasses } from "../config/schema.ts";
 import { HYGIENE_ACTIONS, HYGIENE_CLASSES } from "../github/hygiene.ts";
+import { freshnessLevels, readingSources, windowStatuses } from "../scheduler/capacity.ts";
+import { verdicts } from "../scheduler/strategy.ts";
 
 export const READ_API_VERSION = "1";
 
@@ -452,7 +455,7 @@ export const CONTRACTS = {
     input: z.strictObject({}),
     data: z.strictObject({
       strategy: z.strictObject({
-        mode: z.enum(["conservative", "balanced", "maximize-included-usage"]),
+        mode: z.enum(strategyModes),
         setBy: z.string().nullable(),
         setAt: iso.nullable(),
         autonomy: ut,
@@ -462,16 +465,16 @@ export const CONTRACTS = {
           id: z.string(),
           label: ut,
           provider: ut,
-          unit: z.enum(["percent", "units"]),
-          source: z.enum(["official", "manual", "unknown"]),
-          freshness: z.enum(["fresh", "stale", "obsolete", "none"]),
+          unit: z.enum(quotaUnits),
+          source: z.enum([...readingSources, "unknown"]),
+          freshness: z.enum(freshnessLevels),
           observedAt: iso.nullable(),
           ageMinutes: z.number().nullable(),
           usedPercent: z.number().nullable(),
           used: z.number().nullable(),
           limit: z.number().nullable(),
           resetAt: iso.nullable(),
-          status: z.enum(["available", "near-exhaustion", "exhausted", "unknown"]),
+          status: z.enum(windowStatuses),
           note: ut.nullable(),
         }),
       ),
@@ -517,8 +520,8 @@ export const CONTRACTS = {
           itemId: z.string(),
           project: z.string(),
           title: ut,
-          taskClass: z.enum(["light", "medium", "heavy"]),
-          verdict: z.enum(["start", "wait", "downsize"]),
+          taskClass: z.enum(taskClasses),
+          verdict: z.enum(verdicts),
           isNext: z.boolean(),
           reasons: z.array(ut),
           limit: ut.nullable(),

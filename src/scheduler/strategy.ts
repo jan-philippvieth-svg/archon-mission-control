@@ -16,9 +16,11 @@ export interface StrategyContext {
   now: number;
 }
 
+export const verdicts = ["start", "wait", "downsize"] as const;
+
 export interface StrategyVerdict {
   /** `downsize` is advice: the item is held, and only an operator changes its class. */
-  verdict: "start" | "wait" | "downsize";
+  verdict: (typeof verdicts)[number];
   reasons: string[];
   /** The limit holding the item, when one does. */
   limit: string | null;
