@@ -35,6 +35,14 @@
 | Read-only CI efficiency advisor stating each risk, never dropping a check                                                                                                 | `src/ci/advisor.ts`                                                                     | `tests/unit/ci-advisor.test.ts`                                                                                                                      |
 | Unconfirmed launches link the actual Archon run; linking keeps the conversation id                                                                                        | `src/orchestrator/orchestrator.ts`                                                      | `tests/integration/orchestrator.test.ts` ("duplicate launches", "launching")                                                                         |
 | Lean CI: one run per PR commit, superseded runs cancelled, docs-only changes skip heavy jobs at job level so every check still reports                                    | `.github/workflows/ci.yml`, `scripts/ci-changes.sh`                                     | `tests/unit/ci-changes.test.ts`; CI itself                                                                                                           |
+| AI read API v1: eleven named read-only tools, one contract for HTTP and MCP, JSON Schemas, pagination, sources with fetchedAt and freshness, stable error model | `src/ai/contract.ts`, `src/ai/tools.ts`, `src/ai/service.ts`, `docs/ai-read-api.md` | `tests/integration/ai-tools.test.ts` (every tool, schema-valid envelopes, pagination), `tests/unit/ai-docs.test.ts` (schema file and tool table current) |
+| AI tools are read-only: no write path reachable, only the audit row is written | `src/ai/tools.ts`, `src/ai/oauth.ts` | `tests/integration/ai-tools.test.ts` (static source check, row counts and `total_changes` per call, no Archon or GitHub writes), `tests/integration/ai-http.test.ts` (token endpoint writes only audit) |
+| MCP over stdio and Streamable HTTP with the official SDK: initialize, list tools, call tools | `src/ai/mcp.ts`, `src/ai/http.ts`, `src/cli.ts` | `tests/integration/ai-stdio.test.ts`, `tests/integration/ai-http.test.ts` (protocol 2025-11-25 and 2026-07-28, raw JSON-RPC) |
+| AI authentication fail-closed: bearer tokens or OAuth 2.1 with PKCE S256, stdio tokens only on stdio, immediate revocation, rate limits | `src/ai/connections.ts`, `src/ai/oauth.ts`, `src/ai/http.ts` | `tests/integration/ai-http.test.ts` ("authentication is required", "revocation", "OAuth", "rate limit"), `tests/integration/ai-stdio.test.ts` |
+| AI per-connection project scopes and tenant isolation | `src/web/auth.ts`, `src/ai/connections.ts` | `tests/integration/ai-tools.test.ts` ("scoped to one project", "tenant isolation"), `tests/integration/ai-http.test.ts` (realm-limited operator) |
+| AI redaction and prompt-injection hardening: untrusted text delimited, sanitized, truncated | `src/ai/sanitize.ts` | `tests/unit/ai-sanitize.test.ts`, `tests/integration/ai-tools.test.ts` ("prompt-injection fixtures") |
+| AI endpoints loopback-only unless exposure is configured external; host, origin and proxy guard | `src/ai/http.ts`, `src/config/semantics.ts` | `tests/integration/ai-http.test.ts` ("host, origin and proxy guard"), `tests/unit/config.test.ts` |
+| AI integrations view: create with client type, transport, scopes, expiry; instructions; test; recent calls; revoke; operator only; audited | `src/web/views/ai.tsx`, `src/web/server.ts` | `tests/integration/ai-http.test.ts` ("AI integrations view"); screenshots in CI |
 
 Not provable in CI, for the operator to check: `amc validate` against a real Archon 0.13.2 with a
 real fine-grained read token, the Quickstart on a fresh Linux host, GHCR publishing and cosign
@@ -42,5 +50,8 @@ signing, bit-for-bit image reproducibility across two machines, connecting to a 
 read-only),
 GitHub write actions against a real repository, the host-health panel on a real Docker host
 with a shared PID namespace, billing usage and budget reads with a real token on an
-enhanced-billing account, a real job refused for billing, and the docs-only skip on a real
-documentation-only pull request.
+enhanced-billing account, a real job refused for billing, the docs-only skip on a real
+documentation-only pull request, and the AI integrations with real clients: Claude Desktop and
+Claude Code over stdio, Claude Code over loopback HTTP, a Claude remote custom connector (bearer
+and own OAuth client) and ChatGPT developer mode with OAuth, the last two behind a public TLS
+proxy ([AI integrations](ai-integrations.md#tested-and-untested-paths)).

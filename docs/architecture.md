@@ -7,7 +7,8 @@ workflow run.
 
 ```
  browser ──► web (Hono, server-rendered views, forms, /events)
-                │  ReadModel: realm-filtered reads
+ MCP client ─► ai (/mcp, /api/read/v1, amc mcp) ──► read-only tools ─┐
+                │  ReadModel: realm-filtered reads ◄─────────────────┘
                 ▼
    queue ◄──► orchestrator ──► ArchonClient ──► Archon HTTP API
      │            │   ▲
@@ -32,6 +33,7 @@ workflow run.
 | `src/health`       | `/proc` and cgroup reader, alert rules, recovery runbook                                                 |
 | `src/metrics`      | evidence-based metrics with formula and sample size                                                      |
 | `src/web`          | authentication, realm filtering, views, actions, client script                                           |
+| `src/ai`           | read API v1 for AI assistants: contract, read-only tools, connections, OAuth, MCP and HTTP transports    |
 | `mocks`            | mock Archon and mock GitHub on synthetic data for tests, demo and smoke test                             |
 
 ## Design decisions
@@ -109,6 +111,23 @@ checked at the single Archon write path (`Orchestrator.act`), in `launchBlockers
 therefore a reviewed change to the mounted configuration, and enabling autonomy stays a separate
 operator action — two keys. A persisted UI toggle was rejected: it would need a migration, an
 expiry loop and a second activation path next to the autonomy controls.
+
+**D15 — AI assistant access is one read-only contract behind standard MCP.** The read API v1
+(`src/ai/contract.ts`) and its frozen tool registry are the single source for the HTTP read API,
+MCP over Streamable HTTP, MCP over stdio and the dashboard's connection test; each tool reads
+through `ReadModel`, so a connection is a viewer whose `projects` narrow the realm filter. The
+official MCP TypeScript SDK (server package, Apache-2.0) provides both transports; its low-level
+`Server` is used so every call, including invalid ones, passes through `ReadService` for
+connection re-check, rate limit and one audit row. Connections live in migration 3 with hashed
+static tokens; OAuth 2.1 uses predefined clients and HMAC-signed, unstored codes and tokens, so
+reads write only the audit log. AI routes sit on the existing port and refuse non-loopback hosts
+unless `ai.http.exposure` is `external` — like D14, exposure is a reviewed configuration switch.
+Rejected: `McpServer.registerTool` (it validates input before our handler, so invalid calls would
+skip audit and rate limit), the v1 SDK monolith (about ten more runtime packages, among them
+express), a hand-written JSON-RPC server, a second listener or sidecar (contradicts D13), OAuth
+state tables (a write path), dynamic client registration and client ID metadata documents (an
+anonymous registration surface, and new egress), and editable connections (revoke and recreate
+instead, so a live credential never gains reach).
 
 The recommended priority is computed by Mission Control from traceable Archon, GitHub and operator
 inputs and labelled as such; Archon has no priority API.

@@ -150,3 +150,10 @@ to the audit history. Mission Control never restarts or reconfigures anything.
 
 The Operator view lists slot caps, reserves, PID and zombie thresholds and budgets (see
 [resources](resources.md)), the sign-in mode and users, and which GitHub write actions are on.
+
+**AI integrations** lets an operator create a read-only connection for an AI assistant — client
+type, transport, the projects it may read (only projects the operator sees), and an expiry —
+copy its credential once, follow the per-client instructions, test it, watch its calls, and
+revoke it with immediate effect. An operator sees and manages only connections whose every
+project they see. Every change and every call is audited. Exposing the endpoints beyond loopback
+is a configuration change, not a button: [AI security](ai-security.md#remote-exposure).

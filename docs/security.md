@@ -25,6 +25,14 @@ every configured project.
 and `business`). Users see only their realms; all reads — pages, JSON, metrics, activity, audit —
 are filtered on the server, and actions on items, runs or decisions of another realm are refused.
 
+**AI assistant access.** ChatGPT, Claude and other MCP clients read through eleven read-only
+tools, over stdio or `/mcp` and `/api/read/v1` on the same port. Each connection is created by an
+operator with explicit projects and an expiry, authenticates with a hashed bearer token or OAuth
+2.1 with PKCE, is re-checked on every request (revocation is immediate), rate limited and audited
+per call. Text from repositories, runs and reports comes back redacted and marked as untrusted
+data. The endpoints answer only loopback hosts unless `ai.http.exposure` is set to `external` in
+a reviewed configuration change. Threat model and remote exposure: [AI security](ai-security.md).
+
 **GitHub.** Read-only token by default; a separate write token only for explicitly enabled
 actions; a write allowlist without merge, ready-for-review, releases, deployments, workflow
 dispatch, re-runs or run cancellation ([github-auth](github-auth.md)).
@@ -45,7 +53,8 @@ Queue changes have their own append-only history.
 DENY`, `nosniff`, `no-referrer`.
 
 **Network.** No telemetry and no update checks. At runtime Mission Control connects only to the
-configured Archon API and GitHub API; tests fail on any other destination, in process and on a
+configured Archon API and GitHub API (the AI endpoints add inbound paths on the same port and no
+outbound connection); tests fail on any other destination, in process and on a
 Docker network without egress. Every connection and an egress allowlist example are in the
 [enterprise guide](enterprise-installation.md#network-and-egress). `amc validate` sends only
 GET and HEAD requests.
@@ -55,7 +64,8 @@ dropped, `no-new-privileges`, PID, memory and CPU limits, state on a volume. No 
 and no Docker socket: host health reads the `/proc` and cgroup files the container can see, or
 Archon's when you share its PID namespace and mount its cgroup read-only.
 
-**Supply chain.** Two runtime dependencies (hono, zod), exact versions and a frozen lockfile, a
+**Supply chain.** Three direct runtime dependencies (hono, zod and the official MCP SDK server
+package, which brings @modelcontextprotocol/core and the OpenTelemetry API), exact versions and a frozen lockfile, a
 license check, the base image and CI tool images pinned by digest, Debian packages at exact
 versions from a dated snapshot, release artifacts with SHA-256 checksums, an SBOM and a license
 report (optional cosign signing: [releasing](releasing.md)), CI actions pinned by commit, gitleaks over the full history and a private-marker

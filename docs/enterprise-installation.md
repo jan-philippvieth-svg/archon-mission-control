@@ -32,8 +32,10 @@ At runtime Mission Control opens exactly these outbound connections, and accepts
 | outbound  | Archon API                      | 3090 | reads, and actions only when enabled       | `AMC_ARCHON_URL`, `archon.baseUrl`        |
 | outbound  | GitHub API (github.com or GHES) | 443  | reads, and allowlisted writes when enabled | `AMC_GITHUB_API_URL`, `github.apiUrl`     |
 | inbound   | the UI                          | 4310 | browsers, through your reverse proxy       | `AMC_PUBLISH_ADDRESS`, `AMC_PUBLISH_PORT` |
+| inbound   | AI endpoints on the same port   | 4310 | MCP clients (`/mcp`) and scripts (`/api/read/v1`) | `ai.http.*` ([AI security](ai-security.md)) |
 
-There is no telemetry, no update check, no font or script CDN, and no other client in the code.
+The AI endpoints add no outbound connection, and answer only loopback hosts until
+`ai.http.exposure` is `external`. There is no telemetry, no update check, no font or script CDN, and no other client in the code.
 CI proves it twice: an in-process test fails on any request to another origin, and a container
 test runs the image on a Docker network without any route outside
 (`tests/distribution/no-egress.sh`).
@@ -129,6 +131,11 @@ JSON, metrics, activity and audit ([security](security.md)).
 The server warns at start, and `amc validate` lists, a realm no operator covers and a user realm
 no project uses.
 
+**AI connections** are created by operators on the AI integrations view and read as a viewer
+limited to the projects chosen there, which must all be visible to the creating operator. In
+token sign-in mode a connection stops working when its creator is removed from `auth.users` or no
+longer covers its projects; in proxy mode remove connections yourself when people leave.
+
 ## Token management
 
 | Credential          | Scope                                                                                        | Variable                        |
@@ -216,6 +223,11 @@ docker compose exec -T mission-control amc audit-export --since 2026-01-01T00:00
 Each line has `id`, `at`, `actor`, `actor_kind`, `action`, `target`, `outcome` and `detail`. Run it
 on a schedule with `--since` set to the last exported time.
 
+AI access adds the actions `ai.tool.<tool>` (actor `ai:<connection id>`, kind `ai-connection`;
+detail: connection, client type, transport, path, result bytes, error code), `ai.auth` (refused
+bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
+`ai.connection.create`, `.revoke` and `.test` by operators.
+
 ## Hardening checklist
 
 - [ ] Installed from a release archive whose `SHA256SUMS` verified (and its signature, if you sign
@@ -233,6 +245,9 @@ on a schedule with `--since` set to the last exported time.
       ([deploy-linux](deploy-linux.md#seeing-archons-processes)) — never the Docker socket.
 - [ ] Backups run, leave the host, and a restore drill has passed.
 - [ ] Audit export feeds your log retention.
+- [ ] `ai.http.exposure` stays `loopback` unless remote AI access was approved
+      ([AI security](ai-security.md#remote-exposure)); unused AI connections are revoked and
+      expiries are short.
 
 ## Change management for writes and autonomy
 
@@ -247,6 +262,10 @@ Two keys, held by different people where possible:
    the Operator view, with a confirmation. Begin with a short **time box** (for example two
    hours, at most `autonomy.maxTimeboxHours`), watch the Decisions and Activity views, and only
    then consider operating hours. Every change is audited (`mode.set`, `mode.expired`).
+
+Exposing the AI endpoints to hosted assistants (`ai.http.exposure: "external"` with an `https`
+`ai.http.publicUrl`) is the same kind of reviewed configuration change, with the proxy rules in
+[AI security](ai-security.md#remote-exposure). It grants reading only; it never enables writes.
 
 To back out: the emergency stop halts launches and Draft enforcement immediately (operator
 answers on Decisions still go through); setting the mode to
