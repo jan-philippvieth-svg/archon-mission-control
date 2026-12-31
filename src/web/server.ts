@@ -78,6 +78,7 @@ import {
   RunPage,
 } from "./views/dashboard.tsx";
 import { HealthPage, RunbookPage } from "./views/health.tsx";
+import { PrHygienePage } from "./views/hygiene.tsx";
 import { LoginPage } from "./views/login.tsx";
 import { DecisionsPage, OperatorPage } from "./views/operator.tsx";
 import { QueuePage } from "./views/queue.tsx";
@@ -362,6 +363,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   });
   page("/developer", "developer", (_c, ctx) => DeveloperPage({ ctx }));
   page("/ci", "developer", (_c, ctx) => CiPage({ ctx }));
+  page("/pr-hygiene", "developer", (_c, ctx) => PrHygienePage({ ctx }));
   page("/decisions", "developer", (_c, ctx) => DecisionsPage({ ctx }));
   page("/queue", "developer", (_c, ctx) => QueuePage({ ctx, issuesAllowed: issuesAllowed() }));
   page("/health", "developer", (_c, ctx) =>

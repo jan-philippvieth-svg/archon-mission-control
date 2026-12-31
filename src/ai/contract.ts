@@ -1,6 +1,7 @@
 // Read API v1: the one contract the HTTP read API and the MCP server both serve. Additive
 // output fields are allowed within v1; removing or renaming anything needs v2.
 import { z } from "zod";
+import { HYGIENE_CLASSES } from "../github/hygiene.ts";
 
 export const READ_API_VERSION = "1";
 
@@ -442,6 +443,41 @@ export const CONTRACTS = {
       lastTickAt: iso.nullable(),
     }),
     paged: false,
+  }),
+  get_pr_hygiene: contract({
+    name: "get_pr_hygiene",
+    title: "PR hygiene",
+    description:
+      "Per repository: each open pull request classified as stacked base, duplicate, integrated, superseded, failing/blocked/pending checks, stale or active, with the evidence (SHAs, ancestry) and a recommendation. Mission Control never closes, merges or deletes; the commands are for a human to run.",
+    input: z.strictObject({ project: projectId.optional(), ...paging }),
+    data: z.strictObject({
+      repos: z.array(
+        z.strictObject({
+          repo: z.string(),
+          project: z.string(),
+          defaultBranch: ut.nullable(),
+          staleAfterDays: z.number().int(),
+          listTruncated: z.boolean(),
+          pulls: z.array(
+            z.strictObject({
+              number: z.number().int(),
+              title: ut,
+              url: z.string(),
+              headRef: ut,
+              headSha: z.string(),
+              baseRef: ut,
+              updatedAt: iso,
+              classification: z.enum(HYGIENE_CLASSES),
+              action: z.enum(["keep", "close", "review"]),
+              recommendation: ut,
+              evidence: z.array(z.strictObject({ check: ut, result: ut })),
+              commands: z.array(z.string()),
+            }),
+          ),
+        }),
+      ),
+    }),
+    paged: true,
   }),
 } as const;
 

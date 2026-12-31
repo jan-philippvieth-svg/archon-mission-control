@@ -19,7 +19,14 @@ export interface MockGitHub {
     body?: unknown;
   }>;
   rateLimit: { limit: number; remaining: number; reset: number };
+  /** Per repository: branch tips and each commit's parents, for the branch and compare reads. */
+  graph: Map<string, MockGraph>;
   reset(): void;
+}
+
+export interface MockGraph {
+  branches: Record<string, string>;
+  parents: Record<string, string[]>;
 }
 
 export interface MockJobSpec {
@@ -128,7 +135,7 @@ jobs:
       - run: bun run test:e2e
 `;
 
-interface SyntheticPull {
+export interface SyntheticPull {
   number: number;
   node_id: string;
   title: string;
@@ -137,7 +144,7 @@ interface SyntheticPull {
   state: string;
   body: string | null;
   updated_at: string;
-  head: { ref: string; sha: string };
+  head: { ref: string; sha: string; repo?: { full_name: string } | null };
   base: { ref: string };
   user: { login: string };
 }
@@ -166,7 +173,7 @@ function seedPulls(now: number): Map<string, SyntheticPull[]> {
     state: "open",
     body,
     updated_at: iso(ago),
-    head: { ref, sha: pullSha(n) },
+    head: { ref, sha: pullSha(n), repo: { full_name: repo } },
     base: { ref: "main" },
     user: { login: "demo-bot" },
   });
@@ -201,6 +208,37 @@ function seedPulls(now: number): Map<string, SyntheticPull[]> {
     ],
     ["demo-org/demo-docs", []],
   ]);
+}
+
+/** The tip of a seeded repository's `main`. */
+export const mainSha = (repo: string) => `${REPOS.indexOf(repo) + 1}`.padEnd(40, "d");
+
+/** Every repository's `main`, with each seeded pull request's head one commit ahead of it. */
+function seedGraph(pulls: Map<string, SyntheticPull[]>): Map<string, MockGraph> {
+  return new Map(
+    REPOS.map((repo) => [
+      repo,
+      {
+        branches: { main: mainSha(repo) },
+        parents: {
+          [mainSha(repo)]: [],
+          ...Object.fromEntries((pulls.get(repo) ?? []).map((p) => [p.head.sha, [mainSha(repo)]])),
+        },
+      },
+    ]),
+  );
+}
+
+function ancestorsOf(graph: MockGraph, sha: string): string[] {
+  const seen: string[] = [];
+  const queue = [sha];
+  while (queue.length) {
+    const next = queue.shift() as string;
+    if (seen.includes(next)) continue;
+    seen.push(next);
+    queue.push(...(graph.parents[next] ?? []));
+  }
+  return seen;
 }
 
 function createActions(now: () => number): MockActions {
@@ -338,11 +376,13 @@ const freshRateLimit = (now: number) => ({
 });
 
 export function createMockGitHub(now: () => number = Date.now): MockGitHub {
+  const pulls = seedPulls(now());
   const state: MockGitHub = {
     app: new Hono(),
     writes: [],
     requests: [],
-    pulls: seedPulls(now()),
+    pulls,
+    graph: seedGraph(pulls),
     checkRuns: new Map(),
     ci: freshActions(now),
     failures: [],
@@ -352,6 +392,7 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
       state.requests.length = 0;
       state.failures.length = 0;
       state.pulls = seedPulls(now());
+      state.graph = seedGraph(state.pulls);
       state.checkRuns.clear();
       state.ci = freshActions(now);
       state.rateLimit = freshRateLimit(now());
@@ -485,6 +526,38 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
       default_branch: "main",
       html_url: `https://github.com/${repo}`,
       owner: { login: c.req.param("owner"), type: meta.ownerType },
+    });
+  });
+  app.get("/repos/:owner/:repo/branches/*", (c) => {
+    const prefix = `/repos/${repoOf(c)}/branches/`;
+    const branch = decodeURIComponent(c.req.path.slice(prefix.length));
+    const sha = state.graph.get(repoOf(c))?.branches[branch];
+    return sha
+      ? c.json({ name: branch, commit: { sha } })
+      : c.json({ message: "Branch not found" }, 404);
+  });
+  app.get("/repos/:owner/:repo/compare/:spec", (c) => {
+    const graph = state.graph.get(repoOf(c));
+    const [base = "", head = ""] = decodeURIComponent(c.req.param("spec")).split("...");
+    if (!graph || !(base in graph.parents) || !(head in graph.parents))
+      return c.json({ message: "Not Found" }, 404);
+    const inBase = ancestorsOf(graph, base);
+    const inHead = ancestorsOf(graph, head);
+    const ahead = inHead.filter((sha) => !inBase.includes(sha));
+    const behind = inBase.filter((sha) => !inHead.includes(sha));
+    return c.json({
+      status: ahead.length
+        ? behind.length
+          ? "diverged"
+          : "ahead"
+        : behind.length
+          ? "behind"
+          : "identical",
+      ahead_by: ahead.length,
+      behind_by: behind.length,
+      total_commits: ahead.length,
+      merge_base_commit: { sha: inHead.find((sha) => inBase.includes(sha)) ?? base },
+      commits: ahead.reverse().map((sha) => ({ sha })),
     });
   });
   app.get("/repos/:owner/:repo/actions/workflows", (c) => {

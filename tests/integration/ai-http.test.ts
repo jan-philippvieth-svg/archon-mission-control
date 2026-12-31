@@ -156,7 +156,7 @@ describe("MCP over Streamable HTTP", () => {
       const c = await client(url, token, mode);
       expect(c.getServerVersion()?.name).toBe("archon-mission-control");
       const { tools } = await c.listTools();
-      expect(tools).toHaveLength(11);
+      expect(tools).toHaveLength(12);
       for (const t of tools) {
         expect(t.annotations?.readOnlyHint, t.name).toBe(true);
         expect(t.annotations?.destructiveHint, t.name).toBe(false);
@@ -311,7 +311,7 @@ describe("MCP over Streamable HTTP", () => {
       await web.request(`${PUBLIC}/api/read/v1`, { headers: bearer(token) })
     ).json();
     expect(index.apiVersion).toBe("1");
-    expect(index.tools).toHaveLength(11);
+    expect(index.tools).toHaveLength(12);
     expect(
       (
         await web.request(`${PUBLIC}/api/read/v1/tools/list_projects`, { headers: bearer(token) })

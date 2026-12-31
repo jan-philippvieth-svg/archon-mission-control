@@ -42,6 +42,7 @@ const ARGS: Record<ToolName, Record<string, unknown>> = {
   get_resource_usage: {},
   get_ci_status: {},
   get_autonomy_status: {},
+  get_pr_hygiene: {},
 };
 
 async function ready(config: Record<string, unknown> = {}) {
@@ -375,6 +376,7 @@ describe("read tools", () => {
       "get_resource_usage",
       "get_ci_status",
       "get_autonomy_status",
+      "get_pr_hygiene",
     ]);
     for (const t of READ_TOOLS) {
       expect(t.annotations.readOnlyHint).toBe(true);

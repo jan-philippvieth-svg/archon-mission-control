@@ -51,7 +51,12 @@ const pullSchema = z.looseObject({
   state: z.string(),
   body: z.string().nullable(),
   updated_at: z.string(),
-  head: z.looseObject({ ref: z.string(), sha: z.string() }),
+  head: z.looseObject({
+    ref: z.string(),
+    sha: z.string(),
+    /** Null when the head's fork was deleted. */
+    repo: z.looseObject({ full_name: z.string() }).nullable().optional(),
+  }),
   base: z.looseObject({ ref: z.string() }),
   user: z.looseObject({ login: z.string() }).nullable(),
 });
@@ -201,6 +206,27 @@ const budgetsSchema = z.looseObject({
 });
 export type Budget = z.infer<typeof budgetsSchema>["budgets"][number];
 
+const branchSchema = z.looseObject({ commit: z.looseObject({ sha: z.string() }) });
+
+const compareSchema = z.looseObject({
+  status: z.enum(["ahead", "behind", "identical", "diverged"]),
+  ahead_by: z.number(),
+  behind_by: z.number(),
+  total_commits: z.number(),
+  merge_base_commit: z.looseObject({ sha: z.string() }),
+  commits: z.array(z.looseObject({ sha: z.string() })),
+});
+
+/** How a head relates to a base tip; `commits` are the head's commits not in the base, possibly truncated. */
+export interface Ancestry {
+  status: "ahead" | "behind" | "identical" | "diverged";
+  aheadBy: number;
+  behindBy: number;
+  mergeBase: string;
+  totalCommits: number;
+  commits: string[];
+}
+
 const rateLimitSchema = z.looseObject({
   resources: z.looseObject({
     core: z.looseObject({ limit: z.number(), remaining: z.number(), reset: z.number() }),
@@ -346,6 +372,26 @@ export class GitHubClient {
 
   repository(repo: string) {
     return this.read(`/repos/${repo}`, repositorySchema);
+  }
+
+  async branchHead(repo: string, branch: string): Promise<string> {
+    const path = branch.split("/").map(encodeURIComponent).join("/");
+    return (await this.read(`/repos/${repo}/branches/${path}`, branchSchema)).commit.sha;
+  }
+
+  async compare(repo: string, base: string, head: string): Promise<Ancestry> {
+    const c = await this.read(
+      `/repos/${repo}/compare/${encodeURIComponent(base)}...${encodeURIComponent(head)}`,
+      compareSchema,
+    );
+    return {
+      status: c.status,
+      aheadBy: c.ahead_by,
+      behindBy: c.behind_by,
+      mergeBase: c.merge_base_commit.sha,
+      totalCommits: c.total_commits,
+      commits: c.commits.map((x) => x.sha),
+    };
   }
 
   async workflows(repo: string): Promise<Workflow[]> {

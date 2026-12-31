@@ -22,6 +22,7 @@ time. MCP `tools/list` advertises each tool with its input and output schema and
 | `get_resource_usage`    | `project?`, `days?` (1–90, 30)  | `billed`: operator-entered subscription and GitHub-reported Actions usage per owner; `estimated`: provider-reported run cost and tokens | database; GitHub billing usage snapshots                                         |
 | `get_ci_status`         | `project?`, `cursor?`, `limit?` | per repository: visibility, last ten workflow runs, CI that GitHub never ran, billable minutes per workflow this period                 | database; GitHub repository and workflow run snapshots                           |
 | `get_autonomy_status`   | —                               | read-only flag, mode and its end, emergency stop and reason, allowed modes, launch blockers, summary, operating hours, last tick        | database                                                                         |
+| `get_pr_hygiene`        | `project?`, `cursor?`, `limit?` | per repository: each open PR's class, recommendation, evidence (SHAs, compare results) and copyable commands Mission Control never runs | database; GitHub open pull request, branch and compare snapshots                 |
 
 A `project` outside the connection's scope answers `not_found`, exactly like one that does not
 exist; so does a `run` of such a project. Instance-wide figures that span projects — the
@@ -113,5 +114,5 @@ The MCP server reports the Mission Control version as `serverInfo.version`.
 
 Every call — accepted, refused or failed — writes one audit entry: actor `ai:<connection id>`
 (kind `ai-connection`), action `ai.tool.<tool>`, the project or run as target, and the connection,
-client type, transport, path (`read-api`, `mcp-http`, `mcp-stdio`, `dashboard-test`), result size
-in bytes and error code. That entry is the only write a read makes.
+client type, transport, path (`read-api`, `mcp-http`, `mcp-stdio`, `dashboard-test`, `cli-test`),
+result size in bytes and error code. That entry is the only write a read makes.

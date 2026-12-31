@@ -3,6 +3,7 @@
 import type { ArchonClient } from "../archon/client.ts";
 import { type CompatReport, probeCompatibility } from "../archon/compat.ts";
 import { type ArchonRun, type AttentionItem, runUsage } from "../archon/types.ts";
+import { ciKeys } from "../ci/monitor.ts";
 import type { Config } from "../config/schema.ts";
 import type {
   CheckRun,
@@ -11,12 +12,14 @@ import type {
   Issue,
   Milestone,
   PullRequest,
+  Repository,
 } from "../github/client.ts";
+import { refreshHygiene } from "../github/hygiene.ts";
 import { log } from "../log.ts";
 import type { Queue } from "../queue/queue.ts";
 import { SYSTEM } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
-import { putSnapshot } from "../store/snapshots.ts";
+import { getSnapshot, putSnapshot } from "../store/snapshots.ts";
 import { readState } from "./state.ts";
 
 export const ITEM_MARKER = "mission-control-item:";
@@ -145,22 +148,32 @@ export class Poller {
       if (!project.repo) continue;
       const repo = project.repo;
       const source = (what: string) => `GitHub ${what} ${repo}`;
-      await this.capture(`github:${repo}:pulls`, source("open pull requests"), async () => {
-        const list = await (this.github as GitHubClient).openPulls(repo);
-        const withChecks: PullWithChecks[] = [];
-        for (const p of list) {
-          try {
-            withChecks.push({
-              ...p,
-              checks: await (this.github as GitHubClient).checkRuns(repo, p.head.sha),
-              checksError: null,
-            });
-          } catch (err) {
-            withChecks.push({ ...p, checks: null, checksError: (err as Error).message });
+      const pulls = await this.capture(
+        `github:${repo}:pulls`,
+        source("open pull requests"),
+        async () => {
+          const list = await (this.github as GitHubClient).openPulls(repo);
+          const withChecks: PullWithChecks[] = [];
+          for (const p of list) {
+            try {
+              withChecks.push({
+                ...p,
+                checks: await (this.github as GitHubClient).checkRuns(repo, p.head.sha),
+                checksError: null,
+              });
+            } catch (err) {
+              withChecks.push({ ...p, checks: null, checksError: (err as Error).message });
+            }
           }
-        }
-        return withChecks;
-      });
+          return withChecks;
+        },
+      );
+      if (pulls) {
+        const defaultBranch =
+          getSnapshot<Repository>(this.db, ciKeys.meta(repo))?.data?.default_branch ??
+          project.baseBranch;
+        await refreshHygiene(this.db, this.github, repo, defaultBranch, pulls, this.clock());
+      }
       await this.capture<Commit[]>(`github:${repo}:commits`, source("recent commits"), () =>
         (this.github as GitHubClient).recentCommits(repo),
       );

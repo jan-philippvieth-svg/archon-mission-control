@@ -9,7 +9,7 @@ trap 'rm -f "$jar"' EXIT
 curl -fsS "$base/healthz"
 echo
 curl -fsS -o /dev/null -c "$jar" -X POST --data "token=smoke-operator-token" "$base/login"
-for path in / /management /developer /ci /operator /queue /health /health/runbook /decisions /activity /ai; do
+for path in / /management /developer /ci /pr-hygiene /operator /queue /health /health/runbook /decisions /activity /ai; do
   body="$(curl -fsS -b "$jar" "$base$path")"
   grep -q "SYNTHETIC DEMO DATA" <<<"$body" || { echo "no demo banner on $path"; exit 1; }
   echo "ok $path"
