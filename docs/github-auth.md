@@ -1,0 +1,56 @@
+# GitHub authentication
+
+Mission Control reads GitHub with one token and — only for actions you enable — writes with a
+second, separate token. Both come from the environment (`AMC_GITHUB_READ_TOKEN`,
+`AMC_GITHUB_WRITE_TOKEN`, or `*_FILE` variants pointing to a file). Neither is ever written to the
+database, logs, audit history or pages.
+
+## Read-only token (default)
+
+Create a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
+limited to the repositories you configure, with **Read-only** access to:
+
+| Permission       | Used for                |
+| ---------------- | ----------------------- |
+| Metadata         | required by GitHub      |
+| Contents         | recent commits          |
+| Pull requests    | open PRs, Draft state   |
+| Issues           | open issues, milestones |
+| Actions / Checks | check runs of PR heads  |
+| Commit statuses  | CI state                |
+
+That is all monitoring needs. Without any token the dashboard simply shows GitHub data as
+unavailable.
+
+## Optional write token
+
+Only needed when you enable one of these in `actions`:
+
+| Setting                  | What it does                                                                                                                      | Permission                    |
+| ------------------------ | --------------------------------------------------------------------------------------------------------------------------------- | ----------------------------- |
+| `enforceDraft`           | turns a governed PR (head branch starts with `archon/`) that was marked ready back into a Draft                                   | Pull requests: Read and write |
+| `rewriteClosingKeywords` | rewrites `Fixes #12`, `Closes #12`, `Resolves #12` to `Refs #12` in governed PR bodies, so a merge never closes issues implicitly | Pull requests: Read and write |
+| `createIssues`           | the "Also open a GitHub issue" option for new requests                                                                            | Issues: Read and write        |
+
+Without a write token these situations become operator decisions instead. The client holds an
+allowlist of exactly three write calls (PR body update, issue creation, the
+`convertPullRequestToDraft` mutation); merge, mark ready, releases, deployments and workflow
+dispatch are not implemented, and a test enforces that.
+
+## The `workflow` scope
+
+GitHub refuses pushes that create or change files under `.github/workflows/` unless the token
+has the `workflow` scope (classic tokens) or **Workflows: Read and write** (fine-grained tokens).
+The error looks like:
+
+```
+! [remote rejected] ... (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)
+```
+
+Mission Control never pushes, so its tokens never need this scope. Archon's own token does, if
+Archon's workflows change CI files; grant it there deliberately and only for repositories where
+that is intended. See [troubleshooting](troubleshooting.md#missing-workflow-scope).
+
+## GitHub Enterprise Server
+
+Set `github.apiUrl` (for example `https://github.example.com/api/v3`) and `github.webUrl`.

@@ -1,0 +1,86 @@
+# Architecture
+
+Archon Mission Control is one Bun/TypeScript service with an embedded SQLite database. It talks to
+Archon only through Archon's versioned HTTP API and to GitHub only through its REST and GraphQL
+APIs. It runs no coding agent and no workflow engine of its own: every piece of work is an Archon
+workflow run.
+
+```
+ browser ──► web (Hono, server-rendered views, forms, /events)
+                │  ReadModel: realm-filtered reads
+                ▼
+   queue ◄──► orchestrator ──► ArchonClient ──► Archon HTTP API
+     │            │   ▲
+     │            │   └── poller ──► GitHubClient ──► GitHub API
+     │            ▼
+     │        scheduler (admission) ◄── health monitor ◄── /proc, cgroup
+     ▼
+   SQLite (dataDir/mission-control.db): queue, events, audit, intents, snapshots, decisions, reports
+```
+
+| Module             | Responsibility                                                                                           |
+| ------------------ | -------------------------------------------------------------------------------------------------------- |
+| `src/config`       | zod schema with safe defaults; secrets only from the environment                                         |
+| `src/store`        | SQLite with numbered migrations; append-only `queue_events` and `audit_log`                              |
+| `src/archon`       | typed client for the operations in [compatibility](compatibility.md); compatibility probe                |
+| `src/github`       | read client plus a write allowlist; Draft rules                                                          |
+| `src/queue`        | the single backlog: every change is a command that writes an event and the projection in one transaction |
+| `src/scheduler`    | estimates, conflicts and admission (slots, host measurements, budgets)                                   |
+| `src/orchestrator` | tick loop with a lease, intents, failure policy, decisions, completion reports                           |
+| `src/health`       | `/proc` and cgroup reader, alert rules, recovery runbook                                                 |
+| `src/metrics`      | evidence-based metrics with formula and sample size                                                      |
+| `src/web`          | authentication, realm filtering, views, actions, client script                                           |
+| `mocks`            | mock Archon and mock GitHub on synthetic data for tests, demo and smoke test                             |
+
+## Design decisions
+
+**D1 — Archon's HTTP API is the only integration.** Archon exposes every needed read and action
+over HTTP (`/api/openapi.json`). Its database schema moves between releases and is not a contract,
+and Archon's plugin kinds (provider, chat, forge, workflow pack) cannot host a dashboard. A
+compatibility probe runs every tick: a missing read path marks that data unavailable, a missing
+action path disables that action, and an untested Archon version runs read-only until an operator
+acknowledges it. The one database read is the operator-confirmed backup in the runbook, through a
+read-only SQLite connection.
+
+**D2 — Archon's own lifecycle.** Invoke = create a conversation and launch a workflow with a marker
+line `mission-control-item: <id>`. Resume = Archon's resume of a failed run. Respond = approve,
+reject or answer, only by an operator. Abandon = Archon's abandon, after the patch backup. Adopt =
+the next launch of the item carries `adopt_run_id`, so Archon continues in the earlier run's
+worktree and branch. Archon has no "pause a running run"; pausing a running item therefore cancels
+its run only after explicit confirmation, and the work is adopted later.
+
+**D3 — Persistence.** SQLite in `dataDir`, never under `/tmp`, `/var/tmp` or `/dev/shm` (refused at
+start). State includes the mode, a lease, action intents, snapshots with provenance, decisions and
+reports, so a restart resumes where it stopped.
+
+**D4 — One queue, one write path.** The backlog UI, the orchestrator and the scheduler use the same
+`Queue.apply` and the same queue view. Reordering changes priorities only; it never touches a run.
+
+**D5 — Orchestrator.** One tick at a time per database (lease). Each tick: refresh snapshots,
+reconcile intents (an action written before it is sent is resolved by reading Archon, never
+re-sent blindly), sync items with their runs, raise decisions for gates, dead owners and stale
+runs, apply Draft rules, then — only if autonomy is active — launch at most one admitted item.
+Modes: `disabled` (default), `timeboxed` (≤ 24 h, reverts to disabled), `hours`, `continuous`
+(explicitly confirmed). The emergency stop blocks all Archon actions.
+
+**D6 — Admission.** See [resources](resources.md).
+
+**D7 — Security.** See [security](security.md).
+
+**D8 — UI.** Server-rendered Hono JSX, one small script for live-change notices and keyboard
+drag-and-drop, no frontend framework. Every action is a plain form, so the UI works without
+JavaScript. Charts are inline SVG.
+
+**D9 — Host health.** See [operator manual](operator-manual.md#recovery-runbook).
+
+**D10 — Metrics are derived and labelled.** From recorded events only; each shows its formula and
+sample size and reads "no data" when nothing was measured. Reported cost (Archon run metadata
+`total_cost_usd`, the provider's API-equivalent figure) is never mixed with billed cost, which comes
+only from `billing.monthlyUsd`. No productivity or time-saved claims.
+
+**D11 — Public-repository hygiene.** gitleaks over the full history, a private-marker check
+(e-mail addresses, workspace and home paths, routable IPs, unknown hosts, hashed denylist), and a
+license check that regenerates `THIRD_PARTY_LICENSES.md`.
+
+The recommended priority is computed by Mission Control from traceable Archon, GitHub and operator
+inputs and labelled as such; Archon has no priority API.

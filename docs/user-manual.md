@@ -1,0 +1,38 @@
+# User manual
+
+Roles decide which views you see: **viewer** (Overview, Management, Activity, reports),
+**developer** (plus Developer, Backlog, Host health, Decisions, run pages) and **operator** (plus
+the Operator view and every action). You only ever see projects in your realms.
+
+## Reading the data
+
+- Every block ends with its **source** and **fetch time**. "Stale — …" means the last refresh
+  failed or is older than three ticks; the last good data is still shown with its time and the
+  error. "Unavailable — …" means there is no data at all.
+- **"no data"** means nothing was measured. Mission Control never shows zero for an unmeasured
+  value and never estimates progress.
+- **Reported cost** is what Archon records from the provider (`total_cost_usd`). Under a
+  subscription that is an API-equivalent figure, not your bill. **Billed cost** appears only if an
+  operator configured it.
+- A notice "New data is available" appears when something changed; reload to see it.
+
+## Views
+
+- **Overview** — autonomy mode, Archon version, runs by state (active, blocked, completed,
+  failed, cancelled), host health, open decisions, each project with its queue, PRs, failing CI
+  and milestones (the roadmap), and recent activity.
+- **Management** — status by project, risks (host alerts, launch blockers, failed runs, stale
+  sources), open decisions, cost trend, delivered work packages, PR quality (Draft, CI) and the
+  metrics table. Each metric shows how it is measured and its sample size `n`.
+- **Developer** — all runs with current step, last activity, cost and tokens; failures; PRs with
+  CI and recent commits; completion reports with artifacts; recovery history (resume, abandon,
+  adopt).
+- **Run page** — steps with progress, events, artifacts and decisions, read live from Archon.
+- **Completion report** — outcome, runtime, cost, attempts, interventions, and every decision
+  Mission Control took on its own with what, why and evidence.
+- **Backlog** — the queue the orchestrator works from; see the [operator manual](operator-manual.md).
+- **Host health** — tasks against the cgroup limit, headroom, growth, zombies by command and age,
+  PID 1, memory, CPU, disk and their history.
+- **Decisions** — what waits for an operator, what Mission Control decided by itself, and what was
+  resolved recently.
+- **Activity** — every queue change, audited action and decision in time order.

@@ -1,0 +1,43 @@
+# Resources and admission control
+
+Before every start the scheduler takes a fresh host measurement and checks, in order:
+
+1. emergency stop, autonomy mode, Archon compatibility, daily launch and cost budgets;
+2. host health: PID headroom (`pids.max − pids.current`) at least `minPidHeadroomRatio` of the
+   limit and `minPidHeadroomAbsolute` tasks; zombies at most `maxZombies`; a readable task count;
+3. memory available minus the reserve covers the item's memory estimate; current load plus the
+   item's CPU estimate stays below `maxLoadRatio × cores` and outside the reserved cores; free
+   disk minus the reserve covers its disk estimate (`resources.reserve`);
+4. slots: by default **two medium tasks, or one heavy task plus light background work**, never
+   heavy and medium together;
+5. conflicts with running work: same repository and same branch, one branch stacked on the other,
+   overlapping file globs, or the same interface, database or port. Conflicting work waits;
+   independent work in other projects runs in parallel;
+6. queue rules: paused, deferred, unmet dependencies, project paused.
+
+Every refusal is shown with its reason next to the item on the Backlog page.
+
+**Task classes.** `light`, `medium`, `heavy` carry configured estimates for CPU, memory, disk,
+runtime and tokens. Runtime, tokens and cost are refined from completed runs of the same workflow
+(weighted mean) and labelled "measured (n runs)"; CPU, memory and disk stay "estimate (config)"
+because Archon does not report host usage per run. The forecast is shown per item; completion
+reports show the actuals.
+
+**Phases.** An item whose PR waits on external CI with no Archon step running locally holds only a
+light slot, leaving capacity for other work.
+
+**Aging.** Waiting items gain `agingPerHour` up to `agingMax`. An item at the maximum that is
+blocked only by capacity reserves it, so lower-priority work cannot starve it.
+
+## Enforced versus advisory
+
+| Enforced (by Mission Control)         | Advisory (shown, not controlled)                         |
+| ------------------------------------- | -------------------------------------------------------- |
+| refusing new starts on any rule above | CPU, memory and processes of runs already inside Archon  |
+| budgets per item and per day          | runtime overruns of a running run (raised as a decision) |
+| slot caps and conflicts               |                                                          |
+
+Mission Control has no control over Archon's processes. It never kills, cancels or throttles
+running work to free capacity; overload only stops new starts and raises alerts.
+
+Tests use simulated measurements only (`tests/unit/scheduler.test.ts`).

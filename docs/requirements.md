@@ -1,0 +1,26 @@
+# Requirements and how they are verified
+
+| Requirement                                                                                        | Where                                                      | Verified by                                                                            |
+| -------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Cross-project dashboard with sources and timestamps; stale/unavailable marked; no invented numbers | `src/web/views/*`, `src/store/snapshots.ts`                | `tests/integration/web.test.ts` (stale and unavailable rendering, "no data")           |
+| Autonomy disabled by default; modes; emergency stop                                                | `src/orchestrator/state.ts`                                | `tests/integration/orchestrator.test.ts`                                               |
+| Invoke, resume, respond, abandon, adopt through Archon only                                        | `src/orchestrator/orchestrator.ts`, `src/archon/client.ts` | orchestrator tests against the mock Archon                                             |
+| No duplicate or competing workstreams; crash recovery                                              | intents, marker search, lease                              | orchestrator tests (restart mid-launch, two instances)                                 |
+| Failure handling: publish-step resume, dead owner, stale run, gates                                | failure policy, decisions                                  | orchestrator tests (publish-step resume and escalation, dead-owner and gate decisions) |
+| Management, Developer, Operator views                                                              | `src/web/views`                                            | web tests render every view; screenshots in CI                                         |
+| Evidence-based metrics, reported vs billed cost                                                    | `src/metrics/metrics.ts`                                   | orchestrator tests (metrics), web tests ("no data")                                    |
+| Per-project permissions and realm separation                                                       | `src/web/auth.ts`, `src/web/data.ts`                       | web tests (business user sees no private data in HTML or JSON)                         |
+| GitHub read-only by default; write allowlist; never merge/ready/deploy                             | `src/github/client.ts`                                     | `tests/integration/github.test.ts`                                                     |
+| Draft enforcement and closing-keyword rewrite                                                      | `src/github/draft-guard.ts`                                | github and orchestrator tests                                                          |
+| Audit history; credentials never stored or logged                                                  | `src/store/audit.ts`, `src/log.ts`                         | web test scans pages, database and logs                                                |
+| Single backlog with arrows, keyboard drag-and-drop, overrides, history                             | `src/queue`, `src/web/client/main.ts`                      | web tests (no-JS move), `tests/e2e` (keyboard drag-and-drop)                           |
+| The UI drives the orchestrator                                                                     |                                                            | `tests/e2e/queue-drives-orchestrator.spec.ts`                                          |
+| Resource-aware admission, conflicts, aging                                                         | `src/scheduler`                                            | `tests/unit/scheduler.test.ts` (simulated metrics only)                                |
+| Host health: pids, zombies, PID 1, growth; runbook                                                 | `src/health`                                               | `tests/unit/health.test.ts` (synthetic `/proc` and cgroup trees, synthetic SQLite)     |
+| State not in `/tmp`                                                                                | `src/config/load.ts`                                       | `tests/unit/config.test.ts`                                                            |
+| Docker with `init: true`; compose smoke test                                                       | `Dockerfile`, `compose*.yaml`                              | CI `compose-smoke`                                                                     |
+| Secret scanning, private markers, licenses                                                         | `.gitleaks.toml`, `scripts/`                               | CI `secret-scan`, `hygiene`; `tests/unit/private-markers.test.ts`                      |
+
+Not provable in CI, for the operator to check: connecting to a real Archon (start read-only),
+GitHub write actions against a real repository, and the host-health panel on a real Docker host
+with a shared PID namespace.
