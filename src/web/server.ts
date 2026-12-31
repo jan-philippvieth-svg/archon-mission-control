@@ -479,9 +479,8 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   const requireRun = (model: ReadModel, runId: string | undefined) => {
     if (runId && !model.storedRun(runId)) throw new ScopeError(`unknown run ${runId}`);
   };
-  /** Instance-wide switches affect every realm, so they need an operator who sees every realm. */
   const requireGlobal = (model: ReadModel) => {
-    if (model.projectIds !== null)
+    if (!model.seesEveryProject)
       throw new ScopeError(
         "this control affects every realm; it needs an operator with access to all of them",
       );

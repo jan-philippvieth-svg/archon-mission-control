@@ -71,6 +71,12 @@ export class ReadModel {
     this.projectIds = visibleProjectIds(user, app.config);
   }
 
+  /** Instance-wide switches affect every project, so they need a user who sees every project. */
+  get seesEveryProject(): boolean {
+    const ids = this.projectIds;
+    return ids === null || this.app.config.projects.every((p) => ids.includes(p.codebaseId));
+  }
+
   get now(): number {
     return this.app.clock();
   }

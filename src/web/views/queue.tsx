@@ -234,7 +234,7 @@ function ItemRow(props: {
             <input type="hidden" name="type" value="defer" />
             <input type="hidden" name="itemId" value={item.id} />
             <label>
-              Defer until <input type="datetime-local" name="until" />
+              Defer until (UTC) <input type="datetime-local" name="until" />
             </label>
             <button type="submit">Defer</button>
           </Form>
