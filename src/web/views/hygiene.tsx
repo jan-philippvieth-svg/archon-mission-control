@@ -1,11 +1,18 @@
-import { type HygieneAction, type HygieneEntry, STALE_AFTER_DAYS } from "../../github/hygiene.ts";
+import { type HygieneClass, type HygieneEntry, STALE_AFTER_DAYS } from "../../github/hygiene.ts";
 import type { RepoHygiene } from "../data.ts";
 import { Card, Empty, Ext, Layout, type PageContext, Pill, SourceNote } from "./ui.tsx";
 
-const TONE: Record<HygieneAction, string> = {
-  close: "blocked",
-  keep: "completed",
-  review: "pending",
+const TONE: Record<HygieneClass, string> = {
+  "stacked-base": "completed",
+  duplicate: "blocked",
+  integrated: "blocked",
+  superseded: "blocked",
+  "checks-failing": "failed",
+  "checks-blocked": "blocked",
+  "checks-pending": "pending",
+  stale: "pending",
+  unverified: "pending",
+  active: "completed",
 };
 
 function Pull(props: { e: HygieneEntry }) {
@@ -14,7 +21,7 @@ function Pull(props: { e: HygieneEntry }) {
     <li>
       <h4>
         <Ext href={e.url}>#{e.number}</Ext> {e.title}{" "}
-        <Pill text={e.classification} tone={TONE[e.action]} />
+        <Pill text={e.classification} tone={TONE[e.classification]} />
       </h4>
       <p>
         <strong>{e.recommendation}</strong>{" "}

@@ -130,8 +130,37 @@ describe("PR hygiene against a mocked GitHub", () => {
     h.github.failures.push({ path: /\/compare\//, status: 502 });
     await h.app.orchestrator.tick();
     const pr4 = docs(h)?.hygiene?.pulls.find((p) => p.number === 4);
-    expect(pr4?.classification).toBe("active");
+    expect(pr4).toMatchObject({ classification: "unverified", action: "review" });
     expect(pr4?.evidence[0]?.result).toContain("ancestry unavailable");
+  });
+
+  test("a failing branch read is retried only after the refresh interval, even when heads change", async () => {
+    const { h } = scenario();
+    h.github.failures.push({ path: /\/branches\//, status: 502 });
+    const branchReads = () =>
+      h.github.requests.filter((r) => r.path.startsWith(`/repos/${REPO}/branches/`)).length;
+    await h.app.orchestrator.tick();
+    expect(branchReads()).toBe(1);
+    const pr2 = docs(h)?.hygiene?.pulls.find((p) => p.number === 2);
+    expect(pr2).toMatchObject({ classification: "unverified", action: "review" });
+    expect(pr2?.evidence).toContainEqual({
+      check: "ancestry",
+      result: expect.stringContaining("ancestry unavailable: "),
+    });
+
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    const pulls = h.github.pulls.get(REPO) ?? [];
+    const first = pulls[0];
+    if (!first) throw new Error("no pull");
+    pulls[0] = { ...first, head: { ...first.head, sha: sha("a9") } };
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    expect(branchReads()).toBe(1);
+
+    h.advance(HYGIENE_REFRESH_MS);
+    await h.app.orchestrator.tick();
+    expect(branchReads()).toBe(2);
   });
 
   test("the view is read-only and realm-filtered; viewers are refused", async () => {

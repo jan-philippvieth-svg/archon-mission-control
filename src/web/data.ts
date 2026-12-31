@@ -256,6 +256,7 @@ export class ReadModel {
             repo,
             pulls: pulls.data,
             ancestry: ancestry.data,
+            ancestryError: ancestry.error,
             blockedChecks: (sha) =>
               unverifiedForSha(this.app.db, repo, sha).flatMap((e) => e.pendingJobs),
             now: this.now,
