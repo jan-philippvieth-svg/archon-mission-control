@@ -1,0 +1,167 @@
+// Runs Mission Control against the mock Archon and mock GitHub on SYNTHETIC DEMO DATA, with
+// simulated host metrics. Used for local demos, the end-to-end test and the screenshots.
+// It never talks to a real Archon or GitHub.
+import { rmSync } from "node:fs";
+import { join } from "node:path";
+import { createMockArchon } from "../mocks/archon.ts";
+import { createMockGitHub } from "../mocks/github.ts";
+import { createApp } from "../src/app.ts";
+import { parseConfig } from "../src/config/load.ts";
+import { recordSample } from "../src/health/monitor.ts";
+import type { HostSample } from "../src/health/reader.ts";
+import { SYSTEM } from "../src/store/audit.ts";
+import { sha256Hex } from "../src/web/auth.ts";
+import { createServer } from "../src/web/server.ts";
+
+const env = process.env;
+const port = Number(env.AMC_PORT ?? 4310);
+const archonPort = Number(env.MOCK_ARCHON_PORT ?? 3090);
+const githubPort = Number(env.MOCK_GITHUB_PORT ?? 3091);
+const dataDir = env.AMC_DATA_DIR ?? "./data/demo";
+const tokenMode = env.AMC_DEMO_AUTH === "token";
+
+/** Synthetic sign-in tokens for the demo only; they are printed at start-up. */
+const DEMO_TOKENS = {
+  operator: "demo-operator-token",
+  developer: "demo-business-developer-token",
+  viewer: "demo-viewer-token",
+};
+
+const PROJECTS = [
+  {
+    codebaseId: "cb-demo-api",
+    name: "demo-api",
+    repo: "demo-org/demo-api",
+    realm: "private",
+    priority: 60,
+  },
+  {
+    codebaseId: "cb-demo-web",
+    name: "demo-web",
+    repo: "demo-org/demo-web",
+    realm: "business",
+    priority: 50,
+  },
+  {
+    codebaseId: "cb-demo-docs",
+    name: "demo-docs",
+    repo: "demo-org/demo-docs",
+    realm: "private",
+    priority: 40,
+    defaultTaskClass: "light",
+  },
+].map((p) => ({ ...p, workflow: "demo-implement" }));
+
+function simulatedSample(at: number): HostSample {
+  const wave = Math.sin(at / 600_000);
+  const zombies = Math.max(0, Math.round(1 + wave));
+  return {
+    at: new Date(at).toISOString(),
+    tasks: {
+      current: Math.round(820 + 160 * wave),
+      max: 8192,
+      source: "simulated (synthetic demo)",
+    },
+    processes: {
+      total: Math.round(140 + 20 * wave),
+      zombies,
+      zombieGroups: zombies
+        ? [{ comm: "demo-worker", count: zombies, oldestAgeSeconds: 420, parents: [412] }]
+        : [],
+      zombieParentIsPid1: 0,
+    },
+    pid1: { comm: "tini", knownInit: true },
+    memory: {
+      usedMiB: Math.round(5200 + 900 * wave),
+      limitMiB: 16384,
+      availableMiB: Math.round(11184 - 900 * wave),
+      source: "simulated (synthetic demo)",
+    },
+    cpu: { cores: 8, load1: Math.round((2.1 + wave) * 100) / 100 },
+    disks: [{ path: "/var/lib/archon-mission-control", freeMiB: 61_440, totalMiB: 102_400 }],
+    errors: [],
+  };
+}
+
+if (env.AMC_DEMO_KEEP_DATA !== "1") {
+  for (const suffix of ["", "-wal", "-shm"])
+    rmSync(join(dataDir, `mission-control.db${suffix}`), { force: true });
+}
+
+const archon = createMockArchon();
+const github = createMockGitHub();
+Bun.serve({ hostname: "127.0.0.1", port: archonPort, fetch: archon.app.fetch });
+Bun.serve({ hostname: "127.0.0.1", port: githubPort, fetch: github.app.fetch });
+
+const config = parseConfig({
+  server: { host: "127.0.0.1", port, demoBanner: true },
+  dataDir,
+  archon: { baseUrl: `http://127.0.0.1:${archonPort}` },
+  github: { apiUrl: `http://127.0.0.1:${githubPort}`, webUrl: "https://github.example.com" },
+  projects: PROJECTS,
+  orchestrator: { tickSeconds: 10 },
+  billing: { monthlyUsd: 100, label: "synthetic subscription" },
+  auth: tokenMode
+    ? {
+        mode: "token",
+        users: [
+          {
+            name: "demo-operator",
+            role: "operator",
+            tokenSha256: sha256Hex(DEMO_TOKENS.operator),
+            realms: ["private", "business"],
+          },
+          {
+            name: "demo-business-dev",
+            role: "developer",
+            tokenSha256: sha256Hex(DEMO_TOKENS.developer),
+            realms: ["business"],
+          },
+          {
+            name: "demo-viewer",
+            role: "viewer",
+            tokenSha256: sha256Hex(DEMO_TOKENS.viewer),
+            realms: ["private", "business"],
+          },
+        ],
+      }
+    : { mode: "local" },
+});
+
+const app = createApp({
+  config,
+  secrets: { githubReadToken: "synthetic-demo-read-token" },
+  sampleHost: () => simulatedSample(Date.now()),
+  instanceId: "demo",
+});
+
+const now = Date.now();
+for (let m = 120; m > 0; m -= 2)
+  recordSample(app.db, simulatedSample(now - m * 60_000), config.health);
+
+if (app.queue.items().length === 0) {
+  const create = (projectId: string, title: string, extra: Record<string, unknown> = {}) =>
+    app.queue.apply(
+      { type: "create", projectId, title, body: "Synthetic demo request.", ...extra },
+      SYSTEM,
+    );
+  const schema = create("cb-demo-api", "Add request rate limiting (synthetic)", {
+    taskClass: "medium",
+  });
+  create("cb-demo-api", "Document the rate limits (synthetic)", {
+    taskClass: "light",
+    ...(schema ? { dependsOn: [schema] } : {}),
+  });
+  create("cb-demo-web", "Dark mode toggle (synthetic)", { taskClass: "medium" });
+  create("cb-demo-docs", "Refresh the quick-start guide (synthetic)", { taskClass: "light" });
+}
+
+const web = createServer(app);
+Bun.serve({ hostname: config.server.host, port, fetch: web.fetch, idleTimeout: 0 });
+app.start();
+
+console.log(`Archon Mission Control demo (SYNTHETIC DATA) on http://127.0.0.1:${port}`);
+console.log(
+  `mock Archon on http://127.0.0.1:${archonPort}, mock GitHub on http://127.0.0.1:${githubPort}`,
+);
+if (tokenMode) console.log(`sign-in tokens: ${JSON.stringify(DEMO_TOKENS)}`);
