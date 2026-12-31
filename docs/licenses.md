@@ -15,13 +15,22 @@ Apache-2.0), Playwright (Apache-2.0), @types/bun and bun-types (MIT).
 
 ## Platform, image and CI tools
 
+Each release also carries `archon-mission-control-<v>-licenses.md`: every package syft finds in
+the image (Debian packages, Bun, npm packages) with its declared license.
+
 | Component                                      | Version               | License                                                       | Use                                                                     |
 | ---------------------------------------------- | --------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------- |
 | Bun                                            | 1.4.2                 | MIT (bundles components under their own licenses, see bun.sh) | runtime                                                                 |
 | `oven/bun:1.4.2-slim` image                    | 1.4.2                 | Bun MIT; Debian packages under their own licenses             | container base                                                          |
-| git (Debian package in the image)              | distribution version  | GPL-2.0                                                       | executed as a separate program by the recovery patch backup; not linked |
+| git (Debian package in the image)              | 1:2.47.3-0+deb13u1    | GPL-2.0                                                       | executed as a separate program by the recovery patch backup; not linked |
+| tini (Debian package in the image)             | 0.19.0-3+b7           | MIT                                                           | PID 1 of the container                                                  |
 | Chromium (Playwright download)                 | per Playwright 1.66.1 | BSD-3-Clause and others                                       | CI end-to-end test and screenshots only                                 |
 | actions/checkout                               | v7.0.1                | MIT                                                           | CI                                                                      |
 | actions/upload-artifact                        | v7.0.2                | MIT                                                           | CI                                                                      |
+| actions/download-artifact                      | v8.0.2                | MIT                                                           | CI                                                                      |
 | oven-sh/setup-bun                              | v2.2.0                | MIT                                                           | CI                                                                      |
 | gitleaks (`ghcr.io/gitleaks/gitleaks:v8.30.1`) | 8.30.1                | MIT                                                           | CI secret scan                                                          |
+| BuildKit (`moby/buildkit`)                     | v0.35.2               | Apache-2.0                                                    | CI image build with timestamp rewriting                                 |
+| syft (`anchore/syft`)                          | v1.58.0               | Apache-2.0                                                    | CI SBOM of the image                                                    |
+| ShellCheck (`koalaman/shellcheck`)             | v0.12.0               | GPL-3.0                                                       | CI lint of the shell scripts; not distributed                           |
+| BusyBox (`busybox`)                            | 1.37                  | GPL-2.0                                                       | CI test of the deploy scripts under ash; not distributed                |

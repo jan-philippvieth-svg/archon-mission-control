@@ -43,9 +43,9 @@ Archon's branch naming).
 
 ## Runtime and platforms
 
-| Component      | Version                                                                    |
-| -------------- | -------------------------------------------------------------------------- |
-| Bun            | 1.4.2 or newer (CI and image pin 1.4.2)                                    |
-| Container base | `oven/bun:1.4.2-slim`                                                      |
-| GitHub         | github.com and GitHub Enterprise Server (`github.apiUrl`, `github.webUrl`) |
-| Host health    | Linux with cgroup v2; other systems show the panel as unreadable           |
+| Component      | Version                                                                           |
+| -------------- | --------------------------------------------------------------------------------- |
+| Bun            | 1.4.2 or newer (CI and image pin 1.4.2)                                           |
+| Container base | `oven/bun:1.4.2-slim` by digest, Debian packages from snapshot `20260824T000000Z` |
+| GitHub         | github.com and GitHub Enterprise Server (`github.apiUrl`, `github.webUrl`)        |
+| Host health    | Linux with cgroup v2; other systems show the panel as unreadable                  |

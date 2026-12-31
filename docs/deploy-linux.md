@@ -5,23 +5,32 @@ installation; Mission Control only calls Archon's HTTP API.
 
 ## Docker Compose
 
+From a release bundle, follow the [Quickstart](quickstart.md). From a source checkout:
+
 ```sh
 git clone https://github.com/jan-philippvieth-svg/archon-mission-control.git
 cd archon-mission-control
-cp config/examples/server-token.json mission-control.config.json   # or server-proxy.json
-cp .env.example .env
-docker compose up -d --build
+./deploy/install.sh --build      # builds with compose.build.yaml, creates .env and the config
 ```
 
-What `compose.yaml` sets, and why:
+`compose.yaml` runs the image `${AMC_IMAGE:-archon-mission-control}:${AMC_VERSION:-local}` under
+the fixed project name `archon-mission-control`, so the data volume keeps its name across bundle
+directories and updates. `compose.build.yaml` adds `build: .` for source checkouts; pass it with
+`-f compose.yaml -f compose.build.yaml` when you run Compose yourself.
 
-| Setting                                                      | Reason                                                                                     |
-| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| `init: true`                                                 | an init as PID 1 reaps orphaned children; without it zombies accumulate until PIDs run out |
-| named volume `amc-data` at `/var/lib/archon-mission-control` | state survives container recreation (never `/tmp`)                                         |
-| `read_only: true` plus a `/tmp` tmpfs                        | nothing writes outside the volume                                                          |
-| `127.0.0.1:4310:4310`                                        | reachable only from the host; put a reverse proxy in front                                 |
-| non-root user `bun`, `HEALTHCHECK /healthz`                  | from the `Dockerfile`                                                                      |
+What the image and `compose.yaml` set, and why:
+
+| Setting                                                                           | Reason                                                                                                     |
+| --------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| tini as the image entrypoint (PID 1)                                              | reaps orphaned children; without it zombies accumulate until PIDs run out. Do not add `init: true` as well |
+| named volume `amc-data` at `/var/lib/archon-mission-control`                      | state survives container recreation (never `/tmp`)                                                         |
+| `read_only: true` plus a `/tmp` tmpfs                                             | nothing writes outside the volume                                                                          |
+| `cap_drop: [ALL]`, `no-new-privileges:true`                                       | the process needs no Linux capabilities and cannot gain any                                                |
+| `pids_limit`, `mem_limit`, `cpus` (`AMC_PIDS_LIMIT`, `AMC_MEM_LIMIT`, `AMC_CPUS`) | Mission Control cannot starve Archon's host                                                                |
+| `${AMC_PUBLISH_ADDRESS:-127.0.0.1}:${AMC_PUBLISH_PORT:-4310}:4310`                | reachable only from the host by default; put a reverse proxy in front                                      |
+| `host.docker.internal:host-gateway`                                               | reaches an Archon published on the Docker host                                                             |
+| non-root user `bun`, `HEALTHCHECK /healthz`, OCI labels                           | from the `Dockerfile`                                                                                      |
+| no Docker socket, not privileged                                                  | host health reads only what the container can see                                                          |
 
 Inside the container Mission Control listens on `0.0.0.0`, so `auth.mode` must be `token` or
 `proxy` (local mode refuses non-loopback addresses).
@@ -44,8 +53,9 @@ and admission refuses starts (headroom cannot be verified).
 
 ### Reaching Archon
 
-Put Mission Control on Archon's Docker network, or use the host address, and set
-`archon.baseUrl` (or `AMC_ARCHON_URL`). For the recovery runbook, optionally mount Archon's
+Use the host address (`AMC_ARCHON_URL=http://host.docker.internal:3090` when Archon publishes its
+port on the host), or put Mission Control on Archon's Docker network and use Archon's service
+name. Then check it with `docker compose exec mission-control amc validate`. For the recovery runbook, optionally mount Archon's
 SQLite file and worktrees read-only and set `archon.sqlitePath`, `archon.worktreesMount` and
 `archon.worktreesPrefix`.
 
@@ -79,9 +89,11 @@ PID 1 and reaps orphans.
 ## Verify
 
 - `curl -fsS http://127.0.0.1:4310/healthz` returns `{"status":"ok"}`.
+- `docker compose exec mission-control amc validate` passes (warnings explain themselves).
 - The Overview shows Archon "Reachable" with its version, and the Operator view lists every
   interface as available.
-- Autonomy reads "disabled". Leave it so until the dashboard data looks right.
+- The read-only banner names `access.readOnly`. Leave it so until the dashboard data looks right.
 
-The CI job `compose-smoke` runs exactly this compose file with a synthetic override
-(`compose.smoke.yaml`) and checks every view (`scripts/compose-smoke.sh`).
+The CI job `compose-smoke` runs this compose file with the released image and a synthetic override
+(`compose.smoke.yaml`) and checks every view (`scripts/compose-smoke.sh`); the `distribution` job
+runs the full install, update, rollback and uninstall cycle from the bundle.

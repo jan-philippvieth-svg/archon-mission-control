@@ -3,14 +3,16 @@
 ## Autonomy modes
 
 Set in the Operator view. Instance-wide controls need an operator whose realms cover every
-configured project.
+configured project. While `access.readOnly` is `true` (the default) no mode can be enabled and the
+view says so; a mode set before stays inactive and can still be disabled.
+`autonomy.allowedModes` decides which modes the view offers.
 
-| Mode               | Behaviour                                                                         |
-| ------------------ | --------------------------------------------------------------------------------- |
-| disabled (default) | reads and shows data; sends nothing to Archon on its own                          |
-| time-boxed         | autonomous for 1–24 hours, then back to disabled; must be confirmed               |
-| operating hours    | autonomous inside `orchestrator.operatingHours`                                   |
-| continuous         | autonomous until changed; needs an explicit confirmation, recorded with your name |
+| Mode               | Behaviour                                                                                             |
+| ------------------ | ----------------------------------------------------------------------------------------------------- |
+| disabled (default) | reads and shows data; sends nothing to Archon on its own                                              |
+| time-boxed         | autonomous for 1 hour up to `autonomy.maxTimeboxHours` (24), then back to disabled; must be confirmed |
+| operating hours    | autonomous inside `orchestrator.operatingHours`; must be confirmed                                    |
+| continuous         | autonomous until changed; needs an explicit confirmation, recorded with your name                     |
 
 In every mode at most one new run starts per tick, and only an item the scheduler admits.
 "Refresh and evaluate now" runs a tick immediately.
