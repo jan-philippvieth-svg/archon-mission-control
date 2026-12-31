@@ -383,8 +383,9 @@ export interface WindowForecast {
   reservedPercent: number;
   queuedPercent: number;
   /**
-   * Queued items, in priority order, whose demand fits before the reset after running work and
-   * the mode's reserve; null while the used share is unknown.
+   * Queued items, in priority order, whose demand fits in the remaining share after running work
+   * and the mode's reserve, ignoring pacing and class rules; null while the used share or the
+   * reset is unknown.
    */
   fitBeforeReset: number | null;
 }
@@ -437,7 +438,7 @@ export function forecastWindow(
     if (at !== null && at < resetMs) exhaustsAt = new Date(at).toISOString();
   }
   let fit: number | null = null;
-  if (used !== null) {
+  if (used !== null && resetMs !== null) {
     let room = 100 - used - reservedPercent - keepPercent;
     fit = 0;
     for (const d of queuedDemands) {

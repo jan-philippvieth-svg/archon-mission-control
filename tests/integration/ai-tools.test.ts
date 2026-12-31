@@ -18,6 +18,7 @@ import { ReadService } from "../../src/ai/service.ts";
 import { READ_TOOLS } from "../../src/ai/tools.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { writeCompletionReport } from "../../src/orchestrator/reports.ts";
+import { recordManualReading, setStrategyMode } from "../../src/scheduler/capacity.ts";
 import {
   connect,
   envelopeOf,
@@ -254,6 +255,42 @@ describe("read tools", () => {
       },
     });
     expect(JSON.stringify(data)).not.toContain("synthetic web item");
+  });
+
+  test("get_capacity counts the queued items that fit after the mode's reserve", async () => {
+    const window = {
+      id: "five-hour",
+      label: "5-hour window",
+      provider: "synthetic",
+      durationHours: 5,
+    };
+    const { h, service } = await ready({ quota: { windows: [window] } });
+    for (const title of ["first", "second", "third"]) create(h, `synthetic ${title} item`);
+    const { connection } = connect(h);
+    const fit = async () =>
+      envelopeOf(
+        CONTRACTS.get_capacity,
+        (await service.call(connection.id, "get_capacity", {}, "read-api")).envelope,
+      ).data.forecast[0]?.fitBeforeReset;
+    recordManualReading(
+      h.app.db,
+      h.app.config,
+      { windowId: "five-hour", used: 50 },
+      OPERATOR,
+      h.now(),
+    );
+    expect(await fit()).toBeNull();
+    const resetAt = new Date(h.now() + 3 * 3_600_000).toISOString();
+    recordManualReading(
+      h.app.db,
+      h.app.config,
+      { windowId: "five-hour", used: 40, resetAt },
+      OPERATOR,
+      h.now(),
+    );
+    expect(await fit()).toBe(1);
+    setStrategyMode(h.app.db, "maximize-included-usage", OPERATOR, h.now());
+    expect(await fit()).toBe(3);
   });
 
   test("prompt-injection fixtures come back as inert, sanitized, redacted data", async () => {
