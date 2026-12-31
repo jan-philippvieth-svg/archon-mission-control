@@ -7,8 +7,9 @@ import {
   SYNTHETIC_ARCHON_VERSION,
   type SyntheticRun,
   syntheticCodebases,
+  syntheticProviders,
   syntheticRuns,
-  syntheticWorkflows,
+  syntheticWorkflowSources,
 } from "./archon-fixtures.ts";
 
 export interface RecordedAction {
@@ -173,13 +174,15 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
 
   app.get("/api/workflows", (c) =>
     c.json({
-      workflows: syntheticWorkflows.map((name) => ({
+      workflows: syntheticWorkflowSources.map(({ name, source }) => ({
         workflow: { name, description: "synthetic" },
-        source: "project",
+        source,
       })),
       recommended: [],
     }),
   );
+
+  app.get("/api/providers", (c) => c.json({ providers: syntheticProviders }));
 
   app.get("/api/runs/:runId/artifacts", (c) => {
     const run = find(c.req.param("runId"));

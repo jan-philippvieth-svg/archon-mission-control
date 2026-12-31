@@ -105,7 +105,24 @@ export const attentionSchema = z.looseObject({
 });
 
 export const workflowListSchema = z.looseObject({
-  workflows: z.array(z.looseObject({ workflow: z.looseObject({ name: z.string() }) })),
+  workflows: z.array(
+    z.looseObject({
+      workflow: z.looseObject({ name: z.string() }),
+      /** `project`, `global`, `bundled`, or `installed` for extension packs. */
+      source: z.string().optional(),
+    }),
+  ),
+});
+
+export const providerListSchema = z.looseObject({
+  providers: z.array(
+    z.looseObject({
+      id: z.string(),
+      displayName: z.string().optional(),
+      /** false for providers that extensions register. */
+      builtIn: z.boolean().optional(),
+    }),
+  ),
 });
 
 export const artifactsSchema = z.looseObject({

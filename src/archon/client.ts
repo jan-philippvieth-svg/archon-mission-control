@@ -11,6 +11,7 @@ import {
   dashboardRunsSchema,
   healthSchema,
   openApiSchema,
+  providerListSchema,
   runDetailSchema,
   workflowListSchema,
 } from "./types.ts";
@@ -135,6 +136,10 @@ export class ArchonClient {
 
   workflows() {
     return this.request("GET", "/api/workflows", workflowListSchema);
+  }
+
+  providers() {
+    return this.request("GET", "/api/providers", providerListSchema);
   }
 
   artifacts(runId: string) {

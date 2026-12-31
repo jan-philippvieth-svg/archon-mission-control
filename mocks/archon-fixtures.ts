@@ -164,4 +164,22 @@ export function syntheticRuns(now: number): SyntheticRun[] {
   });
 }
 
-export const syntheticWorkflows = ["demo-implement", "demo-review", "demo-fix-ci"];
+/** Where each synthetic workflow comes from, as Archon's `source`; extension packs are `installed`. */
+export const syntheticWorkflowSources: Array<{ name: string; source: string }> = [
+  { name: "demo-implement", source: "project" },
+  { name: "demo-review", source: "bundled" },
+  { name: "demo-fix-ci", source: "global" },
+  { name: "demo-extension-workflow", source: "installed" },
+];
+
+/** Two built-in providers and one extension provider. */
+export const syntheticProviders = [
+  { id: "demo-provider-a", displayName: "Demo provider A", capabilities: [], builtIn: true },
+  { id: "demo-provider-b", displayName: "Demo provider B", capabilities: [], builtIn: true },
+  {
+    id: "demo-extension-provider",
+    displayName: "Demo extension provider",
+    capabilities: [],
+    builtIn: false,
+  },
+];
