@@ -672,14 +672,14 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
 
   action("/actions/quota", (c, form, model) => {
     requireGlobal(model);
-    const number = (v: string | undefined) => (v ? Number(v) : undefined);
+    const number = (v: string | undefined) => (v?.trim() ? Number(v) : undefined);
     try {
       const r = recordManualReading(
         db,
         config,
         {
           windowId: form.windowId ?? "",
-          used: Number(form.used),
+          used: number(form.used),
           limit: number(form.limit),
           resetAt: form.resetAt ? `${form.resetAt}Z` : undefined,
           note: form.note || undefined,
