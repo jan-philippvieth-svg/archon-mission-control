@@ -52,8 +52,10 @@ import {
   operatorActor,
   proxyUser,
   type Role,
+  requestIsHttps,
   SESSION_COOKIE,
   sameToken,
+  sessionCookieOptions,
   sessionUser,
   type User,
 } from "./auth.ts";
@@ -219,6 +221,11 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   const remoteAddress = opts.remoteAddress ?? defaultRemoteAddress;
   const csrfKey = app.secrets.sessionSecret ?? crypto.randomUUID();
   const web = new Hono<Env>();
+  const cookieOptions = (c: Context) =>
+    sessionCookieOptions(
+      config,
+      requestIsHttps(config, c.req.url, remoteAddress(c), c.req.header("x-forwarded-proto")),
+    );
 
   web.use("*", async (c, next) => {
     await next();
@@ -260,9 +267,9 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
         );
       }
       setCookie(c, SESSION_COOKIE, session.token, {
+        ...cookieOptions(c),
         httpOnly: true,
         sameSite: "Strict",
-        secure: new URL(c.req.url).protocol === "https:",
         path: "/",
         expires: new Date(session.expiresAt),
       });
@@ -278,7 +285,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     } else if (config.auth.mode === "proxy") {
       user = proxyUser(config, remoteAddress(c), (h) => c.req.header(h));
     } else {
-      const token = getCookie(c, SESSION_COOKIE);
+      const token = getCookie(c, SESSION_COOKIE, cookieOptions(c).prefix);
       const s = token ? sessionUser(db, config, token, app.clock()) : null;
       if (s) {
         user = s.user;
@@ -320,9 +327,10 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   });
 
   web.post("/logout", (c) => {
-    const token = getCookie(c, SESSION_COOKIE);
+    const { prefix, secure } = cookieOptions(c);
+    const token = getCookie(c, SESSION_COOKIE, prefix);
     if (token) logout(db, token);
-    deleteCookie(c, SESSION_COOKIE, { path: "/" });
+    deleteCookie(c, SESSION_COOKIE, { path: "/", secure, prefix });
     return c.redirect(config.auth.mode === "token" ? "/login" : "/", 303);
   });
 

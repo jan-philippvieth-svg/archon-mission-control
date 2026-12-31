@@ -68,6 +68,16 @@ describe("configuration", () => {
     },
   );
 
+  test("trusted proxies are explicit IPv4 addresses or CIDRs, never every peer", () => {
+    expect(parseConfig({}).server.trustedProxies).toEqual([]);
+    const ok = parseConfig({ server: { trustedProxies: ["127.0.0.1/32", "192.0.2.10"] } });
+    expect(ok.server.trustedProxies).toEqual(["127.0.0.1/32", "192.0.2.10"]);
+    for (const entry of ["0.0.0.0/0", "300.1.1.1/32", "example", "192.0.2.0/33"])
+      expect(() => parseConfig({ server: { trustedProxies: [entry] } }), entry).toThrow(
+        ConfigError,
+      );
+  });
+
   test("local auth refuses a non-loopback bind", () => {
     expect(() => parseConfig({ server: { host: "0.0.0.0" } })).toThrow(/loopback/);
     expect(() =>

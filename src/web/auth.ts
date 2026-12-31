@@ -144,6 +144,34 @@ export function proxyUser(
 }
 
 /**
+ * Whether the browser reached us over HTTPS: directly, or through a peer listed in
+ * `server.trustedProxies` that says so in `X-Forwarded-Proto`. Any other peer's header is ignored.
+ */
+export function requestIsHttps(
+  config: Config,
+  url: string,
+  remoteAddress: string | null,
+  forwardedProto: string | undefined,
+): boolean {
+  if (new URL(url).protocol === "https:") return true;
+  if (!remoteAddress || !config.server.trustedProxies.some((c) => inCidr(remoteAddress, c)))
+    return false;
+  return forwardedProto?.split(",")[0]?.trim().toLowerCase() === "https";
+}
+
+export interface SessionCookieOptions {
+  secure: boolean;
+  /** `__Host-` binds the cookie to this exact origin; browsers accept it only over HTTPS. */
+  prefix?: "host";
+}
+
+/** Secure whenever the request is HTTPS or the instance has an https public address. */
+export function sessionCookieOptions(config: Config, https: boolean): SessionCookieOptions {
+  const publicHttps = config.ai.http.publicUrl?.startsWith("https:") ?? false;
+  return https ? { secure: true, prefix: "host" } : { secure: publicHttps };
+}
+
+/**
  * Local and proxy modes have no session row, so their CSRF token is an HMAC of the user name
  * under a per-process (or configured) key.
  */
