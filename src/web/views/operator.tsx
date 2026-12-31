@@ -11,6 +11,7 @@ function ModeForms(props: { ctx: PageContext }) {
   const config = ctx.model.app.config;
   const s = readState(ctx.model.app.db);
   const summary = autonomySummary(ctx.model);
+  const allowed = config.autonomy.allowedModes;
   return (
     <>
       <p>
@@ -21,44 +22,68 @@ function ModeForms(props: { ctx: PageContext }) {
           </span>
         )}
       </p>
-      <div class="stack">
-        {s.mode !== "disabled" && (
-          <Form ctx={ctx} action="/actions/mode" class="inline">
-            <input type="hidden" name="mode" value="disabled" />
-            <button type="submit">Disable autonomy</button>
-          </Form>
-        )}
+      {s.mode !== "disabled" && (
         <Form ctx={ctx} action="/actions/mode" class="inline">
-          <input type="hidden" name="mode" value="timeboxed" />
-          <label>
-            Time-boxed test for{" "}
-            <input type="number" name="hours" min={1} max={24} value="2" required /> hours
-          </label>
-          <label>
-            <input type="checkbox" name="confirm" value="true" required /> confirm
-          </label>
-          <button type="submit">Start time-boxed run</button>
+          <input type="hidden" name="mode" value="disabled" />
+          <button type="submit">Disable autonomy</button>
         </Form>
-        <Form ctx={ctx} action="/actions/mode" class="inline">
-          <input type="hidden" name="mode" value="hours" />
-          <button type="submit" disabled={config.orchestrator.operatingHours.length === 0}>
-            Operating hours
-          </button>
-          {config.orchestrator.operatingHours.length === 0 && (
-            <span class="muted"> needs orchestrator.operatingHours in the configuration</span>
+      )}
+      {config.access.readOnly ? (
+        <p class="muted">
+          Read-only instance: autonomy stays disabled until access.readOnly is turned off in the
+          configuration.
+        </p>
+      ) : (
+        <div class="stack">
+          {allowed.includes("timeboxed") && (
+            <Form ctx={ctx} action="/actions/mode" class="inline">
+              <input type="hidden" name="mode" value="timeboxed" />
+              <label>
+                Time-boxed test for{" "}
+                <input
+                  type="number"
+                  name="hours"
+                  min={1}
+                  max={config.autonomy.maxTimeboxHours}
+                  value="2"
+                  required
+                />{" "}
+                hours
+              </label>
+              <label>
+                <input type="checkbox" name="confirm" value="true" required /> confirm
+              </label>
+              <button type="submit">Start time-boxed run</button>
+            </Form>
           )}
-        </Form>
-        <Form ctx={ctx} action="/actions/mode" class="inline">
-          <input type="hidden" name="mode" value="continuous" />
-          <label>
-            <input type="checkbox" name="confirm" value="true" required /> I explicitly activate
-            continuous autonomous mode
-          </label>
-          <button type="submit" class="danger">
-            Continuous mode
-          </button>
-        </Form>
-      </div>
+          {allowed.includes("hours") && (
+            <Form ctx={ctx} action="/actions/mode" class="inline">
+              <input type="hidden" name="mode" value="hours" />
+              <label>
+                <input type="checkbox" name="confirm" value="true" required /> confirm
+              </label>
+              <button type="submit" disabled={config.orchestrator.operatingHours.length === 0}>
+                Operating hours
+              </button>
+              {config.orchestrator.operatingHours.length === 0 && (
+                <span class="muted"> needs orchestrator.operatingHours in the configuration</span>
+              )}
+            </Form>
+          )}
+          {allowed.includes("continuous") && (
+            <Form ctx={ctx} action="/actions/mode" class="inline">
+              <input type="hidden" name="mode" value="continuous" />
+              <label>
+                <input type="checkbox" name="confirm" value="true" required /> I explicitly activate
+                continuous autonomous mode
+              </label>
+              <button type="submit" class="danger">
+                Continuous mode
+              </button>
+            </Form>
+          )}
+        </div>
+      )}
     </>
   );
 }

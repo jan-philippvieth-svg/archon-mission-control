@@ -66,6 +66,8 @@ export function autonomySummary(model: ReadModel): { label: string; tone: string
   const s = readState(model.app.db);
   if (s.emergencyStop)
     return { label: `EMERGENCY STOP — ${s.stopReason ?? "engaged"}`, tone: "failed" };
+  if (model.app.config.access.readOnly)
+    return { label: "Read-only instance — autonomy inactive", tone: "muted" };
   switch (s.mode) {
     case "disabled":
       return { label: "Autonomy disabled", tone: "muted" };

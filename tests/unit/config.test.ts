@@ -3,10 +3,16 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ConfigError, loadSecrets, parseConfig } from "../../src/config/load.ts";
+import { configIssues } from "../../src/config/semantics.ts";
 
 describe("configuration", () => {
-  test("defaults are safe: local auth on loopback, read-only GitHub actions", () => {
+  test("defaults are safe: read-only, local auth on loopback, read-only GitHub actions", () => {
     const config = parseConfig({});
+    expect(config.access.readOnly).toBe(true);
+    expect(config.autonomy).toEqual({
+      allowedModes: ["timeboxed", "hours", "continuous"],
+      maxTimeboxHours: 24,
+    });
     expect(config.auth.mode).toBe("local");
     expect(config.server.host).toBe("127.0.0.1");
     expect(config.actions).toEqual({
@@ -60,6 +66,60 @@ describe("configuration", () => {
       githubReadToken: "synthetic-read-token",
       githubWriteToken: "synthetic-write",
     });
+  });
+});
+
+describe("semantic validation", () => {
+  const project = (codebaseId: string, realm = "private") => ({
+    codebaseId,
+    name: codebaseId,
+    workflow: "demo-implement",
+    realm,
+  });
+  const user = (role: string, realms: string[], tokenSha256 = "a".repeat(64)) => ({
+    name: `${role}-user`,
+    role,
+    realms,
+    tokenSha256,
+  });
+
+  test.each([
+    ["projects.1.codebaseId", { projects: [project("cb-a"), project("cb-a")] }],
+    ["orchestrator.timezone", { orchestrator: { timezone: "Mars/Olympus" } }],
+    [
+      "orchestrator.operatingHours.0",
+      { orchestrator: { operatingHours: [{ days: [1], start: "09:00", end: "09:00" }] } },
+    ],
+    ["archon.authHeader", { archon: { auth: "header" } }],
+  ])("refuses a configuration with an error at %s", (path, raw) => {
+    expect(() => parseConfig(raw)).toThrow(ConfigError);
+    expect(() => parseConfig(raw)).toThrow(path);
+  });
+
+  test("warns about realms, placeholder tokens and missing credentials", () => {
+    const config = parseConfig({
+      access: { readOnly: false },
+      auth: {
+        mode: "token",
+        users: [user("operator", ["private", "unused"], "0".repeat(64))],
+      },
+      archon: { auth: "cookie" },
+      actions: { createIssues: true },
+      projects: [project("cb-a", "private"), project("cb-b", "business")],
+    });
+    const { errors, warnings } = configIssues(config, {});
+    expect(errors).toEqual([]);
+    expect(warnings).toEqual([
+      'auth.users.0.realms: no project uses realm "unused"',
+      'projects: no operator in auth.users covers realm "business"',
+      'auth.users.0.tokenSha256: still the all-zero placeholder, so "operator-user" cannot sign in',
+      'archon.auth: "cookie" is configured but AMC_ARCHON_AUTH_VALUE is not set',
+      "actions: GitHub write actions are enabled but AMC_GITHUB_WRITE_TOKEN is not set",
+    ]);
+  });
+
+  test("the defaults raise no issue", () => {
+    expect(configIssues(parseConfig({}), {})).toEqual({ errors: [], warnings: [] });
   });
 });
 

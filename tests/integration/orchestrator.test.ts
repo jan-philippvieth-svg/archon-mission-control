@@ -13,7 +13,7 @@ import {
   setEmergencyStop,
   setMode,
 } from "../../src/orchestrator/state.ts";
-import { type Actor, ORCHESTRATOR } from "../../src/store/audit.ts";
+import { type Actor, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { harness, simulatedSample } from "../fixtures/harness.ts";
 
 const operator: Actor = { name: "ops", kind: "operator" };
@@ -51,6 +51,49 @@ describe("autonomy disabled (default)", () => {
     const categories = listDecisions(h.app.db, { status: "open" }).map((d) => d.category);
     expect(categories).toContain("gate");
     expect(categories).toContain("owner-died");
+  });
+});
+
+describe("read-only instance", () => {
+  test("operator actions send nothing to Archon or GitHub and are audited as refused", async () => {
+    const h = harness({
+      config: { access: { readOnly: true }, actions: { enforceDraft: true } },
+      writeToken: true,
+    });
+    const id = createItem(h, "Synthetic task");
+    const report = await h.app.orchestrator.tick();
+    expect(report.autonomy).toEqual({
+      active: false,
+      reason: "read-only instance (access.readOnly)",
+    });
+    expect(h.app.orchestrator.launchBlockers()).toContain("read-only instance (access.readOnly)");
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator),
+    ).rejects.toThrow(/read-only instance/);
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "resume", runId: "run-web-0003" }, operator),
+    ).rejects.toThrow(/read-only instance/);
+    expect(h.archonPosts()).toEqual([]);
+    expect(h.github.writes).toEqual([]);
+    expect(
+      recentAudit(h.app.db).find((e) => e.action === "archon.resume" && e.outcome === "refused"),
+    ).toBeDefined();
+    expect(() => enable(h)).toThrow(/read-only instance/);
+  });
+
+  test("the autonomy policy limits modes and the time box", () => {
+    const h = harness({
+      config: {
+        autonomy: { allowedModes: ["timeboxed"], maxTimeboxHours: 2 },
+        orchestrator: { operatingHours: [{ days: [1], start: "09:00", end: "17:00" }] },
+      },
+    });
+    expect(() =>
+      setMode(h.app.db, { mode: "hours", confirm: true }, operator, h.app.config, h.now()),
+    ).toThrow(/autonomy.allowedModes/);
+    expect(() => enable(h, 3 * 60)).toThrow(/at most 2 hours/);
+    enable(h, 2 * 60);
+    expect(readState(h.app.db).mode).toBe("timeboxed");
   });
 });
 
@@ -168,9 +211,9 @@ describe("modes", () => {
     expect(() =>
       setMode(h.app.db, { mode: "continuous", confirm: false }, operator, h.app.config, h.now()),
     ).toThrow(/confirmed/);
-    expect(() => setMode(h.app.db, { mode: "hours" }, operator, h.app.config, h.now())).toThrow(
-      /operatingHours/,
-    );
+    expect(() =>
+      setMode(h.app.db, { mode: "hours", confirm: true }, operator, h.app.config, h.now()),
+    ).toThrow(/operatingHours/);
     setMode(h.app.db, { mode: "continuous", confirm: true }, operator, h.app.config, h.now());
     setEmergencyStop(h.app.db, true, "synthetic drill", operator, h.now());
     createItem(h, "Task");
@@ -187,7 +230,10 @@ describe("modes", () => {
         },
       },
     });
-    setMode(h.app.db, { mode: "hours" }, operator, h.app.config, h.now());
+    expect(() =>
+      setMode(h.app.db, { mode: "hours", confirm: false }, operator, h.app.config, h.now()),
+    ).toThrow(/confirmed/);
+    setMode(h.app.db, { mode: "hours", confirm: true }, operator, h.app.config, h.now());
     // 2026-06-01 is a Monday, 10:00 UTC.
     expect((await h.app.orchestrator.tick()).autonomy.active).toBe(true);
     h.advance(8 * 3_600_000);

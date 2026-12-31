@@ -121,7 +121,10 @@ export function createApp(opts: AppOptions): App {
     health: () => latest,
     sampleHealth,
     start() {
-      audit(db, SYSTEM, "service.start", instanceId, "ok", { archon: config.archon.baseUrl });
+      audit(db, SYSTEM, "service.start", instanceId, "ok", {
+        archon: config.archon.baseUrl,
+        readOnly: config.access.readOnly,
+      });
       sampleHealth();
       timers.push(setInterval(() => sampleHealth(), config.health.intervalSeconds * 1000));
       const tick = () =>

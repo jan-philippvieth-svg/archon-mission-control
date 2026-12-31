@@ -1,10 +1,14 @@
 import { createApp } from "./app.ts";
 import { loadConfig, loadSecrets } from "./config/load.ts";
+import { configIssues } from "./config/semantics.ts";
 import { log } from "./log.ts";
 import { createServer } from "./web/server.ts";
 
 const config = loadConfig();
-const app = createApp({ config, secrets: loadSecrets() });
+const secrets = loadSecrets();
+for (const warning of configIssues(config, secrets).warnings)
+  log.warn("configuration warning", { warning });
+const app = createApp({ config, secrets });
 const web = createServer(app);
 const server = Bun.serve({
   hostname: config.server.host,

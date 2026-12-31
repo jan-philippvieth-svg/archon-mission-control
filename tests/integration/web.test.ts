@@ -192,6 +192,37 @@ describe("operator surfaces say what holds", () => {
   });
 });
 
+describe("read-only instance", () => {
+  test("every page says why nothing is written, and the operator view offers no activation", async () => {
+    const { h, web } = setup({ ...tokenAuth, access: { readOnly: true } });
+    await h.app.orchestrator.tick();
+    const viewer = new Browser(web);
+    await viewer.login(TOKENS.viewer);
+    expect(await (await viewer.get("/")).text()).toContain(
+      "Read-only: Mission Control sends nothing to Archon or GitHub — writes are off in the configuration (access.readOnly)",
+    );
+
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const operator = await (await ops.get("/operator")).text();
+    expect(operator).toContain("autonomy stays disabled until access.readOnly is turned off");
+    expect(operator).not.toContain("Start time-boxed run");
+    const res = await ops.post("/actions/mode", {
+      csrf: await ops.csrf("/operator"),
+      mode: "continuous",
+      confirm: "true",
+      back: "/operator",
+    });
+    expect(flash(res)).toContain("read-only instance");
+  });
+
+  test("no banner when writes are allowed and Archon is tested", async () => {
+    const { h, web } = setup();
+    await h.app.orchestrator.tick();
+    expect(await (await new Browser(web).get("/")).text()).not.toContain("Read-only:");
+  });
+});
+
 describe("authentication and roles", () => {
   test("token mode sends anonymous visitors to the login page and refuses unknown tokens", async () => {
     const { web } = setup(tokenAuth);

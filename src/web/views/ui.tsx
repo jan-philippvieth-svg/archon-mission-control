@@ -1,5 +1,6 @@
 import type { Child, PropsWithChildren } from "hono/jsx";
 import { atLeast, type Role, type User } from "../auth.ts";
+import { readState } from "../../orchestrator/state.ts";
 import type { ReadModel, Sourced } from "../data.ts";
 
 export interface PageContext {
@@ -25,8 +26,25 @@ const NAV: Array<{ href: string; label: string; role: Role }> = [
   { href: "/activity", label: "Activity", role: "viewer" },
 ];
 
+/** Why Mission Control sends no write to Archon or GitHub right now; empty when it may. */
+export function writeBlockers(model: ReadModel): string[] {
+  const reasons: string[] = [];
+  if (model.app.config.access.readOnly)
+    reasons.push("writes are off in the configuration (access.readOnly)");
+  const compat = model.compat().data;
+  if (compat && !compat.reachable) reasons.push("Archon is unreachable");
+  else if (compat && !compat.actionsAllowed)
+    reasons.push(
+      `Archon ${compat.version ?? "(version not reported)"} is untested and not acknowledged by an operator`,
+    );
+  const state = readState(model.app.db);
+  if (state.emergencyStop) reasons.push(`emergency stop: ${state.stopReason ?? "engaged"}`);
+  return reasons;
+}
+
 export function Layout(props: PropsWithChildren<{ ctx: PageContext; title: string }>) {
   const { ctx } = props;
+  const blockers = writeBlockers(ctx.model);
   return (
     <html lang="en">
       <head>
@@ -40,6 +58,11 @@ export function Layout(props: PropsWithChildren<{ ctx: PageContext; title: strin
         {ctx.demo && (
           <div class="demo-banner" role="note">
             SYNTHETIC DEMO DATA — mock Archon and mock GitHub, no real projects
+          </div>
+        )}
+        {blockers.length > 0 && (
+          <div class="read-only-banner" role="note">
+            Read-only: Mission Control sends nothing to Archon or GitHub — {blockers.join("; ")}
           </div>
         )}
         <header class="top">

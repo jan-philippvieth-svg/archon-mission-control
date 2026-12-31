@@ -53,23 +53,35 @@ export function readState(db: Db): OrchestratorState {
 export type ModeRequest =
   | { mode: "disabled" }
   | { mode: "timeboxed"; until: string }
-  | { mode: "hours" }
+  | { mode: "hours"; confirm: boolean }
   | { mode: "continuous"; confirm: boolean };
 
+export const READ_ONLY_REASON = "read-only instance (access.readOnly)";
+
 export function setMode(db: Db, req: ModeRequest, actor: Actor, config: Config, now: number): void {
+  if (req.mode !== "disabled") {
+    if (config.access.readOnly)
+      throw new StateError(`${READ_ONLY_REASON}: autonomy cannot be enabled`);
+    if (!config.autonomy.allowedModes.includes(req.mode))
+      throw new StateError(`${req.mode} mode is not allowed by autonomy.allowedModes`);
+  }
   if (req.mode === "timeboxed") {
     const until = Date.parse(req.until);
+    const maxHours = config.autonomy.maxTimeboxHours;
     if (!Number.isFinite(until) || until <= now)
       throw new StateError("a time-boxed run needs an end time in the future");
-    if (until - now > 24 * 3_600_000)
+    if (until - now > maxHours * 3_600_000)
       throw new StateError(
-        "a time-boxed run lasts at most 24 hours; use operating hours or continuous mode",
+        `a time-boxed run lasts at most ${maxHours} hours (autonomy.maxTimeboxHours); use operating hours or continuous mode`,
       );
   }
   if (req.mode === "hours" && config.orchestrator.operatingHours.length === 0) {
     throw new StateError(
       "operating-hours mode needs orchestrator.operatingHours in the configuration",
     );
+  }
+  if (req.mode === "hours" && !req.confirm) {
+    throw new StateError("operating-hours mode must be confirmed explicitly");
   }
   if (req.mode === "continuous" && !req.confirm) {
     throw new StateError("continuous mode must be confirmed explicitly");
@@ -146,6 +158,7 @@ export function autonomyActive(
   config: Config,
   now: number,
 ): { active: boolean; reason: string } {
+  if (config.access.readOnly) return { active: false, reason: READ_ONLY_REASON };
   const s = readState(db);
   if (s.emergencyStop)
     return { active: false, reason: `emergency stop: ${s.stopReason ?? "engaged"}` };
