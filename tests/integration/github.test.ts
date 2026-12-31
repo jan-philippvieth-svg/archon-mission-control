@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
-import { GitHubClient, WRITE_ALLOWLIST } from "../../src/github/client.ts";
+import { GitHubClient, GitHubError, WRITE_ALLOWLIST } from "../../src/github/client.ts";
 import { planDraftActions, rewriteClosingKeywords } from "../../src/github/draft-guard.ts";
 
 const policy = {
@@ -34,7 +34,7 @@ describe("GitHub client", () => {
     expect(checks.map((c) => c.conclusion)).toEqual(["success", "failure"]);
   });
 
-  test("the client contains no merge, ready, release, deployment or dispatch call", () => {
+  test("the client contains no merge, ready, release, deployment, dispatch, re-run or cancel call", () => {
     const source = readFileSync(join(import.meta.dir, "../../src/github/client.ts"), "utf8");
     for (const forbidden of [
       /\/merge\b/,
@@ -42,6 +42,8 @@ describe("GitHub client", () => {
       /\/releases\b/,
       /\/deployments\b/,
       /\/dispatches\b/,
+      /\/rerun/,
+      /\/cancel\b/,
     ]) {
       expect(source).not.toMatch(forbidden);
     }
@@ -57,6 +59,79 @@ describe("GitHub client", () => {
     const writer = github("synthetic-write");
     await writer.client.updatePullBody("demo-org/demo-web", 17, "Refs #8");
     expect(writer.mock.writes[0]?.token).toBe("synthetic-write");
+  });
+});
+
+describe("GitHub limits", () => {
+  async function failure(client: GitHubClient): Promise<GitHubError> {
+    try {
+      await client.workflowRuns("demo-org/demo-api", {});
+    } catch (err) {
+      if (err instanceof GitHubError) return err;
+    }
+    throw new Error("expected a GitHubError");
+  }
+
+  test("every response's rate-limit headers are kept", async () => {
+    const { client, mock } = github();
+    await client.openPulls("demo-org/demo-api");
+    expect(client.lastRateLimit).toMatchObject({
+      limit: 5000,
+      remaining: 4900,
+      resetAt: new Date(mock.rateLimit.reset * 1000).toISOString(),
+    });
+  });
+
+  test("a 403 with no requests remaining is rate-limited and carries the reset", async () => {
+    const { client, mock } = github();
+    mock.rateLimit.remaining = 0;
+    mock.failures.push({ path: /\/actions\/runs$/, status: 403 });
+    const err = await failure(client);
+    expect(err.rateLimited).toBe(true);
+    expect(err.rateLimit?.resetAt).toBe(new Date(mock.rateLimit.reset * 1000).toISOString());
+  });
+
+  test("a 429 with retry-after is rate-limited; a plain 403 is not", async () => {
+    const limited = github();
+    limited.mock.failures.push({
+      path: /\/actions\/runs$/,
+      status: 429,
+      headers: { "retry-after": "60" },
+    });
+    const err = await failure(limited.client);
+    expect(err.rateLimited).toBe(true);
+    expect(err.rateLimit?.retryAfterSeconds).toBe(60);
+
+    const forbidden = github();
+    forbidden.mock.failures.push({ path: /\/actions\/runs$/, status: 403 });
+    expect((await failure(forbidden.client)).rateLimited).toBe(false);
+  });
+
+  test("usage endpoints that answer 404, 403 or 410 throw with that status", async () => {
+    for (const status of [404, 403, 410]) {
+      const { client, mock } = github();
+      if (status !== 404) mock.failures.push({ path: /\/settings\/billing\/usage$/, status });
+      const err = await client.billingUsage("demo-org", "Organization", 2026, 6).catch((e) => e);
+      expect(err).toBeInstanceOf(GitHubError);
+      expect((err as GitHubError).status).toBe(status);
+    }
+  });
+
+  test("Actions reads parse runs, jobs, annotations and workflow files", async () => {
+    const { client, mock } = github();
+    const { workflow_runs } = await client.workflowRuns("demo-org/demo-api", {
+      headSha: "41".padStart(40, "a"),
+    });
+    expect(workflow_runs).toHaveLength(1);
+    const jobs = await client.runJobs("demo-org/demo-api", workflow_runs[0]?.id ?? 0);
+    const e2e = jobs.find((j) => j.name === "e2e");
+    expect(e2e?.started_at).toBeNull();
+    const annotations = await client.checkRunAnnotations("demo-org/demo-api", e2e?.id ?? 0);
+    expect(annotations[0]?.message).toContain("spending limit");
+    expect(
+      await client.workflowFile("demo-org/demo-api", ".github/workflows/ci.yml", "main"),
+    ).toContain("pull_request:");
+    expect(mock.writes).toEqual([]);
   });
 });
 

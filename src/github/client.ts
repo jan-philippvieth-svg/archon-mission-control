@@ -1,11 +1,44 @@
 import { z } from "zod";
 
+/** GitHub's `x-ratelimit-*` and `retry-after` headers of one response. */
+export interface RateLimit {
+  limit: number | null;
+  remaining: number | null;
+  resetAt: string | null;
+  resource: string | null;
+  retryAfterSeconds: number | null;
+}
+
+function rateLimitOf(headers: Headers): RateLimit | null {
+  const num = (name: string) => {
+    const v = headers.get(name);
+    return v === null || v.trim() === "" || !Number.isFinite(Number(v)) ? null : Number(v);
+  };
+  const reset = num("x-ratelimit-reset");
+  const limit: RateLimit = {
+    limit: num("x-ratelimit-limit"),
+    remaining: num("x-ratelimit-remaining"),
+    resetAt: reset === null ? null : new Date(reset * 1000).toISOString(),
+    resource: headers.get("x-ratelimit-resource"),
+    retryAfterSeconds: num("retry-after"),
+  };
+  return Object.values(limit).every((v) => v === null) ? null : limit;
+}
+
 export class GitHubError extends Error {
   constructor(
     message: string,
     readonly status: number | null,
+    readonly rateLimit: RateLimit | null = null,
   ) {
     super(message);
+  }
+
+  /** GitHub answers a primary or secondary rate limit with 429, or 403 plus these headers. */
+  get rateLimited(): boolean {
+    if (this.status === 429) return true;
+    if (this.status !== 403 || !this.rateLimit) return false;
+    return this.rateLimit.remaining === 0 || this.rateLimit.retryAfterSeconds !== null;
   }
 }
 
@@ -56,6 +89,7 @@ const checkRunsSchema = z.looseObject({
       status: z.string(),
       conclusion: z.string().nullable(),
       html_url: z.string().nullable().optional(),
+      started_at: z.string().nullable().optional(),
     }),
   ),
 });
@@ -69,6 +103,107 @@ const milestoneSchema = z.looseObject({
   due_on: z.string().nullable(),
 });
 export type Milestone = z.infer<typeof milestoneSchema>;
+
+const repositorySchema = z.looseObject({
+  private: z.boolean(),
+  visibility: z.string().optional(),
+  default_branch: z.string(),
+  html_url: z.string(),
+  owner: z.looseObject({ login: z.string(), type: z.string() }),
+});
+export type Repository = z.infer<typeof repositorySchema>;
+
+const workflowsSchema = z.looseObject({
+  workflows: z.array(
+    z.looseObject({ id: z.number(), name: z.string(), path: z.string(), state: z.string() }),
+  ),
+});
+export type Workflow = z.infer<typeof workflowsSchema>["workflows"][number];
+
+const workflowRunSchema = z.looseObject({
+  id: z.number(),
+  name: z.string().nullable().optional(),
+  workflow_id: z.number(),
+  path: z.string(),
+  head_sha: z.string(),
+  head_branch: z.string().nullable(),
+  event: z.string(),
+  status: z.string().nullable(),
+  conclusion: z.string().nullable(),
+  run_attempt: z.number().default(1),
+  created_at: z.string(),
+  updated_at: z.string(),
+  run_started_at: z.string().nullable().optional(),
+  html_url: z.string(),
+});
+export type WorkflowRun = z.infer<typeof workflowRunSchema>;
+
+const workflowRunsSchema = z.looseObject({
+  total_count: z.number(),
+  workflow_runs: z.array(workflowRunSchema),
+});
+
+const jobsSchema = z.looseObject({
+  jobs: z.array(
+    z.looseObject({
+      id: z.number(),
+      run_id: z.number(),
+      name: z.string(),
+      status: z.string(),
+      conclusion: z.string().nullable(),
+      started_at: z.string().nullable(),
+      completed_at: z.string().nullable(),
+      labels: z.array(z.string()).default([]),
+      html_url: z.string().nullable(),
+    }),
+  ),
+});
+export type Job = z.infer<typeof jobsSchema>["jobs"][number];
+
+const annotationSchema = z.looseObject({
+  message: z.string(),
+  title: z.string().nullable().optional(),
+  annotation_level: z.string().nullable().optional(),
+});
+export type Annotation = z.infer<typeof annotationSchema>;
+
+const contentSchema = z.looseObject({ content: z.string(), encoding: z.literal("base64") });
+
+/** Field names from GitHub's enhanced billing platform usage report. */
+const billingUsageSchema = z.looseObject({
+  usageItems: z.array(
+    z.looseObject({
+      date: z.string(),
+      product: z.string(),
+      sku: z.string(),
+      quantity: z.number(),
+      unitType: z.string(),
+      grossAmount: z.number(),
+      discountAmount: z.number(),
+      netAmount: z.number(),
+      repositoryName: z.string().nullable().optional(),
+    }),
+  ),
+});
+export type BillingUsageItem = z.infer<typeof billingUsageSchema>["usageItems"][number];
+
+const budgetsSchema = z.looseObject({
+  budgets: z.array(
+    z.looseObject({
+      budget_amount: z.number().optional(),
+      budget_scope: z.string().optional(),
+      budget_product_sku: z.string().optional(),
+      prevent_further_usage: z.boolean().optional(),
+    }),
+  ),
+});
+export type Budget = z.infer<typeof budgetsSchema>["budgets"][number];
+
+const rateLimitSchema = z.looseObject({
+  resources: z.looseObject({
+    core: z.looseObject({ limit: z.number(), remaining: z.number(), reset: z.number() }),
+  }),
+});
 
 /**
  * Every write Mission Control can perform. Merge, ready-for-review, releases,
@@ -97,6 +232,8 @@ export interface GitHubClientOptions {
 
 export class GitHubClient {
   private readonly fetchImpl: typeof fetch;
+  /** Rate-limit headers of the latest response that carried any. */
+  lastRateLimit: RateLimit | null = null;
 
   constructor(private readonly opts: GitHubClientOptions) {
     this.fetchImpl = opts.fetch ?? fetch;
@@ -132,8 +269,14 @@ export class GitHubClient {
       throw new GitHubError(`GitHub unreachable: ${(err as Error).message}`, null);
     }
     const text = await res.text();
+    const rateLimit = rateLimitOf(res.headers);
+    if (rateLimit) this.lastRateLimit = rateLimit;
     if (!res.ok)
-      throw new GitHubError(`${method} ${path} → ${res.status}: ${text.slice(0, 300)}`, res.status);
+      throw new GitHubError(
+        `${method} ${path} → ${res.status}: ${text.slice(0, 300)}`,
+        res.status,
+        rateLimit,
+      );
     return text ? JSON.parse(text) : null;
   }
 
@@ -187,6 +330,79 @@ export class GitHubClient {
 
   milestones(repo: string) {
     return this.read(`/repos/${repo}/milestones?state=open`, milestoneSchema.array());
+  }
+
+  repository(repo: string) {
+    return this.read(`/repos/${repo}`, repositorySchema);
+  }
+
+  async workflows(repo: string): Promise<Workflow[]> {
+    return (await this.read(`/repos/${repo}/actions/workflows?per_page=100`, workflowsSchema))
+      .workflows;
+  }
+
+  workflowRuns(repo: string, query: { headSha?: string; createdSince?: string; perPage?: number }) {
+    const params = new URLSearchParams({ per_page: String(query.perPage ?? 50) });
+    if (query.headSha) params.set("head_sha", query.headSha);
+    if (query.createdSince) params.set("created", `>=${query.createdSince}`);
+    return this.read(`/repos/${repo}/actions/runs?${params}`, workflowRunsSchema);
+  }
+
+  async runJobs(repo: string, runId: number): Promise<Job[]> {
+    return (await this.read(`/repos/${repo}/actions/runs/${runId}/jobs?per_page=100`, jobsSchema))
+      .jobs;
+  }
+
+  /** An Actions job's id is also its check run's id. */
+  checkRunAnnotations(repo: string, checkRunId: number) {
+    return this.read(
+      `/repos/${repo}/check-runs/${checkRunId}/annotations?per_page=50`,
+      annotationSchema.array(),
+    );
+  }
+
+  async workflowFile(repo: string, path: string, ref: string): Promise<string> {
+    const file = await this.read(
+      `/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${encodeURIComponent(ref)}`,
+      contentSchema,
+    );
+    return Buffer.from(file.content, "base64").toString("utf8");
+  }
+
+  async billingUsage(
+    owner: string,
+    ownerType: string,
+    year: number,
+    month: number,
+  ): Promise<BillingUsageItem[]> {
+    const scope = ownerType === "Organization" ? "organizations" : "users";
+    return (
+      await this.read(
+        `/${scope}/${encodeURIComponent(owner)}/settings/billing/usage?year=${year}&month=${month}`,
+        billingUsageSchema,
+      )
+    ).usageItems;
+  }
+
+  async orgBudgets(org: string): Promise<Budget[]> {
+    return (
+      await this.read(
+        `/organizations/${encodeURIComponent(org)}/settings/billing/budgets`,
+        budgetsSchema,
+      )
+    ).budgets;
+  }
+
+  /** Free of charge against the rate limit itself. */
+  async rateLimit(): Promise<RateLimit> {
+    const core = (await this.read("/rate_limit", rateLimitSchema)).resources.core;
+    return {
+      limit: core.limit,
+      remaining: core.remaining,
+      resetAt: new Date(core.reset * 1000).toISOString(),
+      resource: "core",
+      retryAfterSeconds: null,
+    };
   }
 
   async convertToDraft(pullNodeId: string): Promise<void> {

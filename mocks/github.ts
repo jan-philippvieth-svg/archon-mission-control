@@ -1,13 +1,129 @@
 // A mock of the GitHub REST/GraphQL endpoints Mission Control reads and writes, on SYNTHETIC
 // DEMO DATA. Writes are recorded so tests can assert what was (and was not) attempted.
-import { Hono } from "hono";
+import { type Context, Hono } from "hono";
 
 export interface MockGitHub {
   app: Hono;
   writes: Array<{ method: string; path: string; body: unknown; token: string | null }>;
+  /** Every request received, reads included. */
+  requests: Array<{ method: string; path: string }>;
   pulls: Map<string, SyntheticPull[]>;
+  ci: MockActions;
+  /** Answers matching requests with this status instead of the route, until removed. */
+  failures: Array<{
+    path: RegExp;
+    status: number;
+    headers?: Record<string, string>;
+    body?: unknown;
+  }>;
+  rateLimit: { limit: number; remaining: number; reset: number };
   reset(): void;
 }
+
+export interface MockJobSpec {
+  name: string;
+  conclusion: string | null;
+  status?: string;
+  minutes?: number;
+  labels?: string[];
+  annotations?: string[];
+  /** Defaults to true for a completed job without annotations, as a refused job never starts. */
+  started?: boolean;
+}
+
+export interface MockRunSpec {
+  repo: string;
+  sha: string;
+  branch: string;
+  event?: string;
+  path?: string;
+  /** Minutes before now the run was created. */
+  ago?: number;
+  jobs: MockJobSpec[];
+}
+
+interface MockJob {
+  id: number;
+  run_id: number;
+  name: string;
+  status: string;
+  conclusion: string | null;
+  started_at: string | null;
+  completed_at: string | null;
+  labels: string[];
+  html_url: string;
+}
+
+interface MockRun {
+  repo: string;
+  id: number;
+  name: string;
+  workflow_id: number;
+  path: string;
+  head_sha: string;
+  head_branch: string;
+  event: string;
+  status: string;
+  conclusion: string | null;
+  run_attempt: number;
+  created_at: string;
+  updated_at: string;
+  run_started_at: string;
+  html_url: string;
+}
+
+export interface MockActions {
+  repos: Record<string, { private: boolean; visibility: string; ownerType: string }>;
+  /** Workflow file contents by `repo:path`. */
+  files: Record<string, string>;
+  runs: MockRun[];
+  jobs: MockJob[];
+  annotations: Map<number, Array<{ message: string; title: string; annotation_level: string }>>;
+  /** Billing usage items by owner; an owner without an entry answers 404. */
+  usage: Record<string, unknown[]>;
+  budgets: Record<string, unknown[]>;
+  addRun(spec: MockRunSpec): number;
+  /** Re-runs a run in place, as GitHub does: same id, next attempt, new jobs. */
+  rerun(runId: number, jobs: MockJobSpec[]): void;
+}
+
+/** GitHub's annotation on a job refused for billing reasons. */
+export const BILLING_REFUSAL =
+  "The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings";
+
+/** The shape of this repository's own CI before it gained job-level docs-only skipping. */
+export const SYNTHETIC_WORKFLOW = `name: CI
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      suite:
+        description: Test suite
+        default: full
+concurrency:
+  group: ci-\${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bun install --frozen-lockfile
+      - run: bun run lint
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bun install --frozen-lockfile
+      - run: bun run test
+  e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: bun install --frozen-lockfile
+      - run: bun run test:e2e
+`;
 
 interface SyntheticPull {
   number: number;
@@ -24,6 +140,9 @@ interface SyntheticPull {
 }
 
 const REPOS = ["demo-org/demo-api", "demo-org/demo-web", "demo-org/demo-docs"];
+
+/** The head SHA of a seeded pull request. */
+export const pullSha = (n: number) => `${n}`.padStart(40, "a");
 
 function seedPulls(now: number): Map<string, SyntheticPull[]> {
   const iso = (m: number) => new Date(now - m * 60_000).toISOString();
@@ -44,7 +163,7 @@ function seedPulls(now: number): Map<string, SyntheticPull[]> {
     state: "open",
     body,
     updated_at: iso(ago),
-    head: { ref, sha: `${n}`.padStart(40, "a") },
+    head: { ref, sha: pullSha(n) },
     base: { ref: "main" },
     user: { login: "demo-bot" },
   });
@@ -81,19 +200,183 @@ function seedPulls(now: number): Map<string, SyntheticPull[]> {
   ]);
 }
 
+function createActions(now: () => number): MockActions {
+  let seq = 9000;
+  const iso = (m: number) => new Date(now() - m * 60_000).toISOString();
+  const jobsFor = (run: MockRun, specs: MockJobSpec[], ago: number) =>
+    specs.map((j): MockJob => {
+      const id = ++seq;
+      if (j.annotations)
+        actions.annotations.set(
+          id,
+          j.annotations.map((message) => ({ message, title: "", annotation_level: "failure" })),
+        );
+      const ran = j.started ?? (j.conclusion !== null && !j.annotations);
+      const started = ran ? iso(ago) : null;
+      return {
+        id,
+        run_id: run.id,
+        name: j.name,
+        status: j.status ?? (j.conclusion === null ? "queued" : "completed"),
+        conclusion: j.conclusion,
+        started_at: started,
+        completed_at:
+          j.conclusion === null ? null : started ? iso(ago - (j.minutes ?? 1)) : iso(ago),
+        labels: j.labels ?? ["ubuntu-latest"],
+        html_url: `https://github.com/${run.repo}/actions/runs/${run.id}/job/${id}`,
+      };
+    });
+  const conclusionOf = (jobs: MockJob[]) =>
+    jobs.some((j) => j.conclusion === null)
+      ? null
+      : jobs.every((j) => ["success", "skipped"].includes(j.conclusion ?? ""))
+        ? "success"
+        : "failure";
+  const actions: MockActions = {
+    repos: {
+      "demo-org/demo-api": { private: true, visibility: "private", ownerType: "Organization" },
+      "demo-org/demo-web": { private: false, visibility: "public", ownerType: "Organization" },
+      "demo-org/demo-docs": { private: true, visibility: "private", ownerType: "Organization" },
+    },
+    files: Object.fromEntries(
+      REPOS.map((r) => [`${r}:.github/workflows/ci.yml`, SYNTHETIC_WORKFLOW]),
+    ),
+    runs: [],
+    jobs: [],
+    annotations: new Map(),
+    usage: {},
+    budgets: {},
+    addRun(spec) {
+      const ago = spec.ago ?? 30;
+      const id = ++seq;
+      const path = spec.path ?? ".github/workflows/ci.yml";
+      const run: MockRun = {
+        repo: spec.repo,
+        id,
+        name: "CI",
+        workflow_id: 100 + REPOS.indexOf(spec.repo),
+        path,
+        head_sha: spec.sha,
+        head_branch: spec.branch,
+        event: spec.event ?? "pull_request",
+        status: "completed",
+        conclusion: null,
+        run_attempt: 1,
+        created_at: iso(ago),
+        updated_at: iso(ago - 1),
+        run_started_at: iso(ago),
+        html_url: `https://github.com/${spec.repo}/actions/runs/${id}`,
+      };
+      const jobs = jobsFor(run, spec.jobs, ago);
+      run.conclusion = conclusionOf(jobs);
+      run.status = run.conclusion === null ? "in_progress" : "completed";
+      actions.runs.push(run);
+      actions.jobs.push(...jobs);
+      return id;
+    },
+    rerun(runId, specs) {
+      const run = actions.runs.find((r) => r.id === runId);
+      if (!run) throw new Error(`no run ${runId}`);
+      actions.jobs = actions.jobs.filter((j) => j.run_id !== runId);
+      const jobs = jobsFor(run, specs, 5);
+      actions.jobs.push(...jobs);
+      run.run_attempt++;
+      run.conclusion = conclusionOf(jobs);
+      run.status = run.conclusion === null ? "in_progress" : "completed";
+      run.updated_at = iso(0);
+    },
+  };
+  return actions;
+}
+
+/** Earlier passing runs for the forecasts, and a run on demo-api#41 refused for billing. */
+function seedActions(actions: MockActions): void {
+  const green = (minutes: number): MockJobSpec[] => [
+    { name: "lint", conclusion: "success", minutes: 1 },
+    { name: "test", conclusion: "success", minutes },
+    { name: "e2e", conclusion: "success", minutes: minutes + 2 },
+  ];
+  for (const [i, repo] of REPOS.entries()) {
+    for (const ago of [60 * 30, 60 * 20, 60 * 8, 60 * 3]) {
+      actions.addRun({
+        repo,
+        sha: `${i}${ago}`.padEnd(40, "e"),
+        branch: "main",
+        event: "push",
+        ago,
+        jobs: green(4 + i),
+      });
+    }
+  }
+  actions.addRun({
+    repo: "demo-org/demo-api",
+    sha: pullSha(41),
+    branch: "archon/task-validate-headers",
+    ago: 90,
+    jobs: [
+      { name: "lint", conclusion: "success", minutes: 1 },
+      { name: "test", conclusion: "success", minutes: 4 },
+      { name: "e2e", conclusion: "failure", annotations: [BILLING_REFUSAL] },
+    ],
+  });
+}
+
+function freshActions(now: () => number): MockActions {
+  const actions = createActions(now);
+  seedActions(actions);
+  return actions;
+}
+
+const freshRateLimit = (now: number) => ({
+  limit: 5000,
+  remaining: 4900,
+  reset: Math.floor(now / 1000) + 3600,
+});
+
 export function createMockGitHub(now: () => number = Date.now): MockGitHub {
   const state: MockGitHub = {
     app: new Hono(),
     writes: [],
+    requests: [],
     pulls: seedPulls(now()),
+    ci: freshActions(now),
+    failures: [],
+    rateLimit: freshRateLimit(now()),
     reset() {
       state.writes.length = 0;
+      state.requests.length = 0;
+      state.failures.length = 0;
       state.pulls = seedPulls(now());
+      state.ci = freshActions(now);
+      state.rateLimit = freshRateLimit(now());
       issueSeq = 100;
     },
   };
   let issueSeq = 100;
   const app = state.app;
+
+  app.use("*", async (c, next) => {
+    if (!c.req.path.startsWith("/__mock"))
+      state.requests.push({ method: c.req.method, path: c.req.path });
+    const failure = state.failures.find((f) => f.path.test(c.req.path));
+    const rate = {
+      "x-ratelimit-limit": String(state.rateLimit.limit),
+      "x-ratelimit-remaining": String(state.rateLimit.remaining),
+      "x-ratelimit-reset": String(state.rateLimit.reset),
+      "x-ratelimit-resource": "core",
+    };
+    if (failure)
+      return c.json(
+        failure.body ?? { message: `synthetic ${failure.status}` },
+        failure.status as 403,
+        {
+          ...rate,
+          ...failure.headers,
+        },
+      );
+    await next();
+    for (const [k, v] of Object.entries(rate)) c.res.headers.set(k, v);
+  });
   const repoOf = (c: { req: { param: (k: string) => string } }) =>
     `${c.req.param("owner")}/${c.req.param("repo")}`;
   const iso = (m: number) => new Date(now() - m * 60_000).toISOString();
@@ -144,6 +427,16 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
   app.get("/repos/:owner/:repo/commits/:sha/check-runs", (c) => {
     const repo = repoOf(c);
     const failing = repo.endsWith("demo-web");
+    const refused = repo.endsWith("demo-api")
+      ? [
+          {
+            name: "e2e",
+            status: "completed",
+            conclusion: "failure",
+            html_url: `https://github.com/${repo}/actions/runs/3`,
+          },
+        ]
+      : [];
     return c.json({
       check_runs: [
         {
@@ -158,9 +451,80 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
           conclusion: failing ? "failure" : null,
           html_url: `https://github.com/${repo}/actions/runs/2`,
         },
+        ...refused,
       ],
     });
   });
+  app.get("/repos/:owner/:repo", (c) => {
+    const repo = repoOf(c);
+    const meta = state.ci.repos[repo];
+    if (!meta) return c.json({ message: "Not Found" }, 404);
+    return c.json({
+      private: meta.private,
+      visibility: meta.visibility,
+      default_branch: "main",
+      html_url: `https://github.com/${repo}`,
+      owner: { login: c.req.param("owner"), type: meta.ownerType },
+    });
+  });
+  app.get("/repos/:owner/:repo/actions/workflows", (c) => {
+    const repo = repoOf(c);
+    return c.json({
+      total_count: 1,
+      workflows: [
+        {
+          id: 100 + REPOS.indexOf(repo),
+          name: "CI",
+          path: ".github/workflows/ci.yml",
+          state: "active",
+        },
+      ],
+    });
+  });
+  app.get("/repos/:owner/:repo/actions/runs", (c) => {
+    const repo = repoOf(c);
+    const q = c.req.query();
+    const since = q.created?.startsWith(">=") ? q.created.slice(2) : null;
+    const runs = state.ci.runs
+      .filter(
+        (r) =>
+          r.repo === repo &&
+          (!q.head_sha || r.head_sha === q.head_sha) &&
+          (!since || r.created_at >= since),
+      )
+      .sort((a, b) => b.created_at.localeCompare(a.created_at) || b.id - a.id);
+    return c.json({
+      total_count: runs.length,
+      workflow_runs: runs.slice(0, Number(q.per_page ?? 30)).map(({ repo: _r, ...r }) => r),
+    });
+  });
+  app.get("/repos/:owner/:repo/actions/runs/:id/jobs", (c) => {
+    const jobs = state.ci.jobs.filter((j) => j.run_id === Number(c.req.param("id")));
+    return c.json({ total_count: jobs.length, jobs });
+  });
+  app.get("/repos/:owner/:repo/check-runs/:id/annotations", (c) =>
+    c.json(state.ci.annotations.get(Number(c.req.param("id"))) ?? []),
+  );
+  app.get("/repos/:owner/:repo/contents/*", (c) => {
+    const prefix = `/repos/${repoOf(c)}/contents/`;
+    const path = decodeURIComponent(c.req.path.slice(prefix.length));
+    const text = state.ci.files[`${repoOf(c)}:${path}`];
+    if (text === undefined) return c.json({ message: "Not Found" }, 404);
+    return c.json({ content: Buffer.from(text).toString("base64"), encoding: "base64" });
+  });
+  const usage = (c: Context) => {
+    const items = state.ci.usage[c.req.param("owner") ?? ""];
+    return items ? c.json({ usageItems: items }) : c.json({ message: "Not Found" }, 404);
+  };
+  app.get("/organizations/:owner/settings/billing/usage", usage);
+  app.get("/users/:owner/settings/billing/usage", usage);
+  app.get("/organizations/:owner/settings/billing/budgets", (c) => {
+    const budgets = state.ci.budgets[c.req.param("owner")];
+    return budgets ? c.json({ budgets }) : c.json({ message: "Not Found" }, 404);
+  });
+  app.get("/rate_limit", (c) =>
+    c.json({ resources: { core: state.rateLimit }, rate: state.rateLimit }),
+  );
   app.get("/repos/:owner/:repo/milestones", (c) =>
     c.json([
       {
