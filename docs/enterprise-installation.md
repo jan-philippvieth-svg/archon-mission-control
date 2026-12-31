@@ -248,7 +248,8 @@ Two keys, held by different people where possible:
    hours, at most `autonomy.maxTimeboxHours`), watch the Decisions and Activity views, and only
    then consider operating hours. Every change is audited (`mode.set`, `mode.expired`).
 
-To back out: the emergency stop blocks every Archon action immediately; setting the mode to
+To back out: the emergency stop halts launches and Draft enforcement immediately (operator
+answers on Decisions still go through); setting the mode to
 disabled stops new work; reverting the configuration to `access.readOnly: true` removes the
 ability altogether. None of these stops runs already in Archon — "Cancel launched runs" is a
 separate, confirmed step.
