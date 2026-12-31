@@ -11,6 +11,15 @@ const resourceEstimate = z.object({
 export const taskClasses = ["light", "medium", "heavy"] as const;
 export type TaskClass = (typeof taskClasses)[number];
 
+const octet = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const ipv4Cidr = z
+  .string()
+  .regex(
+    new RegExp(`^${octet}(\\.${octet}){3}(/(3[0-2]|[12]?\\d))?$`),
+    "an IPv4 address or CIDR, e.g. 127.0.0.1/32",
+  )
+  .refine((v) => !v.endsWith("/0"), "/0 would trust every peer");
+
 const realm = z.string().regex(/^[a-z][a-z0-9-]*$/, "realm names are lower-case slugs");
 
 const projectConfig = z.object({
@@ -66,6 +75,8 @@ export const configSchema = z.object({
       port: z.number().int().min(1).max(65535).default(4310),
       /** Shown on every page when the instance runs on synthetic data. */
       demoBanner: z.boolean().default(false),
+      /** Peers whose `X-Forwarded-Proto` is believed; it decides only the session cookie's `Secure` flag and name. */
+      trustedProxies: z.array(ipv4Cidr).default([]),
     })
     .prefault({}),
   dataDir: z.string().default("./data"),

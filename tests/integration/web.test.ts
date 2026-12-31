@@ -336,6 +336,85 @@ describe("authentication and roles", () => {
     expect(rows.map((r) => r.token_sha256)).toEqual([sha256Hex(session)]);
   });
 
+  describe("the session cookie is Secure exactly when the browser uses HTTPS", () => {
+    const PUBLIC_URL = "https://mission-control.example.com";
+    const PROXY = "198.51.100.7";
+
+    function server(config: Record<string, unknown>, peer: string) {
+      const h = harness({ config: { ...tokenAuth, ...config } });
+      return createServer(h.app, { remoteAddress: () => peer });
+    }
+
+    async function signIn(web: Web, url: string, headers: Record<string, string> = {}) {
+      const res = await web.request(url, {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", ...headers },
+        body: new URLSearchParams({ token: TOKENS.operator }).toString(),
+      });
+      expect(res.status).toBe(303);
+      const header = res.headers.get("set-cookie") ?? "";
+      return { header, pair: header.split(";")[0] ?? "", attrs: header.split("; ").slice(1) };
+    }
+
+    const signedIn = async (web: Web, url: string, cookie: string, headers = {}) =>
+      (await web.request(url, { headers: { cookie, ...headers } })).status === 200;
+
+    test("loopback HTTP: plain cookie, not Secure", async () => {
+      const web = server({}, "127.0.0.1");
+      const c = await signIn(web, "http://localhost/login");
+      expect(c.pair.startsWith("amc_session=")).toBe(true);
+      expect(c.attrs).toEqual(expect.arrayContaining(["HttpOnly", "SameSite=Strict", "Path=/"]));
+      expect(c.attrs).not.toContain("Secure");
+      expect(await signedIn(web, "http://localhost/", c.pair)).toBe(true);
+    });
+
+    test("loopback HTTP with an https public URL: Secure", async () => {
+      const web = server({ ai: { http: { publicUrl: PUBLIC_URL } } }, "127.0.0.1");
+      const c = await signIn(web, "http://localhost/login");
+      expect(c.pair.startsWith("amc_session=")).toBe(true);
+      expect(c.attrs).toContain("Secure");
+    });
+
+    test("direct HTTPS: __Host- cookie that plain HTTP does not accept", async () => {
+      const web = server({}, "127.0.0.1");
+      const c = await signIn(web, "https://localhost/login");
+      expect(c.pair.startsWith("__Host-amc_session=")).toBe(true);
+      expect(c.attrs).toEqual(expect.arrayContaining(["Secure", "Path=/", "HttpOnly"]));
+      expect(c.header).not.toContain("Domain=");
+      expect(await signedIn(web, "https://localhost/", c.pair)).toBe(true);
+      expect(await signedIn(web, "http://localhost/", c.pair)).toBe(false);
+    });
+
+    test("a trusted proxy's X-Forwarded-Proto: https counts as HTTPS", async () => {
+      const web = server({ server: { trustedProxies: [`${PROXY}/32`] } }, PROXY);
+      const xfp = { "x-forwarded-proto": "https" };
+      const c = await signIn(web, "http://localhost/login", xfp);
+      expect(c.pair.startsWith("__Host-amc_session=")).toBe(true);
+      expect(c.attrs).toContain("Secure");
+      expect(await signedIn(web, "http://localhost/", c.pair, xfp)).toBe(true);
+
+      const csrf = (
+        await (
+          await web.request("http://localhost/", { headers: { cookie: c.pair, ...xfp } })
+        ).text()
+      ).match(/name="csrf" value="([^"]+)"/)?.[1];
+      const out = await web.request("http://localhost/logout", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", cookie: c.pair, ...xfp },
+        body: new URLSearchParams({ csrf: csrf ?? "" }).toString(),
+      });
+      expect(out.headers.get("set-cookie")).toContain("__Host-amc_session=;");
+      expect(await signedIn(web, "http://localhost/", c.pair, xfp)).toBe(false);
+    });
+
+    test("a spoofed X-Forwarded-Proto from an untrusted peer is ignored", async () => {
+      const web = server({ server: { trustedProxies: [`${PROXY}/32`] } }, "192.0.2.10");
+      const c = await signIn(web, "http://localhost/login", { "x-forwarded-proto": "https" });
+      expect(c.pair.startsWith("amc_session=")).toBe(true);
+      expect(c.attrs).not.toContain("Secure");
+    });
+  });
+
   test("viewers and developers cannot change the queue; operators can; CSRF is required", async () => {
     const { h, web } = setup(tokenAuth);
     const itemId = h.app.queue.apply(
