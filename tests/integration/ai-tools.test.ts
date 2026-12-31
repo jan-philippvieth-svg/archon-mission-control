@@ -220,7 +220,8 @@ describe("read tools", () => {
       h.now(),
     );
     const run = h.archon.runs.find((r) => r.id === "run-api-0001");
-    run?.nodes.push({ node_id: "review", state: "failed", error: INJECTION });
+    // The fixture's node arrays are shared between harnesses, so replace rather than mutate.
+    if (run) run.nodes = [...run.nodes, { node_id: "review", state: "failed", error: INJECTION }];
     const stored = h.app.db
       .query<{ data: string }, []>("SELECT data FROM runs WHERE id = 'run-api-0002'")
       .get();

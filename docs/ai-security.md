@@ -32,13 +32,13 @@ unchanged.
 
 ## Credentials
 
-| Credential           | Format                  | Stored as                          | Lifetime                                                |
-| -------------------- | ----------------------- | ---------------------------------- | ------------------------------------------------------- |
-| connection token     | `amc_ct_…` (256 bits)   | SHA-256                            | until the connection expires or is revoked              |
-| OAuth client secret  | `amc_cs_…` (256 bits)   | SHA-256                            | as above                                                |
-| authorization code   | `amc_ac_…` (signed)     | not stored; single use per process | 60 seconds, PKCE S256 required                          |
-| access token         | `amc_at_…` (signed)     | not stored                         | one hour, never beyond the connection                   |
-| refresh token        | `amc_rt_…` (signed)     | not stored                         | 30 days, never beyond the connection                    |
+| Credential          | Format                | Stored as                          | Lifetime                                   |
+| ------------------- | --------------------- | ---------------------------------- | ------------------------------------------ |
+| connection token    | `amc_ct_…` (256 bits) | SHA-256                            | until the connection expires or is revoked |
+| OAuth client secret | `amc_cs_…` (256 bits) | SHA-256                            | as above                                   |
+| authorization code  | `amc_ac_…` (signed)   | not stored; single use per process | 60 seconds, PKCE S256 required             |
+| access token        | `amc_at_…` (signed)   | not stored                         | one hour, never beyond the connection      |
+| refresh token       | `amc_rt_…` (signed)   | not stored                         | 30 days, never beyond the connection       |
 
 Signed credentials are HMAC-SHA256 over their content with the instance key; revoking the
 connection invalidates all of them at once, because every use re-reads the connection. Tokens are
@@ -53,20 +53,20 @@ to Archon or GitHub, and never accepts an Archon or GitHub credential from an as
 connections; the audit log. **Actors:** operators; assistants and the people using them; anyone
 who can reach the port; authors of text that ends up in repositories, runs and reports.
 
-| Threat                                                         | Mitigation                                                                                                                                                                                                                                              |
-| -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Stolen or leaked connection token                              | read-only reach limited to the connection's projects; expiry (at most `ai.maxConnectionDays`); revocation applies to the next request; every use audited with its result size                                                                          |
-| Assistant tricked into "doing" something                       | there is nothing to do: no write tool, no write route, annotations say read-only                                                                                                                                                                         |
-| Prompt injection through repository, run, report or user text  | see [below](#prompt-injection)                                                                                                                                                                                                                         |
-| DNS rebinding from a browser page                              | AI routes answer only requests addressed to a loopback host (or `ai.http.publicUrl`'s host when external) and refuse foreign `Origin` headers with 403                                                                                                 |
-| Accidental exposure (port published wider, reverse proxy added) | `ai.http.exposure` defaults to `loopback`: requests to any other host, and requests carrying `Forwarded` or `X-Forwarded-For`, are refused; the bearer token stays mandatory in every mode                                                             |
-| Data from another realm or project                             | the connection is a viewer with explicit projects; every tool reads through the realm-filtered model; usage figures spanning unseen projects are `unavailable`                                                                                          |
-| Another Mission Control instance's credentials                 | per-instance hashes and signing key; tested                                                                                                                                                                                                             |
-| Confused deputy, token passthrough                             | no upstream credential is ever forwarded; the OAuth `resource` must be this server's `/mcp`                                                                                                                                                            |
-| OAuth code interception or replay                              | PKCE S256 mandatory, exact redirect URI match, 60-second single-use codes, client secret required; no dynamic registration and no fetching of client metadata URLs                                                                                    |
-| Consent phishing                                               | the consent page needs an operator session that sees every project of the connection; redirect URIs are fixed by the operator when the connection is created                                                                                          |
-| Audit or resource flooding                                     | per-connection rate limit; failed sign-ins limited per address; page size and per-field budgets bound every answer                                                                                                                                     |
-| Secrets inside returned data                                   | allowlisted output fields only (no raw Archon or GitHub objects, no paths, no prompts, no logs); registered secrets, token patterns, JWTs, private keys, URL credentials, cloud access keys and e-mail addresses are redacted                           |
+| Threat                                                          | Mitigation                                                                                                                                                                                                                    |
+| --------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Stolen or leaked connection token                               | read-only reach limited to the connection's projects; expiry (at most `ai.maxConnectionDays`); revocation applies to the next request; every use audited with its result size                                                 |
+| Assistant tricked into "doing" something                        | there is nothing to do: no write tool, no write route, annotations say read-only                                                                                                                                              |
+| Prompt injection through repository, run, report or user text   | see [below](#prompt-injection)                                                                                                                                                                                                |
+| DNS rebinding from a browser page                               | AI routes answer only requests addressed to a loopback host (or `ai.http.publicUrl`'s host when external) and refuse foreign `Origin` headers with 403                                                                        |
+| Accidental exposure (port published wider, reverse proxy added) | `ai.http.exposure` defaults to `loopback`: requests to any other host, and requests carrying `Forwarded` or `X-Forwarded-For`, are refused; the bearer token stays mandatory in every mode                                    |
+| Data from another realm or project                              | the connection is a viewer with explicit projects; every tool reads through the realm-filtered model; usage figures spanning unseen projects are `unavailable`                                                                |
+| Another Mission Control instance's credentials                  | per-instance hashes and signing key; tested                                                                                                                                                                                   |
+| Confused deputy, token passthrough                              | no upstream credential is ever forwarded; the OAuth `resource` must be this server's `/mcp`                                                                                                                                   |
+| OAuth code interception or replay                               | PKCE S256 mandatory, exact redirect URI match, 60-second single-use codes, client secret required; no dynamic registration and no fetching of client metadata URLs                                                            |
+| Consent phishing                                                | the consent page needs an operator session that sees every project of the connection; redirect URIs are fixed by the operator when the connection is created                                                                  |
+| Audit or resource flooding                                      | per-connection rate limit; failed sign-ins limited per address; page size and per-field budgets bound every answer                                                                                                            |
+| Secrets inside returned data                                    | allowlisted output fields only (no raw Archon or GitHub objects, no paths, no prompts, no logs); registered secrets, token patterns, JWTs, private keys, URL credentials, cloud access keys and e-mail addresses are redacted |
 
 ### Prompt injection
 

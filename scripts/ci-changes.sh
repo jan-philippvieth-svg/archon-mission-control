@@ -12,7 +12,7 @@ while IFS= read -r f; do
     code=false
   fi
   case "$f" in
-    docs/compatibility.md | docs/screenshots/*) code=true ;;
+    docs/compatibility.md | docs/ai-read-api.md | docs/ai-read-api-v1.schema.json | docs/screenshots/*) code=true ;;
     docs/*) ;;
     */*) code=true ;;
     *.md) ;;
