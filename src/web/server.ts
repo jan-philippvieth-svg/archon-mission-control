@@ -26,7 +26,7 @@ import {
   setEmergencyStop,
   setMode,
 } from "../orchestrator/state.ts";
-import { type QueueCommand, queueCommandSchema } from "../queue/queue.ts";
+import { createCommandSchema, type QueueCommand, queueCommandSchema } from "../queue/queue.ts";
 import { audit } from "../store/audit.ts";
 import {
   atLeast,
@@ -55,7 +55,7 @@ import { HealthPage, RunbookPage } from "./views/health.tsx";
 import { LoginPage } from "./views/login.tsx";
 import { DecisionsPage, OperatorPage } from "./views/operator.tsx";
 import { QueuePage } from "./views/queue.tsx";
-import type { PageContext } from "./views/ui.tsx";
+import { ForbiddenPage, type PageContext } from "./views/ui.tsx";
 
 type Env = { Variables: { user: User; csrf: string } };
 
@@ -292,7 +292,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
 
   const page = (path: string, role: Role, render: (c: Context<Env>, ctx: PageContext) => unknown) =>
     web.get(path, async (c) => {
-      if (!atLeast(c.get("user"), role)) return c.text(`${role} role required`, 403);
+      if (!atLeast(c.get("user"), role)) return c.html(ForbiddenPage({ ctx: ctxOf(c), role }), 403);
       const out = await render(c, ctxOf(c));
       return out instanceof Response ? out : c.html(out as string);
     });
@@ -500,14 +500,23 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   action("/actions/request", async (c, form, model) => {
     requireProject(model, form.projectId);
     const actor = operatorActor(c.get("user"));
-    const project = config.projects.find((p) => p.codebaseId === form.projectId);
+    // Validated before any GitHub write, so a rejected request leaves no orphan issue behind.
+    const request = createCommandSchema.parse({
+      type: "create",
+      projectId: form.projectId ?? "",
+      title: form.title ?? "",
+      body: form.body ?? "",
+      ...(form.taskClass ? { taskClass: form.taskClass } : {}),
+    });
+    const project = config.projects.find((p) => p.codebaseId === request.projectId);
+    if (!project) throw new ActionError(`unknown project ${request.projectId}`);
     let issue: { number: number; html_url: string } | null = null;
     if (flag(form.createIssue)) {
       if (!issuesAllowed() || !app.github)
         throw new ActionError("creating GitHub issues is not enabled");
-      if (!project?.repo) throw new ActionError("this project has no GitHub repository configured");
+      if (!project.repo) throw new ActionError("this project has no GitHub repository configured");
       try {
-        issue = await app.github.createIssue(project.repo, form.title ?? "", form.body ?? "", []);
+        issue = await app.github.createIssue(project.repo, request.title, request.body, []);
         audit(db, actor, "github.createIssue", project.repo, "ok", { number: issue.number });
       } catch (err) {
         audit(db, actor, "github.createIssue", project.repo, "failed", { error: message(err) });
@@ -515,14 +524,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
       }
     }
     const id = app.queue.apply(
-      {
-        type: "create",
-        projectId: form.projectId ?? "",
-        title: form.title ?? "",
-        body: form.body ?? "",
-        ...(form.taskClass ? { taskClass: form.taskClass as "light" | "medium" | "heavy" } : {}),
-        ...(issue ? { issueNumber: issue.number, issueUrl: issue.html_url } : {}),
-      },
+      { ...request, ...(issue ? { issueNumber: issue.number, issueUrl: issue.html_url } : {}) },
       actor,
     );
     return issue ? `created ${id} and issue #${issue.number}` : `created ${id}`;

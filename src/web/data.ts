@@ -233,12 +233,25 @@ export class ReadModel {
         .map((r) => [r.id, r.codebase_id]),
     );
     const projects = new Set(this.app.config.projects.map((p) => p.codebaseId));
+    const repoProjects = (repo: string) =>
+      this.app.config.projects.filter((p) => p.repo === repo).map((p) => p.codebaseId);
+    const decisionProject = (id: string) =>
+      this.app.db
+        .query<{ project_id: string | null }, [string]>(
+          "SELECT project_id FROM decisions WHERE id = ?",
+        )
+        .get(id);
     return recentAudit(this.app.db, limit * 3)
       .filter((a) => {
         if (a.target === null) return true;
         if (allItems.has(a.target)) return this.canSee(allItems.get(a.target));
         if (runs.has(a.target)) return this.canSee(runs.get(a.target));
         if (projects.has(a.target)) return this.canSee(a.target);
+        // GitHub targets are `owner/repo` or `owner/repo#number`.
+        const repo = repoProjects(a.target.replace(/#\d+$/, ""));
+        if (repo.length) return repo.some((id) => this.canSee(id));
+        const decision = decisionProject(a.target);
+        if (decision) return this.canSee(decision.project_id);
         return true;
       })
       .slice(0, limit);

@@ -166,10 +166,7 @@ function ProjectCards(props: { model: ReadModel }) {
         const repo = repos.get(p.id);
         const mine = items.filter((i) => i.projectId === p.id);
         const pulls = repo?.pulls.data ?? null;
-        const failing =
-          pulls?.filter((pr) =>
-            pr.checks?.some((c) => c.conclusion === "failure" || c.conclusion === "timed_out"),
-          ).length ?? null;
+        const failing = pulls?.filter((pr) => pr.checks?.some(isFailedCheck)).length ?? null;
         return (
           <article class="project" aria-label={p.name}>
             <h3>
@@ -251,7 +248,9 @@ export function OverviewPage(props: { ctx: PageContext }) {
           <p>
             <Pill text={autonomy.label} tone={autonomy.tone} />
           </p>
-          <p class="muted">Autonomy is off unless an operator enables it.</p>
+          {readState(model.app.db).mode === "disabled" && (
+            <p class="muted">Autonomy is off unless an operator enables it.</p>
+          )}
         </Card>
         <Card title="Archon">
           {compat.data ? (
@@ -376,6 +375,20 @@ function Risks(props: { model: ReadModel }) {
     .storedRuns()
     .filter((r) => r.run.status === "failed" && r.run.started_at >= since);
   if (failed.length) risks.push(`${failed.length} failed Archon run(s) in the last 7 days`);
+  const ownerless = model
+    .storedRuns()
+    .filter((r) => r.run.status === "running" && r.run.owner_observation === "unreachable");
+  for (const r of ownerless)
+    risks.push(`Archon run ${r.run.id} (${r.run.workflow_name}) has no live owner`);
+  const governed = model.app.config.github.governedBranchPrefix;
+  for (const { project, pulls } of model.repoData()) {
+    for (const pr of pulls.data ?? []) {
+      const target = `${project.repo}#${pr.number}`;
+      if (pr.checks?.some(isFailedCheck)) risks.push(`CI failing on ${target}`);
+      if (!pr.draft && pr.head.ref.startsWith(governed))
+        risks.push(`Governed pull request ${target} is not Draft`);
+    }
+  }
   const stale = [
     model.compat(),
     model.runsSnapshot(),
@@ -438,6 +451,9 @@ function Quality(props: { model: ReadModel }) {
   );
 }
 
+const isFailedCheck = (c: { conclusion: string | null }) =>
+  c.conclusion === "failure" || c.conclusion === "timed_out";
+
 export function ChecksSummary(props: {
   checks: Array<{ status: string; conclusion: string | null }> | null;
   error: string | null;
@@ -445,9 +461,7 @@ export function ChecksSummary(props: {
   if (props.checks === null)
     return <span class="muted">unavailable: {props.error ?? "not fetched"}</span>;
   if (props.checks.length === 0) return <span class="muted">no checks</span>;
-  const failed = props.checks.filter(
-    (c) => c.conclusion === "failure" || c.conclusion === "timed_out",
-  ).length;
+  const failed = props.checks.filter(isFailedCheck).length;
   const pending = props.checks.filter((c) => c.status !== "completed").length;
   const passed = props.checks.length - failed - pending;
   return (

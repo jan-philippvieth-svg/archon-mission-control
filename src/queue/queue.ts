@@ -102,21 +102,23 @@ const scopeFields = {
   isolated: z.boolean().optional(),
 };
 
+export const createCommandSchema = z.object({
+  type: z.literal("create"),
+  projectId: slug,
+  title: z.string().trim().min(1).max(200),
+  body: z.string().max(10_000).default(""),
+  taskClass: z.enum(taskClasses).optional(),
+  workflow: slug.optional(),
+  dependsOn: z.array(slug).max(20).optional(),
+  source: z.enum(["dashboard", "github"]).default("dashboard"),
+  issueNumber: z.number().int().positive().optional(),
+  issueUrl: z.string().url().optional(),
+  labels: z.array(z.string()).optional(),
+  ...scopeFields,
+});
+
 export const queueCommandSchema = z.discriminatedUnion("type", [
-  z.object({
-    type: z.literal("create"),
-    projectId: slug,
-    title: z.string().trim().min(1).max(200),
-    body: z.string().max(10_000).default(""),
-    taskClass: z.enum(taskClasses).optional(),
-    workflow: slug.optional(),
-    dependsOn: z.array(slug).max(20).optional(),
-    source: z.enum(["dashboard", "github"]).default("dashboard"),
-    issueNumber: z.number().int().positive().optional(),
-    issueUrl: z.string().url().optional(),
-    labels: z.array(z.string()).optional(),
-    ...scopeFields,
-  }),
+  createCommandSchema,
   z.object({ type: z.literal("move"), itemId: slug, direction: z.enum(["up", "down"]) }),
   z.object({ type: z.literal("moveBefore"), itemId: slug, beforeItemId: slug.nullable() }),
   z.object({ type: z.literal("pin"), itemId: slug, pinned: z.boolean() }),

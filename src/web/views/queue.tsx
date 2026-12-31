@@ -270,7 +270,16 @@ function ItemRow(props: {
               Start now
             </button>
           </Form>
-          <Act ctx={ctx} label="Drop" danger fields={{ type: "drop", itemId: item.id }} />
+          <Form ctx={ctx} action="/actions/queue" class="inline">
+            <input type="hidden" name="type" value="drop" />
+            <input type="hidden" name="itemId" value={item.id} />
+            <label>
+              <input type="checkbox" required /> drop "{item.title}" from the backlog
+            </label>
+            <button type="submit" class="danger">
+              Drop
+            </button>
+          </Form>
         </div>
       )}
     </li>

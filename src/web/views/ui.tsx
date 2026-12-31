@@ -174,6 +174,19 @@ export function Ext(props: { href: string | null | undefined; children: Child })
   );
 }
 
+export function ForbiddenPage(props: { ctx: PageContext; role: Role }) {
+  return (
+    <Layout ctx={props.ctx} title="Not permitted">
+      <Card title="Not permitted" wide>
+        <p>
+          This page needs the {props.role} role; you are signed in as {props.ctx.user.role}. Ask an
+          operator for access.
+        </p>
+      </Card>
+    </Layout>
+  );
+}
+
 export function Empty(props: { text: string }) {
   return <p class="muted empty">{props.text}</p>;
 }

@@ -22,10 +22,12 @@ function ModeForms(props: { ctx: PageContext }) {
         )}
       </p>
       <div class="stack">
-        <Form ctx={ctx} action="/actions/mode" class="inline">
-          <input type="hidden" name="mode" value="disabled" />
-          <button type="submit">Disable autonomy</button>
-        </Form>
+        {s.mode !== "disabled" && (
+          <Form ctx={ctx} action="/actions/mode" class="inline">
+            <input type="hidden" name="mode" value="disabled" />
+            <button type="submit">Disable autonomy</button>
+          </Form>
+        )}
         <Form ctx={ctx} action="/actions/mode" class="inline">
           <input type="hidden" name="mode" value="timeboxed" />
           <label>
@@ -100,6 +102,10 @@ function StopForms(props: { ctx: PageContext }) {
       <Form ctx={ctx} action="/actions/tick" class="inline">
         <button type="submit">Refresh and evaluate now</button>
       </Form>
+      <p class="muted">
+        Pause single work packages in the <a href="/queue">Backlog</a> and whole projects under
+        Project priorities below.
+      </p>
     </div>
   );
 }
@@ -340,7 +346,7 @@ export function OperatorPage(props: {
         <Card title="Autonomy mode">
           <ModeForms ctx={ctx} />
         </Card>
-        <Card title="Pause, stop and emergency stop">
+        <Card title="Stop and emergency stop">
           <StopForms ctx={ctx} />
         </Card>
         <Card title="Archon compatibility">
@@ -429,10 +435,14 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
         )}
       {d.itemId &&
         form({ type: "requeue", itemId: d.itemId }, null, "Requeue item (adopts the run's work)")}
-      {form(
-        { type: "dismissDecision", decisionId: d.id },
-        <input name="note" required placeholder="resolution note" />,
-        "Resolve",
+      {d.category === "gate" ? (
+        <p class="muted">Closes on its own once Archon no longer waits for an answer.</p>
+      ) : (
+        form(
+          { type: "dismissDecision", decisionId: d.id },
+          <input name="note" required placeholder="resolution note" />,
+          "Resolve",
+        )
       )}
     </div>
   );

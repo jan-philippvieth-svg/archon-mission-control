@@ -1,4 +1,5 @@
 import { describe, expect, spyOn, test } from "bun:test";
+import { audit, ORCHESTRATOR } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { createServer } from "../../src/web/server.ts";
 import { harness } from "../fixtures/harness.ts";
@@ -34,6 +35,8 @@ const tokenAuth = {
     ],
   },
 };
+
+const operatorActor = { name: "ops", kind: "operator" as const };
 
 const VIEWS = [
   "/",
@@ -131,6 +134,40 @@ describe("views", () => {
   });
 });
 
+describe("operator surfaces say what holds", () => {
+  test("risks, autonomy text, gate decisions and refused pages", async () => {
+    const { h, web } = setup(tokenAuth);
+    await h.app.orchestrator.tick();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+
+    const risks = await (await ops.get("/management")).text();
+    expect(risks).toContain("CI failing on demo-org/demo-web#17");
+    expect(risks).toContain("Governed pull request demo-org/demo-web#17 is not Draft");
+    expect(risks).toContain("Archon run run-docs-0005 (demo-implement) has no live owner");
+
+    const offText = "Autonomy is off unless an operator enables it.";
+    expect(await (await ops.get("/")).text()).toContain(offText);
+    const csrf = await ops.csrf("/operator");
+    await ops.post("/actions/mode", { mode: "timeboxed", hours: "1", confirm: "true", csrf });
+    expect(await (await ops.get("/")).text()).not.toContain(offText);
+
+    const decisions = (await (await ops.get("/decisions")).text()).split("<li>");
+    const gate = decisions.find((li) => li.includes("waits for an answer"));
+    expect(gate).toContain("Closes on its own once Archon no longer waits");
+    expect(gate).not.toContain(">Resolve<");
+    expect(decisions.some((li) => li.includes(">Resolve<"))).toBe(true);
+
+    const viewer = new Browser(web);
+    await viewer.login(TOKENS.viewer);
+    const refused = await viewer.get("/decisions");
+    expect(refused.status).toBe(403);
+    const page = await refused.text();
+    expect(page).toContain("This page needs the developer role");
+    expect(page).toContain('aria-label="Views"');
+  });
+});
+
 describe("authentication and roles", () => {
   test("token mode sends anonymous visitors to the login page and refuses unknown tokens", async () => {
     const { web } = setup(tokenAuth);
@@ -212,6 +249,8 @@ describe("realm separation", () => {
       { name: "seed", kind: "operator" },
     ) as string;
     await h.app.orchestrator.tick();
+    audit(h.app.db, ORCHESTRATOR, "github.restore-draft", "demo-org/demo-api#7", "ok", {});
+    audit(h.app.db, operatorActor, "github.createIssue", "demo-org/demo-docs", "ok", {});
     const dev = new Browser(web);
     await dev.login(TOKENS.developer);
     for (const path of [
@@ -331,6 +370,32 @@ describe("backlog without JavaScript", () => {
     expect(flash(res)).toContain("not enabled");
     expect(h.github.writes).toEqual([]);
     expect(await queueIds(b)).toEqual([]);
+  });
+
+  test("an invalid request is refused before any GitHub issue is created", async () => {
+    const h = harness({ writeToken: true, config: { actions: { createIssues: true } } });
+    const b = new Browser(createServer(h.app, { remoteAddress: () => "127.0.0.1" }));
+    const csrf = await b.csrf("/queue");
+    const invalid: Record<string, string>[] = [
+      { projectId: "cb-demo-docs", title: "   " },
+      { projectId: "cb-demo-docs", title: "Synthetic", taskClass: "enormous" },
+      { projectId: "cb-unknown", title: "Synthetic" },
+    ];
+    for (const fields of invalid) {
+      const res = await b.post("/actions/request", { ...fields, createIssue: "true", csrf });
+      expect(flash(res)).not.toBe("");
+    }
+    expect(h.github.writes).toEqual([]);
+    expect(await queueIds(b)).toEqual([]);
+
+    await b.post("/actions/request", {
+      projectId: "cb-demo-docs",
+      title: "Synthetic with issue",
+      createIssue: "true",
+      csrf,
+    });
+    expect(h.github.writes.map((w) => w.path)).toEqual(["/repos/demo-org/demo-docs/issues"]);
+    expect(await queueIds(b)).toHaveLength(1);
   });
 });
 
