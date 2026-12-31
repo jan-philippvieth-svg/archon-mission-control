@@ -28,6 +28,9 @@ const projectConfig = z.object({
   /** Archon workflow launched for work items of this project. */
   workflow: z.string().min(1),
   baseBranch: z.string().default("main"),
+  /** Open GitHub issues carrying this label enter the queue; without it only dashboard requests do. */
+  issueLabel: z.string().optional(),
+  defaultTaskClass: z.enum(taskClasses).default("medium"),
 });
 
 const userConfig = z.object({

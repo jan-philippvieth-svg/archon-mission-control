@@ -1,0 +1,185 @@
+import type { Db } from "../store/db.ts";
+import { json } from "../store/db.ts";
+
+export interface Evidence {
+  label: string;
+  url?: string;
+  detail?: string;
+}
+
+export type DecisionCategory =
+  | "gate"
+  | "owner-died"
+  | "failure"
+  | "budget"
+  | "draft"
+  | "runtime"
+  | "auto-resume"
+  | "launch"
+  | "recovery"
+  | "compat";
+
+export interface Decision {
+  id: string;
+  at: string;
+  /** `operator`: waits for a human. `autonomous`: Mission Control decided and documents what, why and evidence. */
+  kind: "operator" | "autonomous";
+  category: DecisionCategory;
+  itemId: string | null;
+  runId: string | null;
+  projectId: string | null;
+  title: string;
+  why: string;
+  evidence: Evidence[];
+  status: "open" | "resolved";
+  resolvedAt: string | null;
+  resolvedBy: string | null;
+  resolution: string | null;
+}
+
+interface Row {
+  id: string;
+  at: string;
+  kind: string;
+  category: string;
+  item_id: string | null;
+  run_id: string | null;
+  project_id: string | null;
+  title: string;
+  why: string;
+  evidence: string;
+  status: string;
+  resolved_at: string | null;
+  resolved_by: string | null;
+  resolution: string | null;
+}
+
+function toDecision(r: Row): Decision {
+  return {
+    id: r.id,
+    at: r.at,
+    kind: r.kind as Decision["kind"],
+    category: r.category as DecisionCategory,
+    itemId: r.item_id,
+    runId: r.run_id,
+    projectId: r.project_id,
+    title: r.title,
+    why: r.why,
+    evidence: json<Evidence[]>(r.evidence, []),
+    status: r.status as Decision["status"],
+    resolvedAt: r.resolved_at,
+    resolvedBy: r.resolved_by,
+    resolution: r.resolution,
+  };
+}
+
+export interface NewDecision {
+  kind: Decision["kind"];
+  category: DecisionCategory;
+  title: string;
+  why: string;
+  evidence?: Evidence[];
+  itemId?: string | null;
+  runId?: string | null;
+  projectId?: string | null;
+  /** An open decision with the same key is not raised twice. */
+  dedupeKey?: string;
+}
+
+export function raiseDecision(db: Db, d: NewDecision, now: number): Decision | null {
+  if (d.dedupeKey) {
+    const existing = db
+      .query<{ id: string }, [string]>("SELECT id FROM decisions WHERE dedupe_key = ?")
+      .get(d.dedupeKey);
+    if (existing) return null;
+  }
+  const id = `dec-${crypto.randomUUID().slice(0, 8)}`;
+  const at = new Date(now).toISOString();
+  db.query(
+    `INSERT INTO decisions (id, at, kind, category, item_id, run_id, project_id, title, why, evidence, status, dedupe_key, resolved_at, resolved_by, resolution)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+  ).run(
+    id,
+    at,
+    d.kind,
+    d.category,
+    d.itemId ?? null,
+    d.runId ?? null,
+    d.projectId ?? null,
+    d.title,
+    d.why,
+    JSON.stringify(d.evidence ?? []),
+    d.kind === "autonomous" ? "resolved" : "open",
+    d.dedupeKey ?? null,
+    d.kind === "autonomous" ? at : null,
+    d.kind === "autonomous" ? "orchestrator" : null,
+    d.kind === "autonomous" ? d.why : null,
+  );
+  return getDecision(db, id);
+}
+
+export function getDecision(db: Db, id: string): Decision | null {
+  const r = db.query<Row, [string]>("SELECT * FROM decisions WHERE id = ?").get(id);
+  return r ? toDecision(r) : null;
+}
+
+export function resolveDecision(
+  db: Db,
+  id: string,
+  by: string,
+  resolution: string,
+  now: number,
+): void {
+  db.query(
+    "UPDATE decisions SET status = 'resolved', resolved_at = ?, resolved_by = ?, resolution = ? WHERE id = ? AND status = 'open'",
+  ).run(new Date(now).toISOString(), by, resolution, id);
+}
+
+/** Resolves open decisions whose condition no longer holds (gate answered elsewhere, run recovered). */
+export function resolveByKeyPrefix(
+  db: Db,
+  prefix: string,
+  keep: Set<string>,
+  resolution: string,
+  now: number,
+): void {
+  const open = db
+    .query<{ id: string; dedupe_key: string }, [string]>(
+      "SELECT id, dedupe_key FROM decisions WHERE status = 'open' AND dedupe_key LIKE ?",
+    )
+    .all(`${prefix}%`);
+  for (const d of open)
+    if (!keep.has(d.dedupe_key)) resolveDecision(db, d.id, "orchestrator", resolution, now);
+}
+
+export function listDecisions(
+  db: Db,
+  filter: {
+    status?: Decision["status"];
+    kind?: Decision["kind"];
+    itemId?: string;
+    limit?: number;
+  } = {},
+): Decision[] {
+  const where: string[] = [];
+  const args: (string | number)[] = [];
+  if (filter.status) {
+    where.push("status = ?");
+    args.push(filter.status);
+  }
+  if (filter.kind) {
+    where.push("kind = ?");
+    args.push(filter.kind);
+  }
+  if (filter.itemId) {
+    where.push("item_id = ?");
+    args.push(filter.itemId);
+  }
+  args.push(filter.limit ?? 200);
+  return db
+    .query<Row, (string | number)[]>(
+      `SELECT * FROM decisions ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC LIMIT ?`,
+    )
+    .all(...args)
+    .map(toDecision);
+}

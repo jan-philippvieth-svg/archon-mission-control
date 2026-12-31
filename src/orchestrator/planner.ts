@@ -1,0 +1,164 @@
+// Builds the queue view the UI shows and the orchestrator acts on: priority with reasons,
+// blockers, and the scheduler's admission preview, all from the same data.
+
+import type { ArchonRun } from "../archon/types.ts";
+import { TERMINAL_STATUSES } from "../archon/types.ts";
+import type { Config, TaskClass } from "../config/schema.ts";
+import type { HealthAssessment } from "../health/monitor.ts";
+import { computePriority, type Priority, queueBlockers } from "../queue/priority.ts";
+import type { Project, Queue, WorkItem } from "../queue/queue.ts";
+import {
+  type AdmissionResult,
+  admit,
+  type Candidate,
+  type RunningWork,
+} from "../scheduler/admission.ts";
+import { type Estimate, estimate, measuredHistory } from "../scheduler/estimate.ts";
+import type { Db } from "../store/db.ts";
+import { json } from "../store/db.ts";
+
+export interface QueueEntry {
+  item: WorkItem;
+  project: Project | undefined;
+  priority: Priority;
+  estimate: Estimate;
+  blockers: string[];
+  admission: { startable: boolean; reasons: string[] } | null;
+  isNext: boolean;
+}
+
+export interface QueueView {
+  entries: QueueEntry[];
+  active: QueueEntry[];
+  running: RunningWork[];
+  admission: AdmissionResult;
+  globalBlockers: string[];
+}
+
+function pendingLaunches(db: Db): Set<string> {
+  return new Set(
+    db
+      .query<{ item_id: string }, []>(
+        "SELECT item_id FROM action_intents WHERE kind = 'launch' AND outcome IN ('pending', 'accepted') AND item_id IS NOT NULL",
+      )
+      .all()
+      .map((r) => r.item_id),
+  );
+}
+
+/**
+ * Archon runs that hold capacity: running ones of any origin, except runs whose owner Archon
+ * reports unreachable (no live process; they wait for recovery), plus items waiting on CI.
+ */
+export function runningWork(db: Db, queue: Queue, config: Config): RunningWork[] {
+  const items = queue.items({ states: ["active"] });
+  const byRun = new Map(
+    items.filter((i) => i.currentRunId).map((i) => [i.currentRunId as string, i]),
+  );
+  const rows = db
+    .query<{ id: string; codebase_id: string | null; workflow: string; data: string }, []>(
+      "SELECT id, codebase_id, workflow, data FROM runs WHERE status IN ('running', 'pending')",
+    )
+    .all();
+  const live = rows.filter(
+    (r) => json<ArchonRun | null>(r.data, null)?.owner_observation !== "unreachable",
+  );
+  const work: RunningWork[] = live.map((r) => {
+    const item = byRun.get(r.id) ?? null;
+    const project = config.projects.find((p) => p.codebaseId === r.codebase_id);
+    const taskClass: TaskClass = item?.taskClass ?? project?.defaultTaskClass ?? "medium";
+    const run = json<ArchonRun | null>(r.data, null);
+    return {
+      id: r.id,
+      label: item
+        ? `${item.id} "${item.title}"`
+        : `Archon run ${r.id} (${run?.workflow_name ?? r.workflow})`,
+      taskClass,
+      phase: item?.phase ?? null,
+      item,
+    };
+  });
+  for (const item of items) {
+    if (item.phase === "waiting_external_ci" && !work.some((w) => w.item?.id === item.id)) {
+      work.push({
+        id: item.currentRunId ?? item.id,
+        label: `${item.id} "${item.title}"`,
+        taskClass: item.taskClass,
+        phase: item.phase,
+        item,
+      });
+    }
+  }
+  return work;
+}
+
+export function buildQueueView(
+  db: Db,
+  queue: Queue,
+  config: Config,
+  health: HealthAssessment | null,
+  globalBlockers: string[],
+  now: number,
+): QueueView {
+  const all = queue.items();
+  const byId = new Map(all.map((i) => [i.id, i]));
+  const projects = new Map(queue.projects().map((p) => [p.id, p]));
+  const dependents = new Map<string, number>();
+  for (const i of all) {
+    if (i.state === "done" || i.state === "dropped") continue;
+    for (const d of i.dependsOn) dependents.set(d, (dependents.get(d) ?? 0) + 1);
+  }
+  const launching = pendingLaunches(db);
+  const entryFor = (item: WorkItem): QueueEntry => {
+    const project = projects.get(item.projectId);
+    const blockers = queueBlockers(item, project, byId, now);
+    if (launching.has(item.id)) blockers.push("launch in progress");
+    const workflow = item.workflow ?? project?.workflow ?? "";
+    return {
+      item,
+      project,
+      priority: computePriority(item, project, dependents.get(item.id) ?? 0, config, now),
+      estimate: estimate(item.taskClass, measuredHistory(db, workflow), config),
+      blockers,
+      admission: null,
+      isNext: false,
+    };
+  };
+  const queued = all
+    .filter((i) => i.state === "queued")
+    .map(entryFor)
+    .sort(
+      (a, b) =>
+        Number(b.item.pinned) - Number(a.item.pinned) ||
+        b.priority.effective - a.priority.effective ||
+        a.item.createdAt.localeCompare(b.item.createdAt),
+    );
+  const running = runningWork(db, queue, config);
+  const candidates: Candidate[] = queued.map((e) => ({
+    item: e.item,
+    estimate: e.estimate,
+    blockers: e.blockers,
+    agingMaxed: e.priority.aging >= config.resources.agingMax,
+  }));
+  const admission = admit(candidates, running, health, globalBlockers, config);
+  for (const e of queued) {
+    const d = admission.decisions.find((x) => x.itemId === e.item.id);
+    e.admission = d ? { startable: d.startable, reasons: d.reasons } : null;
+    e.isNext = admission.next === e.item.id;
+  }
+  const active = all
+    .filter((i) => i.state === "active" || i.state === "needs_decision")
+    .map(entryFor);
+  return { entries: queued, active, running, admission, globalBlockers };
+}
+
+export function scoreLookup(view: QueueView): (itemId: string) => { score: number; aging: number } {
+  return (itemId) => {
+    const e = view.entries.find((x) => x.item.id === itemId);
+    return { score: e?.priority.effective ?? 0, aging: e?.priority.aging ?? 0 };
+  };
+}
+
+export function isTerminal(run: Pick<ArchonRun, "status">): boolean {
+  return TERMINAL_STATUSES.has(run.status);
+}
