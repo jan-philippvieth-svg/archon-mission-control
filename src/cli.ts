@@ -166,7 +166,7 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
         clientType: v.client,
         transport: v.transport,
         auth: v.auth ?? "token",
-        scopes: resolveScopes(v.scope ?? [], visible),
+        scopes: resolveScopes((v.scope as string[] | undefined) ?? [], visible),
         expiresInDays: v.expires ?? Math.min(30, config.ai.maxConnectionDays),
         redirectUris: v["redirect-uri"] ?? [],
       },
