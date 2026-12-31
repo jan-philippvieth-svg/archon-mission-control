@@ -50,20 +50,33 @@ function packageDirs(nodeModules: string): string[] {
 
 export function collectLicenses(root: string): PackageLicense[] {
   const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
-  const production = new Set(Object.keys(manifest.dependencies ?? {}));
-  const result: PackageLicense[] = [];
+  const packages = new Map<string, { version: string; license: string; deps: string[] }>();
   for (const dir of packageDirs(join(root, "node_modules"))) {
     const file = join(dir, "package.json");
     if (!existsSync(file)) continue;
     const pkg = JSON.parse(readFileSync(file, "utf8"));
-    result.push({
-      name: pkg.name,
+    packages.set(pkg.name, {
       version: pkg.version,
       license: readLicense(pkg),
-      production: production.has(pkg.name),
+      deps: Object.keys(pkg.dependencies ?? {}),
     });
   }
-  return result.sort((a, b) => a.name.localeCompare(b.name));
+  // Runtime means shipped: the manifest's dependencies and everything they depend on.
+  const production = new Set<string>();
+  const pending = Object.keys(manifest.dependencies ?? {});
+  for (let name = pending.pop(); name !== undefined; name = pending.pop()) {
+    if (production.has(name)) continue;
+    production.add(name);
+    pending.push(...(packages.get(name)?.deps ?? []));
+  }
+  return [...packages]
+    .map(([name, p]) => ({
+      name,
+      version: p.version,
+      license: p.license,
+      production: production.has(name),
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 }
 
 export function renderThirdPartyFile(packages: PackageLicense[]): string {
