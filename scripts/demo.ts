@@ -4,7 +4,7 @@
 import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createMockArchon } from "../mocks/archon.ts";
-import { createMockGitHub } from "../mocks/github.ts";
+import { BILLING_REFUSAL, createMockGitHub, pullSha } from "../mocks/github.ts";
 import { createApp } from "../src/app.ts";
 import { parseConfig } from "../src/config/load.ts";
 import { recordSample } from "../src/health/monitor.ts";
@@ -90,6 +90,45 @@ if (env.AMC_DEMO_KEEP_DATA !== "1") {
 
 const archon = createMockArchon();
 const github = createMockGitHub();
+seedCi();
+
+/** Readable Actions usage and a stacked pull request whose head was also refused for billing. */
+function seedCi(): void {
+  const [base] = github.pulls.get("demo-org/demo-api") ?? [];
+  if (!base) return;
+  const head = { ref: "archon/task-validate-headers-docs", sha: pullSha(42) };
+  github.pulls.get("demo-org/demo-api")?.push({
+    ...structuredClone(base),
+    number: 42,
+    node_id: "PR_synthetic_demo-api_42",
+    title: "Document the validated headers",
+    html_url: "https://github.com/demo-org/demo-api/pull/42",
+    head,
+    base: { ref: base.head.ref },
+  });
+  github.ci.addRun({
+    repo: "demo-org/demo-api",
+    sha: head.sha,
+    branch: head.ref,
+    ago: 45,
+    jobs: [
+      { name: "lint", conclusion: "failure", annotations: [BILLING_REFUSAL] },
+      { name: "test", conclusion: "failure", annotations: [BILLING_REFUSAL] },
+      { name: "e2e", conclusion: "failure", annotations: [BILLING_REFUSAL] },
+    ],
+  });
+  const day = new Date().toISOString().slice(0, 10);
+  github.ci.usage["demo-org"] = [
+    { sku: "actions_linux", quantity: 2310, grossAmount: 18.48, discountAmount: 18.48 },
+    { sku: "actions_macos", quantity: 40, grossAmount: 3.2, discountAmount: 0 },
+  ].map((u) => ({
+    ...u,
+    date: day,
+    product: "actions",
+    unitType: "minutes",
+    netAmount: Math.round((u.grossAmount - u.discountAmount) * 100) / 100,
+  }));
+}
 Bun.serve({ hostname: "127.0.0.1", port: archonPort, fetch: archon.app.fetch });
 Bun.serve({ hostname: "127.0.0.1", port: githubPort, fetch: github.app.fetch });
 
@@ -101,6 +140,7 @@ const config = parseConfig({
   projects: PROJECTS,
   orchestrator: { tickSeconds: 10 },
   billing: { monthlyUsd: 100, label: "synthetic subscription" },
+  ci: { accounts: { "demo-org": { includedMinutes: 3000, resetDay: 1 } } },
   auth: tokenMode
     ? {
         mode: "token",

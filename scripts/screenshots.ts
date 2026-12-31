@@ -11,6 +11,7 @@ const VIEWS = [
   ["overview", "/"],
   ["management", "/management"],
   ["developer", "/developer"],
+  ["ci", "/ci"],
   ["operator", "/operator"],
   ["backlog", "/queue"],
   ["health", "/health"],

@@ -126,11 +126,11 @@ function Repository(props: { r: CiRepo }) {
         <Empty text="no job measured in this billing period yet" />
       ) : (
         <div class="scroll">
+          <p class="source">
+            This period, measured from job timestamps. Forecast: {FORECAST_FORMULA}; no OS
+            multiplier.
+          </p>
           <table>
-            <caption>
-              This period, measured from job timestamps. Forecast: {FORECAST_FORMULA}; no OS
-              multiplier.
-            </caption>
             <thead>
               <tr>
                 <th scope="col">Workflow</th>
@@ -361,62 +361,60 @@ export function CiPage(props: { ctx: PageContext }) {
   const history = model.ciHistory(30);
   return (
     <Layout ctx={ctx} title="CI & limits">
-      <div class="grid">
-        <Card title="Budget and usage" wide>
-          {model.app.ci === null && (
-            <p class="muted">
-              CI monitoring is off (no GitHub token, or <code>ci.enabled: false</code>).
-            </p>
-          )}
-          {model.ciAccounts().map((a) => (
-            <Account a={a} />
-          ))}
+      <Card title="Budget and usage" wide>
+        {model.app.ci === null && (
           <p class="muted">
-            GitHub API rate limit:{" "}
-            {rate.data
-              ? `${rate.data.remaining ?? "?"} of ${rate.data.limit ?? "?"} left, resets ${rate.data.resetAt?.replace("T", " ").slice(0, 16) ?? "unknown"} UTC`
-              : "unavailable"}
+            CI monitoring is off (no GitHub token, or <code>ci.enabled: false</code>).
           </p>
-          <SourceNote s={rate} />
-        </Card>
-        <Card title="Repositories and workflows" wide>
-          {repos.length === 0 ? (
-            <Empty text="no repository configured for you" />
-          ) : (
-            repos.map((r) => <Repository r={r} />)
-          )}
-        </Card>
-        <Card title="Blocked verification queue" wide>
-          <p class="muted">
-            A commit stays UNVERIFIED until a run of the same workflow passes on that exact SHA.
-          </p>
-          <Ledger entries={model.ciLedger()} />
-        </Card>
-        <Card title="Replay plan" wide>
-          <p>
-            Mission Control never starts, re-runs or cancels GitHub Actions runs; run these
-            yourself. It reads the results and verifies each SHA.
-          </p>
-          <Replay ctx={ctx} plans={model.ciReplay()} />
-        </Card>
-        <Card title="Efficiency advisor" wide>
-          <p class="muted">Read-only recommendations. None removes a job or a required check.</p>
-          <Advice repos={repos} />
-        </Card>
-        <Card title="History" wide>
-          {history.length === 0 ? (
-            <Empty text="no CI history yet" />
-          ) : (
-            <ul class="list">
-              {history.map((a) => (
-                <li>
-                  <When at={a.at} /> {a.action} {a.target} <span class="muted">{a.actor}</span>
-                </li>
-              ))}
-            </ul>
-          )}
-        </Card>
-      </div>
+        )}
+        {model.ciAccounts().map((a) => (
+          <Account a={a} />
+        ))}
+        <p class="muted">
+          GitHub API rate limit:{" "}
+          {rate.data
+            ? `${rate.data.remaining ?? "?"} of ${rate.data.limit ?? "?"} left, resets ${rate.data.resetAt?.replace("T", " ").slice(0, 16) ?? "unknown"} UTC`
+            : "unavailable"}
+        </p>
+        <SourceNote s={rate} />
+      </Card>
+      <Card title="Repositories and workflows" wide>
+        {repos.length === 0 ? (
+          <Empty text="no repository configured for you" />
+        ) : (
+          repos.map((r) => <Repository r={r} />)
+        )}
+      </Card>
+      <Card title="Blocked verification queue" wide>
+        <p class="muted">
+          A commit stays UNVERIFIED until a run of the same workflow passes on that exact SHA.
+        </p>
+        <Ledger entries={model.ciLedger()} />
+      </Card>
+      <Card title="Replay plan" wide>
+        <p>
+          Mission Control never starts, re-runs or cancels GitHub Actions runs; run these yourself.
+          It reads the results and verifies each SHA.
+        </p>
+        <Replay ctx={ctx} plans={model.ciReplay()} />
+      </Card>
+      <Card title="Efficiency advisor" wide>
+        <p class="muted">Read-only recommendations. None removes a job or a required check.</p>
+        <Advice repos={repos} />
+      </Card>
+      <Card title="History" wide>
+        {history.length === 0 ? (
+          <Empty text="no CI history yet" />
+        ) : (
+          <ul class="list">
+            {history.map((a) => (
+              <li>
+                <When at={a.at} /> {a.action} {a.target} <span class="muted">{a.actor}</span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
     </Layout>
   );
 }
