@@ -2,6 +2,7 @@ import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
+import { AUTH_KINDS, TRANSPORTS } from "../../src/ai/connections.ts";
 import { redact, registerSecret } from "../../src/log.ts";
 import { audit, SYSTEM } from "../../src/store/audit.ts";
 import { DB_FILE, openDatabase, openMemoryDatabase } from "../../src/store/db.ts";
@@ -61,6 +62,16 @@ describe("store", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+
+  test("ai_connections accepts exactly the transports and sign-ins the code knows", () => {
+    const sql = MIGRATIONS.find((m) => m.version === 3)?.sql ?? "";
+    const allowed = (column: string) =>
+      [
+        ...(sql.match(new RegExp(`${column} IN \\(([^)]*)\\)`))?.[1] ?? "").matchAll(/'([^']+)'/g),
+      ].map((m) => m[1]);
+    expect(allowed("transport")).toEqual([...TRANSPORTS]);
+    expect(allowed("auth")).toEqual([...AUTH_KINDS]);
   });
 
   test("orchestrator starts disabled", () => {

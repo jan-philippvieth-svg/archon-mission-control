@@ -71,7 +71,9 @@ gains reach silently. Every creation, revocation, test and tool call is in the a
 view's "Recent calls and changes".
 
 **Test connection** on a connection's page calls `list_projects` and `get_autonomy_status`
-through the read API as that connection and reports the outcome.
+through the read API as that connection and reports the outcome. A connection's "Last call" counts
+only successful calls its client made, not tests or refused calls, so it shows whether the client
+has actually connected. Revoked and expired connections show neither instructions nor the test.
 
 ## Claude Desktop (local, stdio)
 

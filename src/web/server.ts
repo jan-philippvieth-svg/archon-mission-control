@@ -42,6 +42,7 @@ import {
 } from "../orchestrator/state.ts";
 import { createCommandSchema, type QueueCommand, queueCommandSchema } from "../queue/queue.ts";
 import { type AuditEntry, audit, recentAudit } from "../store/audit.ts";
+import { json } from "../store/db.ts";
 import {
   atLeast,
   derivedCsrf,
@@ -63,6 +64,7 @@ import {
   type ConnectionRow,
   ConsentPage,
   CreatedPage,
+  type CreateValues,
   OAuthErrorPage,
 } from "./views/ai.tsx";
 import { CiPage } from "./views/ci.tsx";
@@ -123,9 +125,11 @@ function defaultRemoteAddress(c: Context): string | null {
 
 /** Only same-site paths are valid return targets. */
 function safeBack(value: unknown): string {
-  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//")
-    ? value
-    : "/";
+  if (typeof value !== "string" || !value.startsWith("/")) return "/";
+  // The WHATWG parser reads `/\host` and `/<tab>/host` as `//host`, as browsers do.
+  const base = "http://same.invalid";
+  const url = new URL(value, base);
+  return url.origin === base ? `${url.pathname}${url.search}${url.hash}` : "/";
 }
 
 function withFlash(path: string, kind: "ok" | "error", message: string): string {
@@ -725,7 +729,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     const all = listConnections(db);
     const visible = all.filter((conn) => manageableBy(model, conn));
     const ids = new Set(visible.map((conn) => conn.id));
-    const calls = recentAudit(db, 500, "ai.").filter((e) =>
+    const calls = recentAudit(db, 500, { prefix: "ai." }).filter((e) =>
       e.actor.startsWith("ai:")
         ? ids.has(e.actor.slice(3))
         : e.target !== null && ids.has(e.target),
@@ -734,12 +738,17 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     const rows: ConnectionRow[] = visible.map((connection) => ({
       connection,
       state: connectionState(connection, config, now),
-      lastCall:
-        calls.find((e) => e.actor === `ai:${connection.id}` && e.action.startsWith("ai.tool."))
-          ?.at ?? null,
+      lastCall: calls.find((e) => isClientCall(e, connection.id))?.at ?? null,
     }));
     return { rows, hidden: all.length - visible.length, calls };
   }
+
+  /** A tool call the client itself made and that succeeded: dashboard tests and refusals do not show the client connected. */
+  const isClientCall = (e: AuditEntry, id: string) =>
+    e.actor === `ai:${id}` &&
+    e.action.startsWith("ai.tool.") &&
+    e.outcome === "ok" &&
+    json<{ via?: unknown }>(e.detail, {}).via !== "dashboard-test";
 
   const callsOf = (calls: AuditEntry[], id: string) =>
     calls.filter((e) => e.actor === `ai:${id}` || e.target === id).slice(0, 100);
@@ -761,20 +770,20 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     const body = await c.req.parseBody({ all: true });
     const text = (k: string) => (typeof body[k] === "string" ? body[k] : "");
     const ctx = ctxOf(c);
-    const scopes = [body.scopes ?? []].flat().filter((v): v is string => typeof v === "string");
+    const values: CreateValues = {
+      name: text("name"),
+      clientType: text("clientType"),
+      transport: text("transport"),
+      auth: text("auth"),
+      scopes: [body.scopes ?? []].flat().filter((v): v is string => typeof v === "string"),
+      expiresInDays: text("expiresInDays"),
+      redirectUris: text("redirectUris"),
+    };
     try {
       const created = createConnection(
         db,
         config,
-        {
-          name: text("name"),
-          clientType: text("clientType"),
-          transport: text("transport"),
-          auth: text("auth"),
-          scopes,
-          expiresInDays: text("expiresInDays"),
-          redirectUris: text("redirectUris").split(/\s+/).filter(Boolean),
-        },
+        { ...values, redirectUris: values.redirectUris.split(/\s+/).filter(Boolean) },
         {
           actor: operatorActor(c.get("user")),
           visibleProjects: config.projects
@@ -787,7 +796,10 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     } catch (err) {
       if (!(err instanceof ConnectionError)) throw err;
       const o = aiOverview(ctx.model);
-      return c.html(AiPage({ ctx, ...o, calls: o.calls.slice(0, 100), error: err.message }), 400);
+      return c.html(
+        AiPage({ ctx, ...o, calls: o.calls.slice(0, 100), error: err.message, values }),
+        400,
+      );
     }
   });
 

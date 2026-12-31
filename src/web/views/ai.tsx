@@ -68,8 +68,19 @@ function Exposure(props: { ctx: PageContext }) {
   );
 }
 
-function CreateForm(props: { ctx: PageContext; error?: string }) {
-  const { ctx } = props;
+/** What the operator submitted, shown again when creating the connection failed. */
+export interface CreateValues {
+  name: string;
+  clientType: string;
+  transport: string;
+  auth: string;
+  scopes: string[];
+  expiresInDays: string;
+  redirectUris: string;
+}
+
+function CreateForm(props: { ctx: PageContext; error?: string; values?: CreateValues }) {
+  const { ctx, values } = props;
   const config = ctx.model.app.config;
   return (
     <Form ctx={ctx} action="/ai/connections" class="stack narrow" id="create-connection">
@@ -80,36 +91,51 @@ function CreateForm(props: { ctx: PageContext; error?: string }) {
       )}
       <label>
         Name
-        <input name="name" required maxlength={80} />
+        <input name="name" required maxlength={80} value={values?.name} />
       </label>
       <label>
         Client
         <select name="clientType" required>
           {CLIENT_TYPES.map((t) => (
-            <option value={t}>{t}</option>
+            <option value={t} selected={values?.clientType === t}>
+              {t}
+            </option>
           ))}
         </select>
       </label>
       <label>
         Transport
         <select name="transport" required>
-          <option value="stdio">stdio (local, docker compose exec)</option>
-          <option value="http">Streamable HTTP</option>
+          <option value="stdio" selected={values?.transport === "stdio"}>
+            stdio (local, docker compose exec)
+          </option>
+          <option value="http" selected={values?.transport === "http"}>
+            Streamable HTTP
+          </option>
         </select>
       </label>
       <label>
         Sign-in
         <select name="auth" required>
-          <option value="token">bearer token</option>
-          <option value="oauth">OAuth 2.1 (needs ai.http.publicUrl)</option>
+          <option value="token" selected={values?.auth === "token"}>
+            bearer token
+          </option>
+          <option value="oauth" selected={values?.auth === "oauth"}>
+            OAuth 2.1 (needs ai.http.publicUrl)
+          </option>
         </select>
       </label>
       <fieldset class="choices">
         <legend>Projects this connection may read</legend>
         {ctx.model.projects().map((p) => (
           <label>
-            <input type="checkbox" name="scopes" value={p.id} /> {p.name}{" "}
-            <span class="muted">({p.realm})</span>
+            <input
+              type="checkbox"
+              name="scopes"
+              value={p.id}
+              checked={values?.scopes.includes(p.id)}
+            />{" "}
+            {p.name} <span class="muted">({p.realm})</span>
           </label>
         ))}
       </fieldset>
@@ -120,7 +146,7 @@ function CreateForm(props: { ctx: PageContext; error?: string }) {
           name="expiresInDays"
           min={1}
           max={config.ai.maxConnectionDays}
-          value={String(Math.min(30, config.ai.maxConnectionDays))}
+          value={values?.expiresInDays ?? String(Math.min(30, config.ai.maxConnectionDays))}
           required
         />
       </label>
@@ -130,7 +156,9 @@ function CreateForm(props: { ctx: PageContext; error?: string }) {
           name="redirectUris"
           rows={2}
           placeholder="https://claude.ai/api/mcp/auth_callback"
-        />
+        >
+          {values?.redirectUris}
+        </textarea>
       </label>
       <button type="submit">Create connection</button>
     </Form>
@@ -146,12 +174,12 @@ function ConnectionsTable(props: { ctx: PageContext; rows: ConnectionRow[]; hidd
           <thead>
             <tr>
               <th scope="col">Name</th>
+              <th scope="col">State</th>
               <th scope="col">Client</th>
               <th scope="col">Transport</th>
               <th scope="col">Projects</th>
               <th scope="col">Created</th>
               <th scope="col">Expires</th>
-              <th scope="col">State</th>
               <th scope="col">Last call</th>
             </tr>
           </thead>
@@ -160,6 +188,9 @@ function ConnectionsTable(props: { ctx: PageContext; rows: ConnectionRow[]; hidd
               <tr>
                 <td>
                   <a href={`/ai/connections/${encodeURIComponent(c.id)}`}>{c.name}</a>
+                </td>
+                <td>
+                  <Pill text={state} tone={STATE_TONE[state]} />
                 </td>
                 <td>{c.clientType}</td>
                 <td>
@@ -171,9 +202,6 @@ function ConnectionsTable(props: { ctx: PageContext; rows: ConnectionRow[]; hidd
                 </td>
                 <td>
                   <When at={c.expiresAt} />
-                </td>
-                <td>
-                  <Pill text={state} tone={STATE_TONE[state]} />
                 </td>
                 <td>
                   <When at={lastCall} />
@@ -196,7 +224,13 @@ function detailOf(e: AuditEntry): Record<string, unknown> {
   return json<Record<string, unknown>>(e.detail, {});
 }
 
-function RecentCalls(props: { calls: AuditEntry[] }) {
+/** Assistant calls are audited as `ai:<connection id>`; operators know connections by name. */
+function who(e: AuditEntry, names: Map<string, string>): string {
+  const name = e.actor.startsWith("ai:") ? names.get(e.actor.slice(3)) : undefined;
+  return name ?? e.actor;
+}
+
+function RecentCalls(props: { calls: AuditEntry[]; names: Map<string, string> }) {
   if (props.calls.length === 0) return <Empty text="no calls recorded yet" />;
   return (
     <div class="scroll">
@@ -220,7 +254,7 @@ function RecentCalls(props: { calls: AuditEntry[] }) {
                 <td>
                   <When at={e.at} />
                 </td>
-                <td>{e.actor}</td>
+                <td>{who(e, props.names)}</td>
                 <td>
                   <code>{e.action}</code>
                 </td>
@@ -228,6 +262,7 @@ function RecentCalls(props: { calls: AuditEntry[] }) {
                 <td>
                   <Pill text={e.outcome} tone={e.outcome === "ok" ? "running" : "failed"} />
                   {typeof d.error === "string" ? ` ${d.error}` : ""}
+                  {typeof d.requested === "string" ? ` (requested ${d.requested})` : ""}
                 </td>
                 <td>{typeof d.via === "string" ? d.via : ""}</td>
                 <td>
@@ -248,6 +283,7 @@ export function AiPage(props: {
   hidden: number;
   calls: AuditEntry[];
   error?: string;
+  values?: CreateValues;
 }) {
   const { ctx } = props;
   return (
@@ -264,10 +300,13 @@ export function AiPage(props: {
         <ConnectionsTable ctx={ctx} rows={props.rows} hidden={props.hidden} />
       </Card>
       <Card title="New connection" wide>
-        <CreateForm ctx={ctx} error={props.error} />
+        <CreateForm ctx={ctx} error={props.error} values={props.values} />
       </Card>
       <Card title="Recent calls and changes" wide>
-        <RecentCalls calls={props.calls} />
+        <RecentCalls
+          calls={props.calls}
+          names={new Map(props.rows.map((r) => [r.connection.id, r.connection.name]))}
+        />
       </Card>
     </Layout>
   );
@@ -299,6 +338,7 @@ export function ConnectionPage(props: {
   const { ctx } = props;
   const { connection: c, state } = props.row;
   const config = ctx.model.app.config;
+  const ended = state === "revoked" || state === "expired";
   return (
     <Layout ctx={ctx} title={`AI connection ${c.name}`}>
       <Card title="Connection" wide>
@@ -340,10 +380,12 @@ export function ConnectionPage(props: {
             </div>
           )}
         </dl>
-        <Form ctx={ctx} action="/actions/ai/test" class="inline">
-          <input type="hidden" name="id" value={c.id} />
-          <button type="submit">Test connection</button>
-        </Form>
+        {!ended && (
+          <Form ctx={ctx} action="/actions/ai/test" class="inline">
+            <input type="hidden" name="id" value={c.id} />
+            <button type="submit">Test connection</button>
+          </Form>
+        )}
         {!c.revokedAt && (
           <Form ctx={ctx} action="/actions/ai/revoke" class="inline">
             <input type="hidden" name="id" value={c.id} />
@@ -356,10 +398,14 @@ export function ConnectionPage(props: {
         )}
       </Card>
       <Card title="How to connect" wide>
-        <Instructions items={connectionInstructions(c, config)} />
+        {ended ? (
+          <Empty text={`this connection is ${state}; create a new one to connect again`} />
+        ) : (
+          <Instructions items={connectionInstructions(c, config)} />
+        )}
       </Card>
       <Card title="Recent calls" wide>
-        <RecentCalls calls={props.calls} />
+        <RecentCalls calls={props.calls} names={new Map([[c.id, c.name]])} />
       </Card>
     </Layout>
   );

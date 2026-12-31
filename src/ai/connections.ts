@@ -17,8 +17,11 @@ export const CLIENT_TYPES = [
   "generic",
 ] as const;
 export type ClientType = (typeof CLIENT_TYPES)[number];
-export type Transport = "stdio" | "http";
-export type AuthKind = "token" | "oauth";
+// Migration 3's CHECK constraints on ai_connections list the same values.
+export const TRANSPORTS = ["stdio", "http"] as const;
+export type Transport = (typeof TRANSPORTS)[number];
+export const AUTH_KINDS = ["token", "oauth"] as const;
+export type AuthKind = (typeof AUTH_KINDS)[number];
 
 export interface Connection {
   id: string;
@@ -108,8 +111,8 @@ function redirectUri(value: string): boolean {
 export const newConnectionSchema = z.object({
   name: z.string().trim().min(1).max(80),
   clientType: z.enum(CLIENT_TYPES),
-  transport: z.enum(["stdio", "http"]),
-  auth: z.enum(["token", "oauth"]),
+  transport: z.enum(TRANSPORTS),
+  auth: z.enum(AUTH_KINDS),
   scopes: z.array(z.string().min(1)).min(1, "choose at least one project"),
   expiresInDays: z.coerce.number().int().min(1),
   redirectUris: z

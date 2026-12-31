@@ -138,6 +138,16 @@ describe("views", () => {
     expect(later).toContain("Stale — Archon /api/dashboard/runs");
     expect(later).toContain("last good data");
   });
+
+  test("assistant reads do not push other entries out of the activity and CI feeds", async () => {
+    const { h, web } = setup();
+    audit(h.app.db, ORCHESTRATOR, "ci.ledger.blocked", "synthetic/feed", "refused");
+    const assistant = { name: "ai:conn-synthetic", kind: "ai-connection" as const };
+    for (let i = 0; i < 500; i++) audit(h.app.db, assistant, "ai.tool.list_projects", null, "ok");
+    const b = new Browser(web);
+    expect(await (await b.get("/")).text()).toContain("ci.ledger.blocked synthetic/feed");
+    expect(await (await b.get("/ci")).text()).toContain("ci.ledger.blocked");
+  });
 });
 
 describe("operator surfaces say what holds", () => {
@@ -289,6 +299,25 @@ describe("authentication and roles", () => {
     expect(res.headers.get("location")).toBe("/login");
     expect((await b.post("/login", { token: "wrong" })).status).toBe(401);
     expect((await b.post("/actions/tick", { csrf: "x" })).status).toBe(401);
+  });
+
+  test("sign-in returns only to same-site paths", async () => {
+    const { web } = setup(tokenAuth);
+    const target = async (next: string) =>
+      (await new Browser(web).post("/login", { token: TOKENS.operator, next })).headers.get(
+        "location",
+      );
+    expect(await target("/ai?tab=calls#recent")).toBe("/ai?tab=calls#recent");
+    for (const next of [
+      "//evil.example.com",
+      "/\\evil.example.com",
+      "/\t/evil.example.com",
+      "/\n/evil.example.com",
+      "https://evil.example.com",
+      "evil",
+    ]) {
+      expect(await target(next), JSON.stringify(next)).toBe("/");
+    }
   });
 
   test("the session cookie is HttpOnly and SameSite=Strict, and only its hash is stored", async () => {

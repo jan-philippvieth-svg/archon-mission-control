@@ -38,7 +38,7 @@ import type { PullWithChecks } from "../orchestrator/poller.ts";
 import { type CompletionReport, getReport, listReports } from "../orchestrator/reports.ts";
 import { type OrchestratorState, readState, timeboxEnd } from "../orchestrator/state.ts";
 import type { Project } from "../queue/queue.ts";
-import { type AuditEntry, recentAudit } from "../store/audit.ts";
+import { type AuditEntry, type AuditFilter, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
 import { type Freshness, freshness, getSnapshot, type Snapshot } from "../store/snapshots.ts";
 import { type User, visibleProjectIds } from "./auth.ts";
@@ -320,9 +320,7 @@ export class ReadModel {
   }
 
   ciHistory(limit = 50): AuditEntry[] {
-    return this.audit(limit * 4)
-      .filter((a) => a.action.startsWith("ci."))
-      .slice(0, limit);
+    return this.audit(limit, { prefix: "ci." });
   }
 
   rateLimit(): Sourced<RateLimit> {
@@ -395,8 +393,8 @@ export class ReadModel {
   }
 
   /** Audit entries about items, runs or projects outside the user's realms are hidden. */
-  audit(limit = 200): AuditEntry[] {
-    if (this.projectIds === null) return recentAudit(this.app.db, limit);
+  audit(limit = 200, filter: AuditFilter = {}): AuditEntry[] {
+    if (this.projectIds === null) return recentAudit(this.app.db, limit, filter);
     const allItems = new Map(this.app.queue.items().map((i) => [i.id, i.projectId]));
     const runs = new Map(
       this.app.db
@@ -413,7 +411,7 @@ export class ReadModel {
           "SELECT project_id FROM decisions WHERE id = ?",
         )
         .get(id);
-    return recentAudit(this.app.db, limit * 3)
+    return recentAudit(this.app.db, limit * 3, filter)
       .filter((a) => {
         if (a.target === null) return true;
         if (allItems.has(a.target)) return this.canSee(allItems.get(a.target));
@@ -451,7 +449,7 @@ export class ReadModel {
       });
     }
     // Assistant reads are listed on the AI integrations view, not in the activity feed.
-    for (const a of this.audit(limit).filter((e) => !e.action.startsWith("ai.tool."))) {
+    for (const a of this.audit(limit, { exclude: "ai.tool." })) {
       const external = a.action.startsWith("archon.") || a.action.startsWith("github.");
       entries.push({
         at: a.at,

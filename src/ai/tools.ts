@@ -14,7 +14,7 @@ import {
   type ToolContract,
   type ToolName,
 } from "./contract.ts";
-import { BUDGET, untrusted, untrustedOrNull } from "./sanitize.ts";
+import { BUDGET, redactForAssistant, untrusted, untrustedOrNull } from "./sanitize.ts";
 
 export class ReadError extends Error {
   constructor(
@@ -595,7 +595,7 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
         readOnly: config.access.readOnly,
         mode: s.mode,
         modeUntil: until === null ? null : new Date(until).toISOString(),
-        modeSetBy: s.modeSetBy,
+        modeSetBy: s.modeSetBy === null ? null : redactForAssistant(s.modeSetBy),
         emergencyStop: s.emergencyStop,
         stopReason: untrustedOrNull(s.stopReason, BUDGET.text),
         allowedModes: [...config.autonomy.allowedModes],
