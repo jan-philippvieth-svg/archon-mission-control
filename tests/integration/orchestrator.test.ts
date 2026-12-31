@@ -826,8 +826,32 @@ describe("capacity strategy", () => {
     h.advance(60_000);
     read(100);
     await h.app.orchestrator.tick();
-    expect(capacity().filter((d) => d.status === "open")).toHaveLength(1);
+    const second = capacity().find((d) => d.status === "open");
     expect(capacity()).toHaveLength(2);
+
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: second?.id ?? "", note: "" },
+      operator,
+    );
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    read(100);
+    await h.app.orchestrator.tick();
+    expect(capacity()).toHaveLength(2);
+    expect(capacity().find((d) => d.id === second?.id)).toMatchObject({
+      status: "resolved",
+      resolvedBy: "ops",
+    });
+
+    h.advance(60_000);
+    read(20);
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    read(100);
+    await h.app.orchestrator.tick();
+    expect(capacity().filter((d) => d.status === "open")).toHaveLength(1);
+    expect(capacity()).toHaveLength(3);
   });
 
   test("an operator may override the strategy, but never a host refusal", async () => {
