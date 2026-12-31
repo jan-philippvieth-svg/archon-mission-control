@@ -10,7 +10,7 @@ serves one read-only interface, the [read API v1](ai-read-api.md), in three ways
   deliberate configuration change, for hosted clients;
 - **plain HTTP** at `/api/read/v1` for scripts.
 
-All three call the same twelve tools, which only read. No tool or route starts, stops, changes,
+All three call the same thirteen tools, which only read. No tool or route starts, stops, changes,
 merges or deploys anything, runs a command, or writes anything except its own audit entry. The
 [security guide](ai-security.md) has the threat model and the rules for remote access.
 
@@ -18,9 +18,10 @@ merges or deploys anything, runs a command, or writes anything except its own au
 
 `list_projects`, `get_project_status`, `list_active_runs`, `get_run_progress`, `get_backlog`,
 `get_pending_decisions`, `get_recent_reports`, `get_host_health`, `get_resource_usage`,
-`get_ci_status`, `get_autonomy_status` and `get_pr_hygiene` (which open pull requests are
-integrated, superseded, duplicates, stack bases, waiting on checks or stale, with evidence and
-commands for you to run). Each answer names its sources and when they were
+`get_ci_status`, `get_capacity` (quota windows, the strategy mode and why each queued item would
+start, wait or should be downsized), `get_autonomy_status` and `get_pr_hygiene` (which open pull
+requests are integrated, superseded, duplicates, stack bases, waiting on checks or stale, with
+evidence and commands for you to run). Each answer names its sources and when they were
 fetched, says whether they are fresh, stale or unavailable, and marks text written by
 repositories, runs, reports or users as `untrusted-text`. Billed cost and estimated cost are
 separate fields; what is unknown reads `unavailable`. Details: [read API](ai-read-api.md).

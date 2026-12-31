@@ -66,7 +66,7 @@ describe("amc mcp (stdio)", () => {
     );
     expect(client.getServerVersion()?.name).toBe("archon-mission-control");
     const { tools } = await client.listTools();
-    expect(tools.map((t) => t.name)).toHaveLength(12);
+    expect(tools.map((t) => t.name)).toHaveLength(13);
     const ok = await client.callTool({ name: "list_projects", arguments: {} });
     expect(ok.isError).toBeFalsy();
     expect(envelopeOf(CONTRACTS.list_projects, ok.structuredContent).data.projects).toHaveLength(3);

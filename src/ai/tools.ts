@@ -585,6 +585,87 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
     };
   }),
 
+  readTool(CONTRACTS.get_capacity, (ctx) => {
+    const { model } = ctx;
+    const c = model.capacity();
+    const attention = model.attention();
+    return {
+      data: {
+        strategy: {
+          mode: c.strategy.mode,
+          setBy: c.strategy.setBy === null ? null : redactForAssistant(c.strategy.setBy),
+          setAt: c.strategy.setAt,
+          autonomy: untrusted(
+            c.autonomy.pausedBy ? `${c.autonomy.label}: ${c.autonomy.pausedBy}` : c.autonomy.label,
+            BUDGET.text,
+          ),
+        },
+        aiWindows: c.windows.map((w) => ({
+          id: w.id,
+          label: untrusted(w.label, BUDGET.label),
+          provider: untrusted(w.provider, BUDGET.label),
+          unit: w.unit,
+          source: w.source,
+          freshness: w.freshness,
+          observedAt: w.reading?.observedAt ?? null,
+          ageMinutes: w.ageMinutes,
+          usedPercent: w.usedPercent,
+          used: w.reading?.used ?? null,
+          limit: w.reading?.limit ?? null,
+          resetAt: w.resetAt,
+          status: w.status,
+          note: untrustedOrNull(w.reading?.note ?? null, BUDGET.text),
+        })),
+        actions: c.actions.map((a) =>
+          a.hidden !== null
+            ? { status: "hidden" as const, owner: a.owner }
+            : {
+                status: a.enforced ? ("enforced" as const) : ("not-enforced" as const),
+                owner: a.owner,
+                reportedMinutes: a.figures.reportedMinutes,
+                includedMinutes: a.limits?.includedMinutes ?? null,
+                periodEnd: a.period.end,
+              },
+        ),
+        host: c.host && {
+          at: c.host.sample.at,
+          memoryAvailableMiB: c.host.sample.memory.availableMiB,
+          load1: c.host.sample.cpu.load1,
+          cores: c.host.sample.cpu.cores,
+          pidHeadroom: c.host.headroom,
+          requiredPidHeadroom: c.host.requiredHeadroom,
+          blockingAlerts: c.host.alerts
+            .filter((a) => a.blocksAdmission)
+            .map((a) => untrusted(a.message, BUDGET.text)),
+        },
+        forecast: c.forecast,
+        items: c.items.map((i) => ({
+          itemId: i.itemId,
+          project: i.projectId,
+          title: untrusted(i.title, BUDGET.label),
+          taskClass: i.taskClass,
+          verdict: i.verdict,
+          isNext: i.isNext,
+          reasons: i.reasons.map((r) => untrusted(r, BUDGET.text)),
+          limit: untrustedOrNull(i.limit, BUDGET.label),
+          until: i.until,
+          demand: {
+            ai: i.demand.ai.map((d) => ({
+              windowId: d.windowId,
+              percent: d.value,
+              basis: d.basis,
+            })),
+            ciMinutes: i.demand.ciMinutes,
+            cpuCores: i.demand.cpuCores.value,
+            memMiB: i.demand.memMiB.value,
+            pids: i.demand.pids?.value ?? null,
+            runtimeMin: i.demand.runtimeMin,
+          },
+        })),
+      },
+      sources: [database(ctx), source(attention)],
+    };
+  }),
   readTool(CONTRACTS.get_autonomy_status, (ctx) => {
     const { model } = ctx;
     const { config, db, orchestrator } = model.app;

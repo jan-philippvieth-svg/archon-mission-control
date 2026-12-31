@@ -28,7 +28,7 @@ every configured project.
 and `business`). Users see only their realms; all reads — pages, JSON, metrics, activity, audit —
 are filtered on the server, and actions on items, runs or decisions of another realm are refused.
 
-**AI assistant access.** ChatGPT, Claude and other MCP clients read through twelve read-only
+**AI assistant access.** ChatGPT, Claude and other MCP clients read through thirteen read-only
 tools, over stdio or `/mcp` and `/api/read/v1` on the same port. Each connection is created by an
 operator with explicit projects and an expiry, authenticates with a hashed bearer token or OAuth
 2.1 with PKCE, is re-checked on every request (revocation is immediate), rate limited and audited
