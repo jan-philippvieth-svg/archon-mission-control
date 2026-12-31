@@ -152,6 +152,7 @@ function ItemRow(props: {
   const strategy = e.admission?.strategy;
   return (
     <li
+      id={item.id}
       class={e.isNext ? "item next" : "item"}
       data-item-id={item.id}
       tabindex={operator ? 0 : undefined}

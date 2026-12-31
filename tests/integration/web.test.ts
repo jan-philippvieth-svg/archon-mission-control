@@ -565,6 +565,8 @@ describe("capacity & strategy", () => {
     const page = await (await dev.get("/capacity")).text();
     expect(page).toContain("5-hour window");
     expect(page).toContain("usage unknown (no fresh reading)");
+    expect(page).toContain(`href="/queue#${itemId}"`);
+    expect(await (await dev.get("/queue")).text()).toContain(`id="${itemId}"`);
     expect(page).not.toContain('action="/actions/strategy"');
     const csrf = await dev.csrf("/capacity");
     expect((await dev.post("/actions/strategy", { mode: "balanced", csrf })).status).toBe(403);
@@ -618,6 +620,18 @@ describe("capacity & strategy", () => {
     const after = await (await ops.get("/capacity")).text();
     expect(after).toContain("42 %");
     expect(after).toContain("in 4h 0m");
+    expect(after).toContain("quota.manual-entry five-hour (ok) — used 42, resetAt");
+    expect(after).toContain("insufficient data (needs two readings");
+    expect(after).not.toContain("no data (");
+  });
+
+  test("without quota windows the panel says the mode holds no AI work", async () => {
+    const { web } = setup(tokenAuth);
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    expect(await (await ops.get("/capacity")).text()).toContain(
+      "No quota windows are configured, so the mode holds no AI work",
+    );
   });
 });
 

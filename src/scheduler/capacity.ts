@@ -122,7 +122,10 @@ const manualSchema = z.object({
 });
 export type ManualEntry = z.input<typeof manualSchema>;
 
-/** Stores an operator-entered reading, observed now, and audits it. */
+/**
+ * Stores an operator-entered reading, observed now, and audits it. Without a reset time it keeps
+ * the latest reading's reset while that is still ahead: a new usage figure does not move the period.
+ */
 export function recordManualReading(
   db: Db,
   config: Config,
@@ -143,7 +146,8 @@ export function recordManualReading(
   const limit = window.unit === "units" ? (e.limit ?? window.limit ?? null) : null;
   if (window.unit === "units" && limit === null)
     throw new QuotaError(`window ${window.id} counts units and needs a limit`);
-  let resetAt: string | null = null;
+  const previous = readings(db, window.id, 1)[0];
+  let resetAt = previous?.resetAt && Date.parse(previous.resetAt) > now ? previous.resetAt : null;
   if (e.resetAt) {
     const at = Date.parse(e.resetAt);
     if (!Number.isFinite(at)) throw new QuotaError("reset time is not a valid date");
@@ -369,15 +373,39 @@ export interface WindowForecast {
   windowId: string;
   usedPercent: number | null;
   resetAt: string | null;
-  /** Percent per hour between the two latest readings of the current period; null without two. */
+  /** Percent per hour across this period's readings; null when they span too little time. */
   burnPerHour: number | null;
   burnBasis: string;
+  /** At most 100; a window that would pass it shows `exhaustsAt` instead. */
   projectedAtReset: number | null;
+  /** Always after now and before the reset; null when the window is not projected to run out. */
   exhaustsAt: string | null;
   reservedPercent: number;
   queuedPercent: number;
   /** Queued items, in priority order, whose demand fits before the reset after the reserve. */
   fitBeforeReset: number;
+}
+
+/** Readings closer together than this give no burn rate: a small change would read as a huge one. */
+export const MIN_BURN_SPAN_MINUTES = 30;
+
+function burnRate(
+  recent: Reading[],
+): { perHour: number; basis: string } | { perHour: null; basis: string } {
+  const latest = recent[0];
+  const oldest = recent[recent.length - 1];
+  const insufficient = `insufficient data (needs two readings of this period at least ${MIN_BURN_SPAN_MINUTES} min apart)`;
+  if (!latest || !oldest || latest === oldest) return { perHour: null, basis: insufficient };
+  const minutes = (Date.parse(latest.observedAt) - Date.parse(oldest.observedAt)) / 60_000;
+  const a = percentOf(latest);
+  const b = percentOf(oldest);
+  if (minutes < MIN_BURN_SPAN_MINUTES || a === null || b === null)
+    return { perHour: null, basis: insufficient };
+  const span = `${Math.floor(minutes / 60)}h ${Math.round(minutes % 60)}m`;
+  return {
+    perHour: Math.max(0, ((a - b) / minutes) * 60),
+    basis: `measured over ${span} (${recent.length} readings)`,
+  };
 }
 
 /** Projects each window to its reset from measured readings; nothing is projected from one. */
@@ -392,26 +420,18 @@ export function forecastWindow(
   const recent = readings(db, w.id, 20).filter(
     (r) => freshnessOf(r, config, now) !== "obsolete" && r.resetAt === w.reading?.resetAt,
   );
-  const [latest, previous] = recent;
-  let burnPerHour: number | null = null;
-  if (latest && previous) {
-    const hours = (Date.parse(latest.observedAt) - Date.parse(previous.observedAt)) / 3_600_000;
-    const a = percentOf(latest);
-    const b = percentOf(previous);
-    if (hours > 0 && a !== null && b !== null) burnPerHour = Math.max(0, (a - b) / hours);
+  const burn = burnRate(recent);
+  const used = w.usedPercent;
+  const rate = burn.perHour;
+  const resetMs = w.resetAt ? Date.parse(w.resetAt) : null;
+  let projected: number | null = null;
+  let exhaustsAt: string | null = null;
+  if (used !== null && used < 100 && rate !== null && resetMs !== null) {
+    const hoursLeft = Math.max(0, (resetMs - now) / 3_600_000);
+    projected = Math.min(100, Math.round((used + rate * hoursLeft) * 10) / 10);
+    const at = rate > 0 ? now + ((100 - used) / rate) * 3_600_000 : null;
+    if (at !== null && at < resetMs) exhaustsAt = new Date(at).toISOString();
   }
-  const hoursLeft = w.resetAt ? Math.max(0, (Date.parse(w.resetAt) - now) / 3_600_000) : null;
-  const projected =
-    w.usedPercent !== null && burnPerHour !== null && hoursLeft !== null
-      ? Math.round((w.usedPercent + burnPerHour * hoursLeft) * 10) / 10
-      : null;
-  const exhaustsAt =
-    w.usedPercent !== null && burnPerHour && hoursLeft !== null
-      ? (() => {
-          const at = now + ((100 - w.usedPercent) / burnPerHour) * 3_600_000;
-          return w.resetAt && at < Date.parse(w.resetAt) ? new Date(at).toISOString() : null;
-        })()
-      : null;
   let room = w.usedPercent === null ? 0 : 100 - w.usedPercent - reservedPercent;
   let fit = 0;
   for (const d of queuedDemands) {
@@ -423,11 +443,8 @@ export function forecastWindow(
     windowId: w.id,
     usedPercent: w.usedPercent,
     resetAt: w.resetAt,
-    burnPerHour: burnPerHour === null ? null : Math.round(burnPerHour * 10) / 10,
-    burnBasis:
-      burnPerHour === null
-        ? "no data (needs two readings of this period)"
-        : "measured from 2 readings",
+    burnPerHour: burn.perHour === null ? null : Math.round(burn.perHour * 10) / 10,
+    burnBasis: burn.basis,
     projectedAtReset: projected,
     exhaustsAt,
     reservedPercent: Math.round(reservedPercent * 10) / 10,
