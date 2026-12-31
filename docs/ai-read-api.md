@@ -9,19 +9,19 @@ time. MCP `tools/list` advertises each tool with its input and output schema and
 
 ## Tools
 
-| Tool                    | Input                                       | Returns                                                                                                                                   | Sources                                                                      |
-| ----------------------- | ------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| `list_projects`         | —                                           | projects in scope: id, name, realm, repository, workflow, priority, paused, queued and active item counts                                  | Mission Control database                                                     |
-| `get_project_status`    | `project`                                   | items by state, active items, last five runs, open pull requests, unverified CI entries, open decisions                                   | database; GitHub open pull requests snapshot                                 |
-| `list_active_runs`      | `project?`, `cursor?`, `limit?`             | pending, running and paused Archon runs: step, total steps, start, last activity, owner observation, work item                            | Archon run list as last fetched                                              |
-| `get_run_progress`      | `run`                                       | one run's status, timing, reported cost and tokens, and per-node state and error                                                          | database; Archon run detail, read live (unavailable when Archon does not answer) |
-| `get_backlog`           | `project?`, `cursor?`, `limit?`             | queued and waiting items in priority order: effective priority, pinned, paused, next to start, what each waits for                        | database                                                                     |
-| `get_pending_decisions` | `project?`, `cursor?`, `limit?`             | open decisions: kind, category, title, why, evidence labels and http(s) links                                                             | database                                                                     |
-| `get_recent_reports`    | `project?`, `cursor?`, `limit?`             | completion reports, newest first: outcome, runtime, reported cost and tokens, failing node, error, attempts, artifacts, interventions      | database                                                                     |
-| `get_host_health`       | —                                           | latest host sample: CPU cores and load, memory, disks, PIDs and headroom, processes, zombies by command, PID 1, alerts                    | host sample (`/proc` and cgroup); stale after three sampling intervals       |
-| `get_resource_usage`    | `project?`, `days?` (1–90, 30)              | `billed`: operator-entered subscription and GitHub-reported Actions usage per owner; `estimated`: provider-reported run cost and tokens    | database; GitHub billing usage snapshots                                     |
-| `get_ci_status`         | `project?`, `cursor?`, `limit?`             | per repository: visibility, last ten workflow runs, CI that GitHub never ran, billable minutes per workflow this period                    | database; GitHub repository and workflow run snapshots                       |
-| `get_autonomy_status`   | —                                           | read-only flag, mode and its end, emergency stop and reason, allowed modes, launch blockers, summary, operating hours, last tick           | database                                                                     |
+| Tool                    | Input                           | Returns                                                                                                                                 | Sources                                                                          |
+| ----------------------- | ------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------- |
+| `list_projects`         | —                               | projects in scope: id, name, realm, repository, workflow, priority, paused, queued and active item counts                               | Mission Control database                                                         |
+| `get_project_status`    | `project`                       | items by state, active items, last five runs, open pull requests, unverified CI entries, open decisions                                 | database; GitHub open pull requests snapshot                                     |
+| `list_active_runs`      | `project?`, `cursor?`, `limit?` | pending, running and paused Archon runs: step, total steps, start, last activity, owner observation, work item                          | Archon run list as last fetched                                                  |
+| `get_run_progress`      | `run`                           | one run's status, timing, reported cost and tokens, and per-node state and error                                                        | database; Archon run detail, read live (unavailable when Archon does not answer) |
+| `get_backlog`           | `project?`, `cursor?`, `limit?` | queued and waiting items in priority order: effective priority, pinned, paused, next to start, what each waits for                      | database                                                                         |
+| `get_pending_decisions` | `project?`, `cursor?`, `limit?` | open decisions: kind, category, title, why, evidence labels and http(s) links                                                           | database                                                                         |
+| `get_recent_reports`    | `project?`, `cursor?`, `limit?` | completion reports, newest first: outcome, runtime, reported cost and tokens, failing node, error, attempts, artifacts, interventions   | database                                                                         |
+| `get_host_health`       | —                               | latest host sample: CPU cores and load, memory, disks, PIDs and headroom, processes, zombies by command, PID 1, alerts                  | host sample (`/proc` and cgroup); stale after three sampling intervals           |
+| `get_resource_usage`    | `project?`, `days?` (1–90, 30)  | `billed`: operator-entered subscription and GitHub-reported Actions usage per owner; `estimated`: provider-reported run cost and tokens | database; GitHub billing usage snapshots                                         |
+| `get_ci_status`         | `project?`, `cursor?`, `limit?` | per repository: visibility, last ten workflow runs, CI that GitHub never ran, billable minutes per workflow this period                 | database; GitHub repository and workflow run snapshots                           |
+| `get_autonomy_status`   | —                               | read-only flag, mode and its end, emergency stop and reason, allowed modes, launch blockers, summary, operating hours, last tick        | database                                                                         |
 
 A `project` outside the connection's scope answers `not_found`, exactly like one that does not
 exist; so does a `run` of such a project. Instance-wide figures that span projects — the
@@ -84,15 +84,15 @@ an answer stays inside what clients accept; follow `nextCursor` until it is null
 
 ## Errors
 
-| Code                 | HTTP | MCP                         | When                                                                  |
-| -------------------- | ---- | --------------------------- | --------------------------------------------------------------------- |
-| `invalid_input`      | 400  | `isError` result            | input does not match the schema, or a foreign cursor                  |
+| Code                 | HTTP | MCP                          | When                                                                      |
+| -------------------- | ---- | ---------------------------- | ------------------------------------------------------------------------- |
+| `invalid_input`      | 400  | `isError` result             | input does not match the schema, or a foreign cursor                      |
 | `unauthenticated`    | 401  | HTTP 401 / `isError` (stdio) | no valid bearer token; the connection is revoked, expired or out of scope |
-| `forbidden`          | 403  | HTTP 403                    | host, origin or proxy refused by the exposure guard                  |
-| `not_found`          | 404  | `isError` result            | unknown tool, or a project or run that does not exist or is out of scope |
-| `method_not_allowed` | 405  | —                           | the read API answers GET only                                         |
-| `rate_limited`       | 429  | `isError` result            | over `ai.rateLimitPerMinute`; `retryAfterSeconds` and `Retry-After`   |
-| `internal`           | 500  | `isError` result            | an unexpected failure; the server log has the detail                  |
+| `forbidden`          | 403  | HTTP 403                     | host, origin or proxy refused by the exposure guard                       |
+| `not_found`          | 404  | `isError` result             | unknown tool, or a project or run that does not exist or is out of scope  |
+| `method_not_allowed` | 405  | —                            | the read API answers GET only                                             |
+| `rate_limited`       | 429  | `isError` result             | over `ai.rateLimitPerMinute`; `retryAfterSeconds` and `Retry-After`       |
+| `internal`           | 500  | `isError` result             | an unexpected failure; the server log has the detail                      |
 
 ```json
 {

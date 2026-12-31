@@ -27,11 +27,11 @@ headroom, memory or load runs short ([resources](resources.md)).
 
 At runtime Mission Control opens exactly these outbound connections, and accepts one inbound:
 
-| Direction | Destination                     | Port | Purpose                                    | Configured by                             |
-| --------- | ------------------------------- | ---- | ------------------------------------------ | ----------------------------------------- |
-| outbound  | Archon API                      | 3090 | reads, and actions only when enabled       | `AMC_ARCHON_URL`, `archon.baseUrl`        |
-| outbound  | GitHub API (github.com or GHES) | 443  | reads, and allowlisted writes when enabled | `AMC_GITHUB_API_URL`, `github.apiUrl`     |
-| inbound   | the UI                          | 4310 | browsers, through your reverse proxy       | `AMC_PUBLISH_ADDRESS`, `AMC_PUBLISH_PORT` |
+| Direction | Destination                     | Port | Purpose                                           | Configured by                               |
+| --------- | ------------------------------- | ---- | ------------------------------------------------- | ------------------------------------------- |
+| outbound  | Archon API                      | 3090 | reads, and actions only when enabled              | `AMC_ARCHON_URL`, `archon.baseUrl`          |
+| outbound  | GitHub API (github.com or GHES) | 443  | reads, and allowlisted writes when enabled        | `AMC_GITHUB_API_URL`, `github.apiUrl`       |
+| inbound   | the UI                          | 4310 | browsers, through your reverse proxy              | `AMC_PUBLISH_ADDRESS`, `AMC_PUBLISH_PORT`   |
 | inbound   | AI endpoints on the same port   | 4310 | MCP clients (`/mcp`) and scripts (`/api/read/v1`) | `ai.http.*` ([AI security](ai-security.md)) |
 
 The AI endpoints add no outbound connection, and answer only loopback hosts until
