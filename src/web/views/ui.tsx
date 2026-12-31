@@ -26,8 +26,8 @@ const NAV: Array<{ href: string; label: string; role: Role }> = [
   { href: "/activity", label: "Activity", role: "viewer" },
 ];
 
-/** Why Mission Control sends no write to Archon or GitHub right now; empty when it may. */
-export function writeBlockers(model: ReadModel): string[] {
+/** Why Mission Control can send no action to Archon right now; empty when it can. */
+export function archonBlockers(model: ReadModel): string[] {
   const reasons: string[] = [];
   if (model.app.config.access.readOnly)
     reasons.push("writes are off in the configuration (access.readOnly)");
@@ -37,6 +37,12 @@ export function writeBlockers(model: ReadModel): string[] {
     reasons.push(
       `Archon ${compat.version ?? "(version not reported)"} is untested and not acknowledged by an operator`,
     );
+  return reasons;
+}
+
+/** Why Mission Control starts no Archon run right now; empty when it may. */
+export function launchPauses(model: ReadModel): string[] {
+  const reasons = archonBlockers(model);
   const state = readState(model.app.db);
   if (state.emergencyStop) reasons.push(`emergency stop: ${state.stopReason ?? "engaged"}`);
   return reasons;
@@ -44,7 +50,7 @@ export function writeBlockers(model: ReadModel): string[] {
 
 export function Layout(props: PropsWithChildren<{ ctx: PageContext; title: string }>) {
   const { ctx } = props;
-  const blockers = writeBlockers(ctx.model);
+  const pauses = launchPauses(ctx.model);
   return (
     <html lang="en">
       <head>
@@ -60,9 +66,12 @@ export function Layout(props: PropsWithChildren<{ ctx: PageContext; title: strin
             SYNTHETIC DEMO DATA — mock Archon and mock GitHub, no real projects
           </div>
         )}
-        {blockers.length > 0 && (
+        {pauses.length > 0 && (
           <div class="read-only-banner" role="note">
-            Read-only: Mission Control sends nothing to Archon or GitHub — {blockers.join("; ")}
+            {ctx.model.app.config.access.readOnly
+              ? "Read-only: Mission Control sends nothing to Archon or GitHub"
+              : "Mission Control starts no Archon runs"}{" "}
+            — {pauses.join("; ")}
           </div>
         )}
         <header class="top">

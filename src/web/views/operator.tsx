@@ -4,7 +4,18 @@ import type { Decision } from "../../orchestrator/decisions.ts";
 import { readState } from "../../orchestrator/state.ts";
 import { atLeast } from "../auth.ts";
 import { archonRunUrl, autonomySummary } from "./dashboard.tsx";
-import { Card, Empty, Ext, Form, Layout, type PageContext, Pill, SourceNote, When } from "./ui.tsx";
+import {
+  archonBlockers,
+  Card,
+  Empty,
+  Ext,
+  Form,
+  Layout,
+  type PageContext,
+  Pill,
+  SourceNote,
+  When,
+} from "./ui.tsx";
 
 function ModeForms(props: { ctx: PageContext }) {
   const { ctx } = props;
@@ -12,6 +23,15 @@ function ModeForms(props: { ctx: PageContext }) {
   const s = readState(ctx.model.app.db);
   const summary = autonomySummary(ctx.model);
   const allowed = config.autonomy.allowedModes;
+  const notOffered = (
+    [
+      ["timeboxed", "Time-boxed"],
+      ["hours", "Operating hours"],
+      ["continuous", "Continuous mode"],
+    ] as const
+  )
+    .filter(([mode]) => !allowed.includes(mode))
+    .map(([, label]) => label);
   return (
     <>
       <p>
@@ -81,6 +101,12 @@ function ModeForms(props: { ctx: PageContext }) {
                 Continuous mode
               </button>
             </Form>
+          )}
+          {notOffered.length > 0 && (
+            <p class="muted">
+              Not offered by this installation's policy (autonomy.allowedModes):{" "}
+              {notOffered.join(", ")}.
+            </p>
           )}
         </div>
       )}
@@ -426,9 +452,15 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
       </button>
     </Form>
   );
+  const blocked = d.runId ? archonBlockers(ctx.model)[0] : undefined;
   return (
     <div class="actions">
-      {d.category === "gate" && d.runId && (
+      {blocked && (
+        <p class="muted">
+          Act on this run in Archon — Mission Control cannot send it there now: {blocked}.
+        </p>
+      )}
+      {!blocked && d.category === "gate" && d.runId && (
         <>
           {form(
             run("approve"),
@@ -444,10 +476,12 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
             )}
         </>
       )}
-      {(d.category === "failure" || d.category === "auto-resume") &&
+      {!blocked &&
+        (d.category === "failure" || d.category === "auto-resume") &&
         d.runId &&
         form(run("resume"), null, "Resume run")}
-      {(d.category === "owner-died" || d.category === "runtime" || d.category === "recovery") &&
+      {!blocked &&
+        (d.category === "owner-died" || d.category === "runtime" || d.category === "recovery") &&
         d.runId &&
         form(
           run("abandon"),

@@ -194,8 +194,8 @@ Mission Control backup; copy them separately if you rely on them.
   may add settings with safe defaults; a major release may change configuration or data and says
   so in its notes.
 - Each release is tested against the Archon versions in [compatibility](compatibility.md). When
-  Archon is upgraded to a version Mission Control has not been tested with, Mission Control stops
-  all writes until an operator acknowledges that version; `amc validate` says so.
+  Archon is upgraded to a version Mission Control has not been tested with, Mission Control sends
+  no action to Archon until an operator acknowledges that version; `amc validate` says so.
 - Upgrade with `./deploy/update.sh --version <new> --image-archive <file>`: it verifies the
   archive, snapshots the database, records the previous version and snapshot, and waits until the
   new container is healthy. `./deploy/rollback.sh --yes` returns to the previous image **and** the
