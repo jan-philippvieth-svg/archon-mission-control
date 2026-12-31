@@ -113,25 +113,6 @@ export function readings(db: Db, windowId: string, limit = 50): Reading[] {
     .map(toReading);
 }
 
-/**
- * When the window's latest unbroken run of exhausted readings without a reset time began; null
- * when the latest reading is not one. A reading below 100 % or with a reset time ends the run.
- */
-export function exhaustedSince(db: Db, windowId: string): string | null {
-  return (
-    db
-      .query<{ since: string | null }, [string, string]>(
-        `SELECT MIN(observed_at) AS since FROM quota_readings
-         WHERE window_id = ? AND observed_at > COALESCE((
-           SELECT MAX(observed_at) FROM quota_readings
-           WHERE window_id = ? AND (reset_at IS NOT NULL OR limit_value <= 0
-             OR (CASE WHEN limit_value IS NULL THEN used ELSE used * 100.0 / limit_value END) < 100)
-         ), '')`,
-      )
-      .get(windowId, windowId)?.since ?? null
-  );
-}
-
 const manualSchema = z.object({
   windowId: z.string().min(1),
   used: z.number().finite().nonnegative(),

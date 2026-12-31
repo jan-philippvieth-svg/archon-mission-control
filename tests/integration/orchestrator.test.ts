@@ -854,6 +854,59 @@ describe("capacity strategy", () => {
     expect(capacity()).toHaveLength(3);
   });
 
+  test("an exhaustion re-entered after its reading went stale raises a new decision", async () => {
+    const h = harness({ config: quota });
+    const read = () =>
+      recordManualReading(
+        h.app.db,
+        h.app.config,
+        { windowId: "five-hour", used: 100 },
+        operator,
+        h.now(),
+      );
+    const capacity = () => listDecisions(h.app.db).filter((d) => d.category === "capacity");
+    read();
+    await h.app.orchestrator.tick();
+    const [first] = capacity();
+    expect(first?.why).toContain(
+      "Its reset time is unknown, so Mission Control cannot see it reset: record a fresh reading on Capacity & strategy once the provider has reset.",
+    );
+    expect(first?.why).not.toContain("After the reset");
+
+    h.advance(121 * 60_000);
+    await h.app.orchestrator.tick();
+    expect(capacity()).toEqual([expect.objectContaining({ id: first?.id, status: "resolved" })]);
+    h.advance(60_000);
+    read();
+    await h.app.orchestrator.tick();
+    expect(capacity()).toHaveLength(2);
+    expect(capacity().filter((d) => d.status === "open")).toHaveLength(1);
+  });
+
+  test("a usage-limit report appearing and clearing keeps the exhaustion's one decision", async () => {
+    const h = harness({ config: quota });
+    const capacity = () => listDecisions(h.app.db).filter((d) => d.category === "capacity");
+    const open = () => capacity().filter((d) => d.status === "open");
+    recordManualReading(
+      h.app.db,
+      h.app.config,
+      { windowId: "five-hour", used: 100 },
+      operator,
+      h.now(),
+    );
+    await h.app.orchestrator.tick();
+    const [first] = open();
+    for (const runId of ["run-limit-a", "run-limit-b"]) {
+      h.advance(60_000);
+      h.archon.usageLimits = [{ runId, workflow: "synthetic" }];
+      await h.app.orchestrator.tick();
+      h.advance(60_000);
+      h.archon.usageLimits = [];
+      await h.app.orchestrator.tick();
+    }
+    expect(capacity()).toEqual([expect.objectContaining({ id: first?.id, status: "open" })]);
+  });
+
   test("an operator may override the strategy, but never a host refusal", async () => {
     const h = harness({ config: quota });
     const id = createItem(h, "Medium task", "cb-demo-docs");

@@ -5,7 +5,6 @@ import type { AttentionItem } from "../../src/archon/types.ts";
 import { parseConfig } from "../../src/config/load.ts";
 import { strategyContext } from "../../src/orchestrator/planner.ts";
 import {
-  exhaustedSince,
   forecastWindow,
   QuotaError,
   readings,
@@ -250,28 +249,6 @@ describe("forecast", () => {
     const db = openMemoryDatabase();
     const unknown = forecastWindow(db, config, known(db, "five-hour", NOW), 0, 0, [8], NOW);
     expect(unknown).toMatchObject({ usedPercent: null, fitBeforeReset: null });
-  });
-
-  test("an exhaustion without a reset time starts at its first exhausted reading", () => {
-    const db = openMemoryDatabase();
-    const read = (used: number, minutes: number, resetAt?: string) =>
-      recordManualReading(
-        db,
-        config,
-        { windowId: "five-hour", used, resetAt },
-        OPERATOR,
-        NOW + minutes * 60_000,
-      );
-    expect(exhaustedSince(db, "five-hour")).toBeNull();
-    read(100, 0);
-    read(100, 10);
-    expect(exhaustedSince(db, "five-hour")).toBe(at(0));
-    read(40, 20);
-    expect(exhaustedSince(db, "five-hour")).toBeNull();
-    read(100, 30);
-    expect(exhaustedSince(db, "five-hour")).toBe(at(30));
-    read(100, 40, at(300));
-    expect(exhaustedSince(db, "five-hour")).toBeNull();
   });
 
   test("readings too close together give no burn rate, projection or exhaustion time", () => {
