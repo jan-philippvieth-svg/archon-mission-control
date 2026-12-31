@@ -1,6 +1,8 @@
 {
   "server": { "host": "127.0.0.1", "port": 4310 },
   "dataDir": "./data",
+  "access": { "readOnly": false },
+  "autonomy": { "allowedModes": ["timeboxed", "hours"], "maxTimeboxHours": 8 },
   "archon": { "baseUrl": "http://localhost:3090" },
   "actions": { "enforceDraft": true, "rewriteClosingKeywords": true },
   "orchestrator": {

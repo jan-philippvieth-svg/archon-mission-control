@@ -2,6 +2,7 @@ import { existsSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve, sep } from "node:path";
 import { type Config, configSchema } from "./schema.ts";
+import { configIssues } from "./semantics.ts";
 
 /** Credentials are read from the environment or from `<NAME>_FILE`; they never enter config or state. */
 export interface Secrets {
@@ -95,6 +96,8 @@ export function parseConfig(raw: unknown, env: NodeJS.ProcessEnv = {}): Config {
     throw new ConfigError(`invalid configuration: ${detail}`);
   }
   const config = parsed.data;
+  const { errors } = configIssues(config);
+  if (errors.length > 0) throw new ConfigError(`invalid configuration: ${errors.join("; ")}`);
   assertPersistentDataDir(config.dataDir);
   if (config.auth.mode === "local" && !isLoopback(config.server.host)) {
     throw new ConfigError(

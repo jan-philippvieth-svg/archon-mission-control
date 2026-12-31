@@ -448,7 +448,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   }
 
   function issuesAllowed(): boolean {
-    return config.actions.createIssues && Boolean(app.github?.canWrite);
+    return !config.access.readOnly && config.actions.createIssues && Boolean(app.github?.canWrite);
   }
 
   function safeItem(id: string) {
@@ -582,7 +582,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
         req = { mode: "continuous", confirm: flag(form.confirm) };
         break;
       case "hours":
-        req = { mode: "hours" };
+        req = { mode: "hours", confirm: flag(form.confirm) };
         break;
       case "disabled":
         req = { mode: "disabled" };

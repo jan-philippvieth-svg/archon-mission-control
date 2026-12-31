@@ -47,7 +47,19 @@ const window = z.object({
   end: z.string().regex(/^\d{2}:\d{2}$/),
 });
 
+export const autonomyModes = ["timeboxed", "hours", "continuous"] as const;
+export type AutonomyMode = (typeof autonomyModes)[number];
+
 export const configSchema = z.object({
+  /** Writes to Archon and GitHub happen only after this is turned off in a reviewed configuration change. */
+  access: z.object({ readOnly: z.boolean().default(true) }).prefault({}),
+  autonomy: z
+    .object({
+      /** Modes an operator may switch on; `disabled` is always available. */
+      allowedModes: z.array(z.enum(autonomyModes)).default([...autonomyModes]),
+      maxTimeboxHours: z.number().int().min(1).max(24).default(24),
+    })
+    .prefault({}),
   server: z
     .object({
       host: z.string().default("127.0.0.1"),

@@ -40,7 +40,7 @@ import {
   recordRun,
 } from "./poller.ts";
 import { writeCompletionReport } from "./reports.ts";
-import { acquireLease, autonomyActive, readState } from "./state.ts";
+import { acquireLease, autonomyActive, READ_ONLY_REASON, readState } from "./state.ts";
 
 export interface OrchestratorDeps {
   db: Db;
@@ -101,6 +101,7 @@ export class Orchestrator {
   /** Reasons no launch may happen at all, independent of the autonomy mode. */
   launchBlockers(): string[] {
     const reasons: string[] = [];
+    if (this.d.config.access.readOnly) reasons.push(READ_ONLY_REASON);
     const state = readState(this.d.db);
     if (state.emergencyStop) reasons.push(`emergency stop: ${state.stopReason ?? "engaged"}`);
     const compat =
@@ -213,7 +214,8 @@ export class Orchestrator {
       await this.syncItems(runs, report);
       this.syncGates(archon.attention);
       this.syncRunHealth(archon.runs);
-      if (!readState(this.d.db).emergencyStop) await this.enforceDrafts(report);
+      if (!this.d.config.access.readOnly && !readState(this.d.db).emergencyStop)
+        await this.enforceDrafts(report);
       if (report.autonomy.active) {
         const launched = await this.launchNext(ORCHESTRATOR);
         report.launched = launched;
@@ -241,10 +243,12 @@ export class Orchestrator {
     | { ok: true; result: unknown; intentId: string }
     | { ok: false; error: string; status: number | null }
   > {
-    const available = actionAvailable(
-      this.compat ?? getSnapshot<CompatReport>(this.d.db, "archon:compat")?.data ?? null,
-      op,
-    );
+    const available = this.d.config.access.readOnly
+      ? { ok: false, reason: READ_ONLY_REASON }
+      : actionAvailable(
+          this.compat ?? getSnapshot<CompatReport>(this.d.db, "archon:compat")?.data ?? null,
+          op,
+        );
     if (!available.ok) {
       audit(this.d.db, actor, `archon.${kind}`, target.runId ?? target.itemId ?? null, "refused", {
         reason: available.reason,

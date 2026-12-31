@@ -62,6 +62,7 @@ export function harness(
   const github = createMockGitHub(clock);
   const config = parseConfig({
     dataDir: "./data",
+    access: { readOnly: false },
     projects: SYNTHETIC_PROJECTS,
     ...options.config,
   });

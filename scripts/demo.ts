@@ -134,6 +134,7 @@ Bun.serve({ hostname: "127.0.0.1", port: githubPort, fetch: github.app.fetch });
 
 const config = parseConfig({
   server: { host: "127.0.0.1", port, demoBanner: true },
+  access: { readOnly: false },
   dataDir,
   archon: { baseUrl: `http://127.0.0.1:${archonPort}` },
   github: { apiUrl: `http://127.0.0.1:${githubPort}`, webUrl: "https://github.example.com" },
