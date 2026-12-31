@@ -624,9 +624,15 @@ describe("capacity & strategy", () => {
     expect(after).toContain("insufficient data (needs two readings");
     expect(after).not.toContain("no data (");
 
+    expect(after).toContain("ignores pacing and class rules");
     await ops.post("/actions/quota", { windowId: "five-hour", used: "100", csrf: opsCsrf });
     const exhausted = await (await ops.get("/capacity")).text();
     expect(exhausted).toContain("<td>exhausted now</td>");
+    h.advance(5 * 3_600_000);
+    await ops.post("/actions/quota", { windowId: "five-hour", used: "30", csrf: opsCsrf });
+    const noReset = await (await ops.get("/capacity")).text();
+    const forecast = noReset.slice(noReset.indexOf("Queued items that fit"));
+    expect(forecast).toContain('<td><span class="muted">reset unknown</span></td>');
   });
 
   test("without quota windows the panel says the mode holds no AI work", async () => {

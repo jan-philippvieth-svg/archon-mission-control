@@ -104,11 +104,10 @@ function Windows(props: { c: Capacity; now: number }) {
   );
 }
 
-const exhaustedNow = (f: Capacity["forecast"][number]) =>
-  f.usedPercent !== null && f.usedPercent >= 100;
-
 function Forecast(props: { c: Capacity }) {
   if (props.c.forecast.length === 0) return <Empty text="Nothing to forecast." />;
+  const status = new Map(props.c.windows.map((w) => [w.id, w.status]));
+  const exhaustedNow = (f: Capacity["forecast"][number]) => status.get(f.windowId) === "exhausted";
   return (
     <div class="scroll">
       <table>
@@ -121,7 +120,10 @@ function Forecast(props: { c: Capacity }) {
             <th scope="col">Exhausts at</th>
             <th scope="col">Reserved for running work</th>
             <th scope="col">Queued demand</th>
-            <th scope="col">Queued items that fit before the reset (after the mode's reserve)</th>
+            <th scope="col">
+              Queued items that fit in the remaining quota (after the mode's reserve; ignores pacing
+              and class rules)
+            </th>
           </tr>
         </thead>
         <tbody>
@@ -165,10 +167,12 @@ function Forecast(props: { c: Capacity }) {
               <td>{f.reservedPercent}%</td>
               <td>{f.queuedPercent}%</td>
               <td>
-                {f.fitBeforeReset === null ? (
-                  <span class="muted">usage unknown</span>
-                ) : (
+                {f.fitBeforeReset !== null ? (
                   f.fitBeforeReset
+                ) : (
+                  <span class="muted">
+                    {f.usedPercent === null ? "usage unknown" : "reset unknown"}
+                  </span>
                 )}
               </td>
             </tr>
