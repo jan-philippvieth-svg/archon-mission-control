@@ -3,9 +3,11 @@
 // GitHub; what it learns goes to the ledger, snapshots, decisions and the audit log.
 import type { Config } from "../config/schema.ts";
 import {
+  type BillingUsageItem,
   type GitHubClient,
   GitHubError,
   type Job,
+  OPEN_PULLS_PAGE,
   type Repository,
   type WorkflowRun,
 } from "../github/client.ts";
@@ -20,10 +22,17 @@ import {
   actionsUsage,
   billableMinutes,
   billingPeriod,
+  periodFigures,
   thresholdCrossings,
-  workflowConsumption,
 } from "./budget.ts";
-import { type BlockReason, classifyAnnotations, NOT_PASSED } from "./detect.ts";
+import {
+  type Block,
+  type BlockReason,
+  classifyAnnotations,
+  NOT_PASSED,
+  ran,
+  refusedJob,
+} from "./detect.ts";
 import {
   findEntry,
   type LedgerEntry,
@@ -132,7 +141,7 @@ export class CiMonitor {
       else await this.refreshPeriodic(report);
       for (const { repo, projectId } of this.repos()) {
         try {
-          await this.verify(repo, projectId);
+          await this.verify(repo, projectId, report);
         } catch (err) {
           if (err instanceof RateLimited) throw err;
           errors.set(repo, (err as Error).message);
@@ -172,17 +181,28 @@ export class CiMonitor {
 
   // ---- Verification (every tick) ----------------------------------------------------------
 
-  private async verify(repo: string, projectId: string): Promise<void> {
+  private async verify(
+    repo: string,
+    projectId: string,
+    report: { notes: string[] },
+  ): Promise<void> {
     const snapshot = getSnapshot<PullWithChecks[]>(this.db, `github:${repo}:pulls`);
     const pulls = snapshot?.data ?? [];
     const now = this.clock();
     if (snapshot && !snapshot.error) {
+      const complete = pulls.length < OPEN_PULLS_PAGE;
       for (const e of listLedger(this.db, { statuses: ["unverified"], repo })) {
-        if (e.prNumber === null) continue;
-        const pull = pulls.find((p) => p.number === e.prNumber);
-        if (!pull) markSuperseded(this.db, e, `pull request #${e.prNumber} is no longer open`, now);
-        else if (pull.head.sha !== e.headSha)
-          markSuperseded(this.db, e, `its head moved to ${pull.head.sha.slice(0, 7)}`, now);
+        const prNumber = e.prNumber;
+        if (prNumber === null) continue;
+        await this.isolated(report, `${repo}#${prNumber}`, async () => {
+          const pull =
+            pulls.find((p) => p.number === prNumber) ??
+            (complete ? null : await this.read(() => this.github.pull(repo, prNumber)));
+          if (pull?.state !== "open")
+            markSuperseded(this.db, e, `pull request #${prNumber} is no longer open`, now);
+          else if (pull.head.sha !== e.headSha)
+            markSuperseded(this.db, e, `its head moved to ${pull.head.sha.slice(0, 7)}`, now);
+        });
       }
     }
     const outageMs = this.config.ci.queuedOutageMinutes * 60_000;
@@ -197,20 +217,35 @@ export class CiMonitor {
     }
     for (const e of listLedger(this.db, { statuses: ["unverified"], repo }))
       candidates.add(e.headSha);
-    for (const sha of candidates) {
-      const { workflow_runs } = await this.read(() =>
-        this.github.workflowRuns(repo, { headSha: sha, perPage: 50 }),
-      );
-      const latest = new Map<string, WorkflowRun>();
-      for (const run of workflow_runs) {
-        const current = latest.get(run.path);
-        if (!current || run.created_at > current.created_at) latest.set(run.path, run);
-      }
-      const pull = pulls.find((p) => p.head.sha === sha) ?? null;
-      for (const run of latest.values()) {
-        const outcome = await this.classify(repo, run);
-        if (outcome) this.apply(repo, projectId, pull, run, outcome);
-      }
+    for (const sha of candidates)
+      await this.isolated(report, `${repo} at ${sha.slice(0, 7)}`, async () => {
+        const { workflow_runs } = await this.read(() =>
+          this.github.workflowRuns(repo, { headSha: sha, perPage: 50 }),
+        );
+        const latest = new Map<string, WorkflowRun>();
+        for (const run of workflow_runs) {
+          const current = latest.get(run.path);
+          if (!current || run.created_at > current.created_at) latest.set(run.path, run);
+        }
+        const pull = pulls.find((p) => p.head.sha === sha) ?? null;
+        for (const run of latest.values()) {
+          const outcome = await this.classify(repo, run);
+          if (outcome) this.apply(repo, projectId, pull, run, outcome);
+        }
+      });
+  }
+
+  /** A failed read skips only its own pull request or SHA; a rate limit stops the tick. */
+  private async isolated(
+    report: { notes: string[] },
+    what: string,
+    fn: () => Promise<void>,
+  ): Promise<void> {
+    try {
+      await fn();
+    } catch (err) {
+      if (err instanceof RateLimited) throw err;
+      report.notes.push(`CI verification of ${what} failed: ${(err as Error).message}`);
     }
   }
 
@@ -248,13 +283,15 @@ export class CiMonitor {
     }
     const jobs = await this.read(() => this.github.runJobs(repo, run.id));
     const notPassed = jobs.filter((j) => j.conclusion !== null && NOT_PASSED.has(j.conclusion));
-    let block: { reason: BlockReason; detail: string } | null = null;
+    let block: Block | null = null;
+    let refusal: Block | null = null;
     for (const job of notPassed) {
-      block = classifyAnnotations(
-        await this.read(() => this.github.checkRunAnnotations(repo, job.id)),
-      );
+      const annotations = await this.read(() => this.github.checkRunAnnotations(repo, job.id));
+      block = classifyAnnotations(annotations);
       if (block) break;
+      refusal ??= refusedJob(job, annotations);
     }
+    block ??= refusal;
     observe(started(jobs), block?.reason ?? null);
     if (!block) return { kind: "failed" };
     return { ...block, kind: "blocked", pendingJobs: notPassed.map((j) => j.name) };
@@ -591,41 +628,28 @@ export class CiMonitor {
   }
 
   private syncBudgetAlerts(): void {
-    const forecastByOwner = new Map<string, number>();
     const projectByOwner = new Map<string, string>();
     for (const { repo, projectId } of this.repos()) {
-      const meta = getSnapshot<Repository>(this.db, ciKeys.meta(repo))?.data;
-      if (!meta) continue;
-      const owner = meta.owner.login;
-      if (!projectByOwner.has(owner)) projectByOwner.set(owner, projectId);
-      for (const w of workflowConsumption(this.db, repo, this.period(owner)))
-        if (w.forecastBillable !== null)
-          forecastByOwner.set(owner, (forecastByOwner.get(owner) ?? 0) + w.forecastBillable);
+      const owner = getSnapshot<Repository>(this.db, ciKeys.meta(repo))?.data?.owner.login;
+      if (owner && !projectByOwner.has(owner)) projectByOwner.set(owner, projectId);
     }
     for (const [owner, projectId] of projectByOwner) {
       const limits = this.config.ci.accounts[owner];
       if (!limits) continue;
       const period = this.period(owner);
-      const items = getSnapshot<Parameters<typeof actionsUsage>[0]>(
-        this.db,
-        ciKeys.usage(owner),
-      )?.data;
-      const usage = items ? actionsUsage(items) : null;
-      for (const c of thresholdCrossings(
-        {
-          reportedMinutes: usage?.minutes ?? null,
-          reportedNetUsd: usage?.netUsd ?? null,
-          forecastMinutes: forecastByOwner.get(owner) ?? null,
-        },
-        limits,
-        this.config.ci.alertPercent,
-      )) {
+      const usage = getSnapshot<BillingUsageItem[]>(this.db, ciKeys.usage(owner));
+      const figures = periodFigures(
+        usage?.data ? actionsUsage(usage.data) : null,
+        usage?.fetchedAt ?? null,
+        period,
+      );
+      for (const c of thresholdCrossings(figures, limits, this.config.ci.alertPercent)) {
         const what =
           c.kind === "used-minutes"
             ? `GitHub reports ${c.value} Actions minutes used`
             : c.kind === "used-usd"
               ? `GitHub reports $${c.value.toFixed(2)} net Actions spend`
-              : `Mission Control forecasts ${c.value} billable minutes`;
+              : `Extrapolating GitHub-reported minutes forecasts ${c.value} minutes`;
         raiseDecision(
           this.db,
           {
@@ -642,11 +666,6 @@ export class CiMonitor {
       }
     }
   }
-}
-
-/** A job a runner picked up; a refused job never ran a step. */
-function ran(job: Pick<Job, "started_at" | "steps">): boolean {
-  return job.started_at !== null && job.steps.length > 0;
 }
 
 /** Runners took the run's jobs: one ran, and none failed without running. */

@@ -207,6 +207,8 @@ const rateLimitSchema = z.looseObject({
   }),
 });
 
+export const OPEN_PULLS_PAGE = 50;
+
 /**
  * Every write Mission Control can perform. Merge, ready-for-review, releases,
  * deployments and workflow dispatch are deliberately absent.
@@ -307,8 +309,16 @@ export class GitHubClient {
     return this.call(method, path, this.opts.writeToken, body);
   }
 
+  /** The newest open pull requests, one page: a full page may leave older ones out. */
   openPulls(repo: string) {
-    return this.read(`/repos/${repo}/pulls?state=open&per_page=50`, pullSchema.array());
+    return this.read(
+      `/repos/${repo}/pulls?state=open&per_page=${OPEN_PULLS_PAGE}`,
+      pullSchema.array(),
+    );
+  }
+
+  pull(repo: string, number: number) {
+    return this.read(`/repos/${repo}/pulls/${number}`, pullSchema);
   }
 
   recentCommits(repo: string, branch?: string) {

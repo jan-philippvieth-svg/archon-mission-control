@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
+import { createMockGitHub, fetchInto, pullSha } from "../../mocks/github.ts";
 import { GitHubClient, GitHubError, WRITE_ALLOWLIST } from "../../src/github/client.ts";
 import { planDraftActions, rewriteClosingKeywords } from "../../src/github/draft-guard.ts";
 
@@ -120,7 +120,7 @@ describe("GitHub limits", () => {
   test("Actions reads parse runs, jobs, annotations and workflow files", async () => {
     const { client, mock } = github();
     const { workflow_runs } = await client.workflowRuns("demo-org/demo-api", {
-      headSha: "41".padStart(40, "a"),
+      headSha: pullSha(41),
     });
     expect(workflow_runs).toHaveLength(1);
     const jobs = await client.runJobs("demo-org/demo-api", workflow_runs[0]?.id ?? 0);

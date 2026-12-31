@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { BLOCK_PATTERNS, classifyAnnotations, runnerClass } from "../../src/ci/detect.ts";
+import {
+  BLOCK_PATTERNS,
+  classifyAnnotations,
+  refusedJob,
+  runnerClass,
+} from "../../src/ci/detect.ts";
 
 describe("CI block classification", () => {
   test("both GitHub billing refusals classify as billing", () => {
@@ -18,6 +23,21 @@ describe("CI block classification", () => {
   test("every pattern matches the GitHub message it quotes", () => {
     for (const { reason, example } of BLOCK_PATTERNS)
       expect(classifyAnnotations([{ message: example }])?.reason).toBe(reason);
+  });
+
+  test("a failed job that never ran a step is a refusal whatever its annotation says", () => {
+    const job = { name: "e2e", conclusion: "failure", started_at: null, steps: [] };
+    expect(refusedJob(job, [{ message: "Some reworded GitHub notice." }])).toEqual({
+      reason: "unrecognised",
+      detail: "job e2e never started: Some reworded GitHub notice.",
+    });
+    expect(refusedJob(job, [])?.detail).toBe("job e2e never started and GitHub gave no annotation");
+    expect(refusedJob({ ...job, conclusion: "cancelled" }, [])).toBeNull();
+    const ran = {
+      started_at: "2026-06-01T10:00:00Z",
+      steps: [{ name: "Run", status: "completed" }],
+    };
+    expect(refusedJob({ ...job, ...ran }, [])).toBeNull();
   });
 
   test("runner classes", () => {

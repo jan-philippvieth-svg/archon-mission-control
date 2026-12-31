@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { pullSha } from "../../mocks/github.ts";
-import { type LedgerEntry, listLedger } from "../../src/ci/ledger.ts";
+import { BILLING_REFUSAL, pullSha } from "../../mocks/github.ts";
+import { type LedgerEntry, listLedger, recordConfirmation } from "../../src/ci/ledger.ts";
 import { ciKeys } from "../../src/ci/monitor.ts";
 import type { Probe } from "../../src/ci/replay.ts";
 import type { RateLimit } from "../../src/github/client.ts";
@@ -124,6 +124,102 @@ describe("blocked verification ledger", () => {
     await h.app.orchestrator.tick();
     expect(onlyEntry(h)).toMatchObject({ status: "superseded", verifiedRunId: null });
     expect(openCi(h, "ci-blocked")).toEqual([]);
+  });
+
+  test("a job that never started under an unrecognised annotation stays blocked, not failed", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    h.github.ci.rerun(onlyEntry(h).blockedRunId as number, [
+      { name: "lint", conclusion: "success" },
+      { name: "e2e", conclusion: "failure", annotations: ["A notice GitHub reworded."] },
+    ]);
+    await h.app.orchestrator.tick();
+    expect(onlyEntry(h)).toMatchObject({
+      status: "unverified",
+      reason: "unrecognised",
+      reasonDetail: "job e2e never started: A notice GitHub reworded.",
+    });
+  });
+
+  test("a confirmation covers one blocked run: an entry that failed and is refused again needs a new one", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    const alice = { name: "alice", kind: "operator" as const };
+    const { id, blockedRunId } = recordConfirmation(h.app.db, onlyEntry(h).id, alice, h.now());
+    h.advance(60_000);
+    h.github.ci.rerun(blockedRunId as number, [
+      { name: "e2e", conclusion: "failure", started: true, annotations: ["exit code 1"] },
+    ]);
+    await h.app.orchestrator.tick();
+    expect(onlyEntry(h)).toMatchObject({ status: "failed", confirmedBy: "alice" });
+    h.advance(60_000);
+    h.github.ci.rerun(blockedRunId as number, [
+      { name: "e2e", conclusion: "failure", annotations: [BILLING_REFUSAL] },
+    ]);
+    await h.app.orchestrator.tick();
+    expect(onlyEntry(h)).toMatchObject({
+      status: "unverified",
+      confirmedBy: null,
+      confirmedAt: null,
+      verifiedRunId: null,
+    });
+    expect(recordConfirmation(h.app.db, id, alice, h.now()).confirmedBy).toBe("alice");
+  });
+
+  test("an open pull request beyond the first page of the pull list stays unverified; a closed one is superseded", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    const pulls = h.github.pulls.get(API) ?? [];
+    const first = pulls[0];
+    if (!first) throw new Error("fixture missing");
+    for (let n = 100; n < 150; n++)
+      pulls.unshift({
+        ...first,
+        number: n,
+        node_id: `PR_synthetic_newer_${n}`,
+        head: { ref: `feature/newer-${n}`, sha: pullSha(n) },
+        base: { ref: "main" },
+      });
+    await h.app.orchestrator.tick();
+    expect(onlyEntry(h).status).toBe("unverified");
+    first.state = "closed";
+    await h.app.orchestrator.tick();
+    expect(onlyEntry(h)).toMatchObject({
+      status: "superseded",
+      reasonDetail: expect.stringContaining("pull request #41 is no longer open"),
+    });
+  });
+
+  test("an unreadable run of one SHA does not stop verifying the others", async () => {
+    const h = harness();
+    const pulls = h.github.pulls.get(API) ?? [];
+    const first = pulls[0];
+    if (!first) throw new Error("fixture missing");
+    pulls.push({
+      ...first,
+      number: 43,
+      node_id: "PR_synthetic_demo-api_43",
+      head: { ref: "archon/task-43", sha: pullSha(43) },
+      base: { ref: "main" },
+    });
+    const refused = [{ name: "e2e", conclusion: "failure", annotations: [BILLING_REFUSAL] }];
+    h.github.ci.addRun({ repo: API, sha: pullSha(43), branch: "archon/task-43", jobs: refused });
+    await h.app.orchestrator.tick();
+    const entry = (pr: number) => listLedger(h.app.db).find((e) => e.prNumber === pr);
+    const run41 = entry(41)?.blockedRunId as number;
+    h.advance(60_000);
+    h.github.ci.rerun(run41, [
+      { name: "e2e", conclusion: "failure", started: true, annotations: ["exit code 1"] },
+    ]);
+    h.github.ci.rerun(entry(43)?.blockedRunId as number, green);
+    h.github.failures.push({ path: new RegExp(`/actions/runs/${run41}/jobs$`), status: 500 });
+    const report = await h.app.orchestrator.tick();
+    expect(entry(41)?.status).toBe("unverified");
+    expect(entry(43)?.status).toBe("verified");
+    expect(report.notes.join()).toContain(
+      `CI verification of ${API} at ${pullSha(41).slice(0, 7)} failed`,
+    );
   });
 
   test("an unreadable pull list supersedes nothing", async () => {

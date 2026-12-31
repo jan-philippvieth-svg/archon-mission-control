@@ -1,9 +1,14 @@
 // Classifies why GitHub Actions did not run a job, from the job's annotations. A job that
-// matches nothing is a real result (passed or failed), never a block.
-import type { Annotation } from "../github/client.ts";
+// matches nothing and never started is an unrecognised refusal (see `refusedJob`).
+import type { Annotation, Job } from "../github/client.ts";
 
-export const BLOCK_REASONS = ["billing", "quota", "rate_limit", "outage"] as const;
+export const BLOCK_REASONS = ["billing", "quota", "rate_limit", "outage", "unrecognised"] as const;
 export type BlockReason = (typeof BLOCK_REASONS)[number];
+
+export interface Block {
+  reason: BlockReason;
+  detail: string;
+}
 
 /** In match order; `example` quotes the GitHub message each pattern was written for. */
 export const BLOCK_PATTERNS: ReadonlyArray<{
@@ -47,12 +52,35 @@ export const BLOCK_PATTERNS: ReadonlyArray<{
 
 export function classifyAnnotations(
   annotations: readonly Pick<Annotation, "message">[],
-): { reason: BlockReason; detail: string } | null {
+): Block | null {
   for (const { reason, pattern } of BLOCK_PATTERNS) {
     const hit = annotations.find((a) => pattern.test(a.message));
     if (hit) return { reason, detail: hit.message };
   }
   return null;
+}
+
+/** A job a runner picked up; a refused job never ran a step. */
+export function ran(job: Pick<Job, "started_at" | "steps">): boolean {
+  return job.started_at !== null && job.steps.length > 0;
+}
+
+/**
+ * A job that did not pass without a runner ever running a step was refused by GitHub, whatever
+ * its annotation says; cancelled jobs (a superseded run, an operator) are not refusals.
+ */
+export function refusedJob(
+  job: Pick<Job, "name" | "conclusion" | "started_at" | "steps">,
+  annotations: readonly Pick<Annotation, "message">[],
+): Block | null {
+  if (ran(job)) return null;
+  if (job.conclusion === null || job.conclusion === "cancelled" || !NOT_PASSED.has(job.conclusion))
+    return null;
+  const said = annotations.map((a) => a.message).join(" / ");
+  return {
+    reason: "unrecognised",
+    detail: `job ${job.name} never started${said ? `: ${said}` : " and GitHub gave no annotation"}`,
+  };
 }
 
 /** Conclusions that mean the check did not pass, whatever the reason. */

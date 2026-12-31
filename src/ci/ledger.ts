@@ -185,7 +185,8 @@ export interface BlockedRun {
 /**
  * Records that GitHub did not run this workflow on this SHA. The first-blocked time survives
  * every later block; a failed entry reopens because a newer run was blocked again, while a
- * verified or superseded one stays as it is.
+ * verified or superseded one stays as it is. An operator's confirmation covers one blocked run
+ * of an unverified entry: a reopened entry or another blocked run needs a new one.
  */
 export function recordBlocked(db: Db, b: BlockedRun, now: number): LedgerEntry {
   const at = new Date(now).toISOString();
@@ -193,17 +194,21 @@ export function recordBlocked(db: Db, b: BlockedRun, now: number): LedgerEntry {
   if (existing && (existing.status === "verified" || existing.status === "superseded"))
     return existing;
   const id = existing?.id ?? `ci-${crypto.randomUUID().slice(0, 8)}`;
+  const confirmed =
+    existing?.status === "unverified" && existing.blockedRunId === b.runId ? existing : null;
   db.query(
     `INSERT INTO ci_ledger (id, project_id, repo, pr_number, branch, base_branch, head_sha, workflow_id, workflow_name,
        workflow_path, event, blocked_run_id, blocked_run_url, pending_jobs, dispatch_inputs, reason, reason_detail,
-       first_blocked_at, last_checked_at, last_run_updated_at, local_evidence, status)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unverified')
+       first_blocked_at, last_checked_at, last_run_updated_at, local_evidence, confirmed_by, confirmed_at, status)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'unverified')
      ON CONFLICT(id) DO UPDATE SET pr_number = excluded.pr_number, branch = excluded.branch,
        base_branch = excluded.base_branch, blocked_run_id = excluded.blocked_run_id,
        blocked_run_url = excluded.blocked_run_url, pending_jobs = excluded.pending_jobs,
        dispatch_inputs = excluded.dispatch_inputs, reason = excluded.reason, reason_detail = excluded.reason_detail,
        last_checked_at = excluded.last_checked_at, last_run_updated_at = excluded.last_run_updated_at,
-       local_evidence = excluded.local_evidence, status = 'unverified', resolved_at = NULL`,
+       local_evidence = excluded.local_evidence, confirmed_by = excluded.confirmed_by,
+       confirmed_at = excluded.confirmed_at, status = 'unverified', verified_run_id = NULL,
+       verified_run_url = NULL, resolved_at = NULL`,
   ).run(
     id,
     b.projectId,
@@ -226,6 +231,8 @@ export function recordBlocked(db: Db, b: BlockedRun, now: number): LedgerEntry {
     at,
     b.runUpdatedAt,
     JSON.stringify(b.localEvidence),
+    confirmed?.confirmedBy ?? null,
+    confirmed?.confirmedAt ?? null,
   );
   const entry = getEntry(db, id) as LedgerEntry;
   if (existing?.status !== "unverified")

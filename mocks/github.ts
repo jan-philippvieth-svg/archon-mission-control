@@ -145,7 +145,7 @@ interface SyntheticPull {
 const REPOS = ["demo-org/demo-api", "demo-org/demo-web", "demo-org/demo-docs"];
 
 /** The head SHA of a seeded pull request. */
-export const pullSha = (n: number) => `${n}`.padStart(40, "a");
+export const pullSha = (n: number) => `${n}`.padEnd(40, "a");
 
 function seedPulls(now: number): Map<string, SyntheticPull[]> {
   const iso = (m: number) => new Date(now - m * 60_000).toISOString();
@@ -388,7 +388,19 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
   const iso = (m: number) => new Date(now() - m * 60_000).toISOString();
   const token = (h: string | undefined) => (h ? h.replace(/^Bearer\s+/i, "") : null);
 
-  app.get("/repos/:owner/:repo/pulls", (c) => c.json(state.pulls.get(repoOf(c)) ?? []));
+  app.get("/repos/:owner/:repo/pulls", (c) =>
+    c.json(
+      (state.pulls.get(repoOf(c)) ?? [])
+        .filter((p) => p.state === "open")
+        .slice(0, Number(c.req.query("per_page") ?? 30)),
+    ),
+  );
+  app.get("/repos/:owner/:repo/pulls/:number", (c) => {
+    const pull = state.pulls
+      .get(repoOf(c))
+      ?.find((p) => p.number === Number(c.req.param("number")));
+    return pull ? c.json(pull) : c.json({ message: "Not Found" }, 404);
+  });
   app.get("/repos/:owner/:repo/commits", (c) => {
     const repo = repoOf(c);
     if (!REPOS.includes(repo)) return c.json({ message: "Not Found" }, 404);
