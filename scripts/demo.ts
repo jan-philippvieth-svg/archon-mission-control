@@ -5,6 +5,8 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { createMockArchon } from "../mocks/archon.ts";
 import { BILLING_REFUSAL, createMockGitHub, pullSha } from "../mocks/github.ts";
+import { createConnection, listConnections, revokeConnection } from "../src/ai/connections.ts";
+import { ReadService } from "../src/ai/service.ts";
 import { createApp } from "../src/app.ts";
 import { parseConfig } from "../src/config/load.ts";
 import { recordSample } from "../src/health/monitor.ts";
@@ -142,6 +144,7 @@ const config = parseConfig({
   orchestrator: { tickSeconds: 10 },
   billing: { monthlyUsd: 100, label: "synthetic subscription" },
   ci: { accounts: { "demo-org": { includedMinutes: 3000, resetDay: 1 } } },
+  ai: { http: { publicUrl: `http://127.0.0.1:${port}` } },
   auth: tokenMode
     ? {
         mode: "token",
@@ -195,6 +198,52 @@ if (app.queue.items().length === 0) {
   });
   create("cb-demo-web", "Dark mode toggle (synthetic)", { taskClass: "medium" });
   create("cb-demo-docs", "Refresh the quick-start guide (synthetic)", { taskClass: "light" });
+}
+
+if (listConnections(app.db).length === 0) await seedAiConnections();
+
+/** Synthetic AI connections and a few audited reads, so the AI integrations view has content. */
+async function seedAiConnections(): Promise<void> {
+  const allProjects = PROJECTS.map((p) => p.codebaseId);
+  const create = (input: Record<string, unknown>) =>
+    createConnection(
+      app.db,
+      config,
+      { expiresInDays: 30, ...input },
+      { actor: { name: "demo-operator", kind: "operator" }, visibleProjects: allProjects },
+      Date.now(),
+    ).connection;
+  const desktop = create({
+    name: "demo-claude-desktop",
+    clientType: "claude-desktop",
+    transport: "stdio",
+    auth: "token",
+    scopes: ["cb-demo-api"],
+  });
+  const code = create({
+    name: "demo-claude-code",
+    clientType: "claude-code",
+    transport: "http",
+    auth: "token",
+    scopes: allProjects,
+    expiresInDays: 7,
+  });
+  const chatgpt = create({
+    name: "demo-chatgpt",
+    clientType: "chatgpt",
+    transport: "http",
+    auth: "oauth",
+    scopes: allProjects,
+    redirectUris: ["https://chatgpt.example.com/connector/oauth/callback"],
+  });
+  revokeConnection(app.db, chatgpt.id, { name: "demo-operator", kind: "operator" }, Date.now());
+  const service = new ReadService(app);
+  await service.call(desktop.id, "list_projects", {}, "mcp-stdio");
+  await service.call(desktop.id, "get_backlog", { project: "cb-demo-api" }, "mcp-stdio");
+  await service.call(desktop.id, "get_project_status", { project: "cb-demo-web" }, "mcp-stdio");
+  await service.call(code.id, "get_host_health", {}, "mcp-http");
+  await service.call(code.id, "get_autonomy_status", {}, "read-api");
+  await service.call(chatgpt.id, "list_projects", {}, "mcp-http");
 }
 
 const web = createServer(app);
