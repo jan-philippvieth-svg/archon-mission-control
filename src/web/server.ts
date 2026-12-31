@@ -673,13 +673,16 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   action("/actions/quota", (c, form, model) => {
     requireGlobal(model);
     const number = (v: string | undefined) => (v?.trim() ? Number(v) : undefined);
+    const used = number(form.used);
+    if (used === undefined)
+      throw new ActionError("used: enter the used share; without one the window stays unknown");
     try {
       const r = recordManualReading(
         db,
         config,
         {
           windowId: form.windowId ?? "",
-          used: number(form.used),
+          used,
           limit: number(form.limit),
           resetAt: form.resetAt ? `${form.resetAt}Z` : undefined,
           note: form.note || undefined,
