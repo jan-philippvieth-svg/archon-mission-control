@@ -216,10 +216,12 @@ export class ReadModel {
   }
 
   queueHistory(limit = 100) {
+    const titles = new Map(this.app.queue.items().map((i) => [i.id, i.title]));
     return this.app.queue
       .history(undefined, limit * 3)
       .filter((e) => (e.project_id ? this.canSee(e.project_id) : this.projectIds === null))
-      .slice(0, limit);
+      .slice(0, limit)
+      .map((e) => ({ ...e, item_title: e.item_id ? (titles.get(e.item_id) ?? null) : null }));
   }
 
   /** Audit entries about items, runs or projects outside the user's realms are hidden. */
@@ -272,7 +274,7 @@ export class ReadModel {
         at: e.at,
         kind: "queue",
         actor: `${e.actor} (${e.actor_kind})`,
-        text: `${e.command}${e.item_id ? ` ${e.item_id}` : ""}${e.project_id ? ` in ${e.project_id}` : ""}`,
+        text: `${e.command}${e.item_id ? ` ${e.item_id}` : ""}${e.item_title ? ` "${e.item_title}"` : ""}${e.project_id ? ` in ${e.project_id}` : ""}`,
         href: null,
       });
     }

@@ -9,7 +9,9 @@ Before every start the scheduler takes a fresh host measurement and checks, in o
    item's CPU estimate stays below `maxLoadRatio × cores` and outside the reserved cores; free
    disk minus the reserve covers its disk estimate (`resources.reserve`);
 4. slots: by default **two medium tasks, or one heavy task plus light background work**, never
-   heavy and medium together;
+   heavy and medium together. Every running Archon run holds a slot, except one whose owner Archon
+   reports unreachable (it waits for recovery), and so does every active item whose run is paused
+   at a gate or waiting on CI, because it keeps its worktree and resumes into its slot;
 5. conflicts with running work: same repository and same branch, one branch stacked on the other,
    overlapping file globs, or the same interface, database or port. Conflicting work waits;
    independent work in other projects runs in parallel;

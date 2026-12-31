@@ -334,6 +334,21 @@ describe("backlog without JavaScript", () => {
     expect(history).toContain("move");
   });
 
+  test("a dropped request is named in the change history and the activity feed", async () => {
+    const { h, web } = setup();
+    const b = new Browser(web);
+    const csrf = await b.csrf("/operator");
+    await b.post("/actions/request", { projectId: "cb-demo-docs", title: "Synthetic drop", csrf });
+    const [id] = await queueIds(b);
+    await b.post("/actions/queue", { type: "drop", itemId: id as string, csrf });
+    expect(h.app.queue.item(id as string).state).toBe("dropped");
+    for (const page of ["/queue", "/activity"]) {
+      expect(await (await b.get(page)).text()).toMatch(
+        /drop[^<]*&quot;Synthetic drop&quot;|drop[^<]*"Synthetic drop"/,
+      );
+    }
+  });
+
   test("pausing a running item without confirmation is refused and cancels nothing", async () => {
     const { h, web } = setup();
     await h.app.orchestrator.tick();

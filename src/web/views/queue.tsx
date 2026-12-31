@@ -274,7 +274,8 @@ function ItemRow(props: {
             <input type="hidden" name="type" value="drop" />
             <input type="hidden" name="itemId" value={item.id} />
             <label>
-              <input type="checkbox" required /> drop "{item.title}" from the backlog
+              <input type="checkbox" required /> drop "{item.title}" from the backlog (the dashboard
+              offers no undo)
             </label>
             <button type="submit" class="danger">
               Drop
@@ -434,6 +435,7 @@ export function QueuePage(props: { ctx: PageContext; issuesAllowed: boolean }) {
             {history.map((h) => (
               <li>
                 <When at={h.at} /> {h.command} {h.item_id ?? h.project_id}{" "}
+                {h.item_title && `"${h.item_title}" `}
                 <span class="muted">
                   by {h.actor} ({h.actor_kind})
                 </span>
