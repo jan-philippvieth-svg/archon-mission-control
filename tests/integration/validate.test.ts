@@ -91,6 +91,19 @@ describe("validate", () => {
     expect(exitCodeFor(report)).toBe(1);
   });
 
+  test("without projects, the warning points at the list only when there is one", async () => {
+    const summary = async (fetchArchon?: typeof fetch) =>
+      (await validate({ config: { projects: [] } }, fetchArchon)).checks.find(
+        (c) => c.id === "projects",
+      )?.summary;
+    expect(await summary()).toContain("see 'Archon codebases not configured yet' below");
+    expect(
+      await summary((async () => {
+        throw new Error("connection refused");
+      }) as unknown as typeof fetch),
+    ).toBe("no projects configured; once Archon can be read, validate lists its codebases to add");
+  });
+
   test("a project Archon does not know fails", async () => {
     const report = await validate({
       config: {

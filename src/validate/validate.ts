@@ -142,7 +142,9 @@ function acknowledgedVersion(dataDir: string): { version: string | null; note: C
 
 function compatChecks(compat: CompatReport, url: string): Check[] {
   if (!compat.reachable)
-    return [check("archon.reachable", "fail", `Archon at ${url} is unreachable: ${compat.error}`)];
+    return [
+      check("archon.reachable", "fail", `Archon at ${url} could not be read: ${compat.error}`),
+    ];
   const checks = [check("archon.reachable", "pass", `Archon at ${url} answered`)];
   if (compat.versionTested)
     checks.push(check("archon.version", "pass", `Archon ${compat.version} is tested`));
@@ -276,7 +278,17 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateReport
   }
 
   if (config.projects.length === 0) {
-    checks.push(check("projects", "warn", "no projects configured; see suggestedProjects"));
+    checks.push(
+      check(
+        "projects",
+        "warn",
+        codebases === null
+          ? "no projects configured; once Archon can be read, validate lists its codebases to add"
+          : codebases.length === 0
+            ? "no projects configured, and Archon has no codebases yet"
+            : "no projects configured; see 'Archon codebases not configured yet' below (suggestedProjects in --json)",
+      ),
+    );
   } else if (codebases && workflowNames) {
     const ids = new Set(codebases.map((c) => c.id));
     const problems: string[] = [];
