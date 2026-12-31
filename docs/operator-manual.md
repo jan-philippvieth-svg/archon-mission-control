@@ -5,7 +5,9 @@
 Set in the Operator view. Instance-wide controls need an operator whose realms cover every
 configured project. While `access.readOnly` is `true` (the default) no mode can be enabled and the
 view says so; a mode set before stays inactive and can still be disabled.
-`autonomy.allowedModes` decides which modes the view offers.
+`autonomy.allowedModes` decides which modes the view offers, and `autonomy.maxTimeboxHours` how
+long a time box may run. Both bind a mode set earlier too: after the policy is narrowed and the
+service restarted, a mode it no longer allows stays inactive and a longer time box ends early.
 
 | Mode               | Behaviour                                                                                             |
 | ------------------ | ----------------------------------------------------------------------------------------------------- |
