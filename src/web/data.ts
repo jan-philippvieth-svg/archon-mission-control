@@ -1,0 +1,281 @@
+// What the views read, filtered to the projects the signed-in user may see. Nothing outside
+// the user's realms leaves this module, so views cannot leak it by accident.
+import type { App } from "../app.ts";
+import type { CompatReport } from "../archon/compat.ts";
+import type { ArchonRun, AttentionItem } from "../archon/types.ts";
+import type { Commit, Issue, Milestone } from "../github/client.ts";
+import { computeMetrics, costTrend } from "../metrics/metrics.ts";
+import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
+import type { QueueView } from "../orchestrator/planner.ts";
+import type { PullWithChecks } from "../orchestrator/poller.ts";
+import { type CompletionReport, getReport, listReports } from "../orchestrator/reports.ts";
+import type { Project } from "../queue/queue.ts";
+import { type AuditEntry, recentAudit } from "../store/audit.ts";
+import { json } from "../store/db.ts";
+import { type Freshness, freshness, getSnapshot, type Snapshot } from "../store/snapshots.ts";
+import { type User, visibleProjectIds } from "./auth.ts";
+
+export interface Sourced<T> {
+  data: T | null;
+  source: string;
+  fetchedAt: string | null;
+  attemptedAt: string | null;
+  error: string | null;
+  freshness: Freshness;
+}
+
+export interface StoredRun {
+  run: ArchonRun;
+  itemId: string | null;
+  launchedBy: string;
+  costUsd: number | null;
+  tokensIn: number | null;
+  tokensOut: number | null;
+  seenAt: string;
+}
+
+interface RunRow {
+  data: string;
+  item_id: string | null;
+  launched_by: string;
+  cost_usd: number | null;
+  tokens_in: number | null;
+  tokens_out: number | null;
+  seen_at: string;
+  codebase_id: string | null;
+}
+
+export interface ProjectRepoData {
+  project: Project;
+  pulls: Sourced<PullWithChecks[]>;
+  commits: Sourced<Commit[]>;
+  issues: Sourced<Issue[]>;
+  milestones: Sourced<Milestone[]>;
+}
+
+export interface ActivityEntry {
+  at: string;
+  kind: "queue" | "audit" | "decision" | "run";
+  actor: string;
+  text: string;
+  href: string | null;
+}
+
+export class ReadModel {
+  readonly projectIds: string[] | null;
+
+  constructor(
+    readonly app: App,
+    readonly user: User,
+  ) {
+    this.projectIds = visibleProjectIds(user, app.config);
+  }
+
+  get now(): number {
+    return this.app.clock();
+  }
+
+  /** Runs of codebases that are not configured projects are shown only to users who see every realm. */
+  canSee(projectId: string | null | undefined): boolean {
+    if (this.projectIds === null) return true;
+    return projectId != null && this.projectIds.includes(projectId);
+  }
+
+  private staleAfterMs(): number {
+    return this.app.config.orchestrator.tickSeconds * 3 * 1000;
+  }
+
+  sourced<T>(key: string, fallbackSource: string): Sourced<T> {
+    const s: Snapshot<T> | null = getSnapshot<T>(this.app.db, key);
+    return {
+      data: s?.data ?? null,
+      source: s?.source ?? fallbackSource,
+      fetchedAt: s?.fetchedAt ?? null,
+      attemptedAt: s?.attemptedAt ?? null,
+      error: s ? s.error : "not fetched yet",
+      freshness: freshness(s, this.staleAfterMs(), this.now),
+    };
+  }
+
+  compat(): Sourced<CompatReport> {
+    return this.sourced<CompatReport>("archon:compat", "Archon /api/health");
+  }
+
+  projects(): Project[] {
+    return this.app.queue.projects().filter((p) => this.canSee(p.id));
+  }
+
+  /** The Archon run list as last fetched, with its provenance. */
+  runsSnapshot(): Sourced<ArchonRun[]> {
+    const s = this.sourced<{ runs: ArchonRun[] }>("archon:runs", "Archon /api/dashboard/runs");
+    return {
+      ...s,
+      data: s.data ? s.data.runs.filter((r) => this.canSee(r.codebase_id)) : null,
+    };
+  }
+
+  private storedRunRows(sql: string, ...args: Array<string | number>): StoredRun[] {
+    return this.app.db
+      .query<RunRow, Array<string | number>>(sql)
+      .all(...args)
+      .filter((r) => this.canSee(r.codebase_id))
+      .map((r) => ({
+        run: json<ArchonRun>(r.data, {} as ArchonRun),
+        itemId: r.item_id,
+        launchedBy: r.launched_by,
+        costUsd: r.cost_usd,
+        tokensIn: r.tokens_in,
+        tokensOut: r.tokens_out,
+        seenAt: r.seen_at,
+      }));
+  }
+
+  storedRuns(limit = 200): StoredRun[] {
+    return this.storedRunRows("SELECT * FROM runs ORDER BY started_at DESC LIMIT ?", limit);
+  }
+
+  storedRun(runId: string): StoredRun | null {
+    return this.storedRunRows("SELECT * FROM runs WHERE id = ?", runId)[0] ?? null;
+  }
+
+  attention(): Sourced<AttentionItem[]> {
+    const s = this.sourced<AttentionItem[]>("archon:attention", "Archon /api/runs/attention");
+    return { ...s, data: s.data ? s.data.filter((a) => this.storedRun(a.runId) !== null) : null };
+  }
+
+  repoData(): ProjectRepoData[] {
+    return this.projects()
+      .filter((p) => p.repo)
+      .map((project) => {
+        const key = (what: string) => `github:${project.repo}:${what}`;
+        const src = (what: string) => `GitHub ${what} ${project.repo}`;
+        return {
+          project,
+          pulls: this.sourced<PullWithChecks[]>(key("pulls"), src("open pull requests")),
+          commits: this.sourced<Commit[]>(key("commits"), src("recent commits")),
+          issues: this.sourced<Issue[]>(key("issues"), src("open issues")),
+          milestones: this.sourced<Milestone[]>(key("milestones"), src("milestones")),
+        };
+      });
+  }
+
+  private decisionVisible(d: Decision): boolean {
+    if (d.projectId) return this.canSee(d.projectId);
+    if (d.itemId) return this.itemVisible(d.itemId);
+    if (d.runId) return this.storedRun(d.runId) !== null;
+    return true;
+  }
+
+  private itemVisible(itemId: string): boolean {
+    try {
+      return this.canSee(this.app.queue.item(itemId).projectId);
+    } catch {
+      return false;
+    }
+  }
+
+  decisions(filter: Parameters<typeof listDecisions>[1] = {}): Decision[] {
+    return listDecisions(this.app.db, filter).filter((d) => this.decisionVisible(d));
+  }
+
+  reports(limit = 100): CompletionReport[] {
+    return listReports(this.app.db, limit).filter((r) => this.canSee(r.projectId));
+  }
+
+  report(id: string): CompletionReport | null {
+    const r = getReport(this.app.db, id);
+    return r && this.canSee(r.projectId) ? r : null;
+  }
+
+  queueView(): QueueView {
+    const view = this.app.orchestrator.view();
+    const visible = (projectId: string) => this.canSee(projectId);
+    return {
+      ...view,
+      entries: view.entries.filter((e) => visible(e.item.projectId)),
+      active: view.active.filter((e) => visible(e.item.projectId)),
+      // Hidden work still occupies slots, so it stays in the list without its details.
+      running: view.running.map((w) =>
+        (w.item ? visible(w.item.projectId) : this.storedRun(w.id) !== null)
+          ? w
+          : { ...w, id: "hidden", label: "work in another realm", item: null },
+      ),
+      admission: {
+        ...view.admission,
+        decisions: view.admission.decisions.filter((d) => this.itemVisible(d.itemId)),
+        next:
+          view.admission.next && this.itemVisible(view.admission.next) ? view.admission.next : null,
+      },
+    };
+  }
+
+  queueHistory(limit = 100) {
+    return this.app.queue
+      .history(undefined, limit * 3)
+      .filter((e) => (e.project_id ? this.canSee(e.project_id) : this.projectIds === null))
+      .slice(0, limit);
+  }
+
+  /** Audit entries about items, runs or projects outside the user's realms are hidden. */
+  audit(limit = 200): AuditEntry[] {
+    if (this.projectIds === null) return recentAudit(this.app.db, limit);
+    const allItems = new Map(this.app.queue.items().map((i) => [i.id, i.projectId]));
+    const runs = new Map(
+      this.app.db
+        .query<{ id: string; codebase_id: string | null }, []>("SELECT id, codebase_id FROM runs")
+        .all()
+        .map((r) => [r.id, r.codebase_id]),
+    );
+    const projects = new Set(this.app.config.projects.map((p) => p.codebaseId));
+    return recentAudit(this.app.db, limit * 3)
+      .filter((a) => {
+        if (a.target === null) return true;
+        if (allItems.has(a.target)) return this.canSee(allItems.get(a.target));
+        if (runs.has(a.target)) return this.canSee(runs.get(a.target));
+        if (projects.has(a.target)) return this.canSee(a.target);
+        return true;
+      })
+      .slice(0, limit);
+  }
+
+  metrics(sinceIso: string) {
+    return computeMetrics(this.app.db, sinceIso, this.projectIds);
+  }
+
+  costTrend(sinceIso: string) {
+    return costTrend(this.app.db, sinceIso, this.projectIds);
+  }
+
+  activity(limit = 100): ActivityEntry[] {
+    const entries: ActivityEntry[] = [];
+    for (const e of this.queueHistory(limit)) {
+      entries.push({
+        at: e.at,
+        kind: "queue",
+        actor: `${e.actor} (${e.actor_kind})`,
+        text: `${e.command}${e.item_id ? ` ${e.item_id}` : ""}${e.project_id ? ` in ${e.project_id}` : ""}`,
+        href: null,
+      });
+    }
+    for (const a of this.audit(limit)) {
+      const external = a.action.startsWith("archon.") || a.action.startsWith("github.");
+      entries.push({
+        at: a.at,
+        kind: external ? "run" : "audit",
+        actor: `${a.actor} (${a.actor_kind})`,
+        text: `${a.action}${a.target ? ` ${a.target}` : ""}: ${a.outcome}`,
+        href: a.target && this.storedRun(a.target) ? `/runs/${encodeURIComponent(a.target)}` : null,
+      });
+    }
+    for (const d of this.decisions({ limit })) {
+      entries.push({
+        at: d.at,
+        kind: "decision",
+        actor: d.kind === "autonomous" ? "Mission Control" : "needs operator",
+        text: d.title,
+        href: "/decisions",
+      });
+    }
+    return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
+  }
+}

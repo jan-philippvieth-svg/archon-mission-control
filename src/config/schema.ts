@@ -115,6 +115,7 @@ export const configSchema = z.object({
   projects: z.array(projectConfig).default([]),
   orchestrator: z
     .object({
+      /** Each tick refreshes Archon and GitHub data, then acts if autonomy allows it. */
       tickSeconds: z.number().int().min(5).default(30),
       staleRunAfterMinutes: z.number().int().positive().default(60),
       timezone: z.string().default("UTC"),
@@ -187,7 +188,6 @@ export const configSchema = z.object({
       label: z.string().optional(),
     })
     .prefault({}),
-  pollSeconds: z.number().int().min(5).default(60),
 });
 
 export type Config = z.infer<typeof configSchema>;

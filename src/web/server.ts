@@ -1,0 +1,647 @@
+// HTTP surface: server-rendered views, form actions and a change stream. Every request is
+// authenticated (or implicitly the local operator), every POST carries a CSRF token and needs
+// the operator role, and every read goes through the realm-filtered ReadModel.
+import { readFileSync } from "node:fs";
+import { type Context, Hono } from "hono";
+import { getConnInfo } from "hono/bun";
+import { deleteCookie, getCookie, setCookie } from "hono/cookie";
+import { streamSSE } from "hono/streaming";
+import { z } from "zod";
+import type { App } from "../app.ts";
+import { sampleHistory } from "../health/monitor.ts";
+import {
+  backupArchonDatabase,
+  backupUncommittedWork,
+  checkoutInventory,
+  type RecoveryRun,
+  verifyAfterRestart,
+} from "../health/runbook.ts";
+import { log } from "../log.ts";
+import { ActionError, type OperatorAction } from "../orchestrator/orchestrator.ts";
+import { scoreLookup } from "../orchestrator/planner.ts";
+import {
+  acknowledgeArchonVersion,
+  type ModeRequest,
+  readState,
+  setEmergencyStop,
+  setMode,
+} from "../orchestrator/state.ts";
+import { type QueueCommand, queueCommandSchema } from "../queue/queue.ts";
+import { audit } from "../store/audit.ts";
+import {
+  atLeast,
+  derivedCsrf,
+  LOCAL_OPERATOR,
+  login,
+  logout,
+  operatorActor,
+  proxyUser,
+  type Role,
+  SESSION_COOKIE,
+  sameToken,
+  sessionUser,
+  type User,
+} from "./auth.ts";
+import { ReadModel } from "./data.ts";
+import {
+  ActivityPage,
+  DeveloperPage,
+  ManagementPage,
+  OverviewPage,
+  ReportPage,
+  RunPage,
+} from "./views/dashboard.tsx";
+import { HealthPage, RunbookPage } from "./views/health.tsx";
+import { LoginPage } from "./views/login.tsx";
+import { DecisionsPage, OperatorPage } from "./views/operator.tsx";
+import { QueuePage } from "./views/queue.tsx";
+import type { PageContext } from "./views/ui.tsx";
+
+type Env = { Variables: { user: User; csrf: string } };
+
+export interface ServerOptions {
+  /** Address of the connected client; proxy mode trusts identity headers only from configured CIDRs. */
+  remoteAddress?: (c: Context) => string | null;
+}
+
+const STYLES = readFileSync(new URL("./styles.css", import.meta.url), "utf8");
+
+const SECURITY_HEADERS: Record<string, string> = {
+  "content-security-policy":
+    "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; form-action 'self'; base-uri 'none'; object-src 'none'",
+  "x-content-type-options": "nosniff",
+  "x-frame-options": "DENY",
+  "referrer-policy": "no-referrer",
+  "cross-origin-opener-policy": "same-origin",
+};
+
+let clientBundle: Promise<string> | null = null;
+
+function buildClient(): Promise<string> {
+  clientBundle ??= Bun.build({
+    entrypoints: [new URL("./client/main.ts", import.meta.url).pathname],
+    target: "browser",
+    minify: true,
+  }).then(async (out) => {
+    const file = out.outputs[0];
+    if (!out.success || !file) throw new Error("client bundle failed to build");
+    return file.text();
+  });
+  return clientBundle;
+}
+
+function defaultRemoteAddress(c: Context): string | null {
+  try {
+    return getConnInfo(c).remote.address ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Only same-site paths are valid return targets. */
+function safeBack(value: unknown): string {
+  return typeof value === "string" && value.startsWith("/") && !value.startsWith("//")
+    ? value
+    : "/";
+}
+
+function withFlash(path: string, kind: "ok" | "error", message: string): string {
+  const url = new URL(path, "http://local");
+  url.searchParams.set(kind, message.slice(0, 500));
+  return `${url.pathname}?${url.searchParams.toString()}`;
+}
+
+const flag = (v: unknown) => v === "true" || v === "on";
+
+const operatorActionSchema: z.ZodType<OperatorAction> = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("start"), itemId: z.string().min(1) }),
+  z.object({ type: z.literal("pauseRunning"), itemId: z.string().min(1), confirm: z.boolean() }),
+  z.object({ type: z.literal("resume"), runId: z.string().min(1) }),
+  z.object({ type: z.literal("abandon"), runId: z.string().min(1), confirm: z.boolean() }),
+  z.object({
+    type: z.literal("approve"),
+    runId: z.string().min(1),
+    comment: z.string().max(2000).optional(),
+  }),
+  z.object({
+    type: z.literal("reject"),
+    runId: z.string().min(1),
+    reason: z.string().max(2000).optional(),
+  }),
+  z.object({
+    type: z.literal("answer"),
+    runId: z.string().min(1),
+    occurrence: z.string().min(1),
+    text: z.string().min(1).max(10_000),
+  }),
+  z.object({
+    type: z.literal("requeue"),
+    itemId: z.string().min(1),
+    decisionId: z.string().optional(),
+  }),
+  z.object({
+    type: z.literal("dismissDecision"),
+    decisionId: z.string().min(1),
+    note: z.string().max(2000),
+  }),
+  z.object({ type: z.literal("cancelLaunchedRuns"), confirm: z.boolean() }),
+]);
+
+type Form = Record<string, string>;
+
+function formToOperatorAction(f: Form): OperatorAction {
+  const optional = (v: string | undefined) => (v ? v : undefined);
+  return operatorActionSchema.parse({
+    type: f.type,
+    itemId: optional(f.itemId),
+    runId: optional(f.runId),
+    confirm: flag(f.confirm),
+    comment: optional(f.comment),
+    reason: optional(f.reason),
+    occurrence: optional(f.occurrence),
+    text: optional(f.text),
+    decisionId: optional(f.decisionId),
+    note: f.note ?? "",
+  });
+}
+
+function formToQueueCommand(f: Form): QueueCommand {
+  const raw: Record<string, unknown> = { ...f };
+  delete raw.csrf;
+  delete raw.back;
+  for (const k of ["pinned", "paused"]) if (k in raw) raw[k] = flag(raw[k]);
+  if ("priority" in raw) raw.priority = Number(raw.priority);
+  if ("until" in raw) raw.until = f.until ? new Date(`${f.until}Z`).toISOString() : null;
+  if ("beforeItemId" in raw) raw.beforeItemId = f.beforeItemId || null;
+  return queueCommandSchema.parse(raw);
+}
+
+function message(err: unknown): string {
+  if (err instanceof z.ZodError)
+    return `invalid request: ${err.issues.map((i) => i.message).join("; ")}`;
+  return (err as Error).message;
+}
+
+export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
+  const { config, db } = app;
+  const remoteAddress = opts.remoteAddress ?? defaultRemoteAddress;
+  const csrfKey = app.secrets.sessionSecret ?? crypto.randomUUID();
+  const web = new Hono<Env>();
+
+  web.use("*", async (c, next) => {
+    await next();
+    for (const [k, v] of Object.entries(SECURITY_HEADERS)) c.res.headers.set(k, v);
+  });
+
+  web.get("/healthz", (c) => c.json({ status: "ok" }));
+  web.get("/static/app.css", (c) =>
+    c.body(STYLES, 200, { "content-type": "text/css; charset=utf-8", "cache-control": "no-cache" }),
+  );
+  web.get("/static/client.js", async (c) =>
+    c.body(await buildClient(), 200, {
+      "content-type": "text/javascript; charset=utf-8",
+      "cache-control": "no-cache",
+    }),
+  );
+
+  if (config.auth.mode === "token") {
+    web.get("/login", (c) => c.html(LoginPage({ demo: config.server.demoBanner })));
+    web.post("/login", async (c) => {
+      const body = await c.req.parseBody();
+      const token = typeof body.token === "string" ? body.token : "";
+      const session = token ? login(db, config, token, app.clock()) : null;
+      if (!session) {
+        audit(db, { name: "anonymous", kind: "system" }, "login", null, "refused");
+        return c.html(LoginPage({ error: "Unknown token", demo: config.server.demoBanner }), 401);
+      }
+      setCookie(c, SESSION_COOKIE, session.token, {
+        httpOnly: true,
+        sameSite: "Strict",
+        secure: new URL(c.req.url).protocol === "https:",
+        path: "/",
+        expires: new Date(session.expiresAt),
+      });
+      return c.redirect("/", 303);
+    });
+  }
+
+  web.use("*", async (c, next) => {
+    let user: User | null = null;
+    let csrf = "";
+    if (config.auth.mode === "local") {
+      user = LOCAL_OPERATOR;
+    } else if (config.auth.mode === "proxy") {
+      user = proxyUser(config, remoteAddress(c), (h) => c.req.header(h));
+    } else {
+      const token = getCookie(c, SESSION_COOKIE);
+      const s = token ? sessionUser(db, config, token, app.clock()) : null;
+      if (s) {
+        user = s.user;
+        csrf = s.csrf;
+      }
+    }
+    if (!user) {
+      if (config.auth.mode === "token" && c.req.method === "GET") return c.redirect("/login", 303);
+      return c.text("authentication required", 401);
+    }
+    c.set("user", user);
+    c.set("csrf", csrf || derivedCsrf(csrfKey, user.name));
+    return next();
+  });
+
+  web.use("*", async (c, next) => {
+    if (c.req.method !== "POST") return next();
+    const body = await c.req.parseBody();
+    const sent = typeof body.csrf === "string" ? body.csrf : "";
+    if (!sent || !sameToken(sent, c.get("csrf"))) return c.text("invalid CSRF token", 403);
+    if (c.req.path !== "/logout" && !atLeast(c.get("user"), "operator")) {
+      audit(
+        db,
+        { name: c.get("user").name, kind: "system" },
+        `http.${c.req.path}`,
+        null,
+        "refused",
+        {
+          reason: "operator role required",
+        },
+      );
+      return c.text("operator role required", 403);
+    }
+    return next();
+  });
+
+  web.post("/logout", (c) => {
+    const token = getCookie(c, SESSION_COOKIE);
+    if (token) logout(db, token);
+    deleteCookie(c, SESSION_COOKIE, { path: "/" });
+    return c.redirect(config.auth.mode === "token" ? "/login" : "/", 303);
+  });
+
+  const ctxOf = (c: Context<Env>): PageContext => {
+    const user = c.get("user");
+    return {
+      model: new ReadModel(app, user),
+      user,
+      csrf: c.get("csrf"),
+      path: c.req.path,
+      flash: { ok: c.req.query("ok"), error: c.req.query("error") },
+      demo: config.server.demoBanner,
+      sessions: config.auth.mode === "token",
+    };
+  };
+
+  const page = (path: string, role: Role, render: (c: Context<Env>, ctx: PageContext) => unknown) =>
+    web.get(path, async (c) => {
+      if (!atLeast(c.get("user"), role)) return c.text(`${role} role required`, 403);
+      const out = await render(c, ctxOf(c));
+      return out instanceof Response ? out : c.html(out as string);
+    });
+
+  page("/", "viewer", (_c, ctx) => OverviewPage({ ctx }));
+  page("/management", "viewer", (_c, ctx) => ManagementPage({ ctx }));
+  page("/activity", "viewer", (_c, ctx) => ActivityPage({ ctx }));
+  page("/reports/:id", "viewer", (c, ctx) => {
+    const report = ctx.model.report(c.req.param("id") ?? "");
+    return report ? ReportPage({ ctx, report }) : c.text("not found", 404);
+  });
+  page("/developer", "developer", (_c, ctx) => DeveloperPage({ ctx }));
+  page("/decisions", "developer", (_c, ctx) => DecisionsPage({ ctx }));
+  page("/queue", "developer", (_c, ctx) => QueuePage({ ctx, issuesAllowed: issuesAllowed() }));
+  page("/health", "developer", (_c, ctx) =>
+    HealthPage({
+      ctx,
+      history: sampleHistory(
+        db,
+        new Date(app.clock() - config.health.historyHours * 3_600_000).toISOString(),
+      ),
+    }),
+  );
+  page("/runs/:id", "developer", async (c, ctx) => {
+    const stored = ctx.model.storedRun(c.req.param("id") ?? "");
+    if (!stored) return c.text("not found", 404);
+    const at = new Date(app.clock()).toISOString();
+    const [detail, artifacts] = await Promise.all([
+      app.archon.runDetail(stored.run.id).then(
+        (data) => ({ data }),
+        (err: Error) => ({ error: err.message, at }),
+      ),
+      app.archon.artifacts(stored.run.id).then(
+        (a) => ({ files: a.files.map((f) => f.path) }),
+        (err: Error) => ({ error: err.message }),
+      ),
+    ]);
+    return RunPage({ ctx, stored, detail, artifacts });
+  });
+  page("/operator", "operator", (_c, ctx) =>
+    OperatorPage({
+      ctx,
+      githubRead: Boolean(app.secrets.githubReadToken),
+      githubWrite: Boolean(app.github?.canWrite),
+    }),
+  );
+  page("/health/runbook", "operator", (_c, ctx) => {
+    const runs = recoveryRuns(ctx.model);
+    const compat = ctx.model.compat().data;
+    return RunbookPage({
+      ctx,
+      sqlitePath: config.archon.sqlitePath ?? null,
+      inventory: checkoutInventory(runs, config.archon),
+      checks: verifyAfterRestart(
+        {
+          reachable: compat?.reachable ?? false,
+          version: compat?.version ?? null,
+          error: compat?.error ?? "not probed yet",
+        },
+        app.health(),
+        runs,
+      ),
+      adoptable: ctx.model
+        .storedRuns()
+        .filter((r) => r.itemId && ["cancelled", "failed"].includes(r.run.status))
+        .filter((r) => {
+          const item = r.itemId ? safeItem(r.itemId) : null;
+          return item?.state === "needs_decision" && item.currentRunId === r.run.id;
+        })
+        .map((r) => ({ runId: r.run.id, itemId: r.itemId as string })),
+    });
+  });
+
+  web.get("/api/queue", (c) => {
+    if (!atLeast(c.get("user"), "developer"))
+      return c.json({ error: "developer role required" }, 403);
+    const view = new ReadModel(app, c.get("user")).queueView();
+    return c.json({
+      next: view.admission.next,
+      slots: view.admission.slots,
+      entries: view.entries.map((e) => ({
+        id: e.item.id,
+        projectId: e.item.projectId,
+        title: e.item.title,
+        state: e.item.state,
+        pinned: e.item.pinned,
+        paused: e.item.paused,
+        priority: e.priority,
+        waiting: e.admission?.reasons ?? e.blockers,
+      })),
+      active: view.active.map((e) => ({
+        id: e.item.id,
+        projectId: e.item.projectId,
+        title: e.item.title,
+        state: e.item.state,
+        runId: e.item.currentRunId,
+      })),
+    });
+  });
+
+  web.get("/api/runs", (c) => {
+    if (!atLeast(c.get("user"), "developer"))
+      return c.json({ error: "developer role required" }, 403);
+    return c.json(new ReadModel(app, c.get("user")).storedRuns(200).map((r) => r.run));
+  });
+
+  web.get("/events", (c) =>
+    streamSSE(c, async (stream) => {
+      let last = "";
+      while (!stream.aborted) {
+        const version = changeVersion();
+        if (version !== last) {
+          await stream.writeSSE({ event: "change", data: version });
+          last = version;
+        }
+        await stream.sleep(5000);
+      }
+    }),
+  );
+
+  function changeVersion(): string {
+    const max = (sql: string) => db.query<{ v: string | number | null }, []>(sql).get()?.v ?? "";
+    return [
+      max("SELECT MAX(id) AS v FROM queue_events"),
+      max("SELECT MAX(id) AS v FROM audit_log"),
+      max("SELECT MAX(attempted_at) AS v FROM snapshots"),
+      readState(db).mode,
+    ].join(":");
+  }
+
+  function issuesAllowed(): boolean {
+    return config.actions.createIssues && Boolean(app.github?.canWrite);
+  }
+
+  function safeItem(id: string) {
+    try {
+      return app.queue.item(id);
+    } catch {
+      return null;
+    }
+  }
+
+  function recoveryRuns(model: ReadModel): RecoveryRun[] {
+    return model.storedRuns(500).map((r) => ({
+      id: r.run.id,
+      status: r.run.status,
+      working_path: r.run.working_path ?? null,
+      owner_observation: r.run.owner_observation ?? null,
+    }));
+  }
+
+  /** Runs an operator action and redirects back with its outcome. */
+  const action = (
+    path: string,
+    run: (c: Context<Env>, form: Form, model: ReadModel) => Promise<string> | string,
+  ) =>
+    web.post(path, async (c) => {
+      const body = await c.req.parseBody();
+      const form: Form = Object.fromEntries(
+        Object.entries(body).filter((e): e is [string, string] => typeof e[1] === "string"),
+      );
+      const back = safeBack(form.back);
+      const model = new ReadModel(app, c.get("user"));
+      try {
+        const ok = await run(c, form, model);
+        return c.redirect(withFlash(back, "ok", ok), 303);
+      } catch (err) {
+        const known = err instanceof ActionError || err instanceof ScopeError;
+        if (!known) log.warn("action failed", { path, error: message(err) });
+        return c.redirect(withFlash(back, "error", message(err)), 303);
+      }
+    });
+
+  class ScopeError extends Error {}
+
+  const requireItem = (model: ReadModel, itemId: string | undefined | null) => {
+    if (!itemId) return;
+    const item = safeItem(itemId);
+    if (!item || !model.canSee(item.projectId)) throw new ScopeError(`unknown item ${itemId}`);
+  };
+  const requireProject = (model: ReadModel, projectId: string | undefined) => {
+    if (projectId && !model.canSee(projectId)) throw new ScopeError(`unknown project ${projectId}`);
+  };
+  const requireRun = (model: ReadModel, runId: string | undefined) => {
+    if (runId && !model.storedRun(runId)) throw new ScopeError(`unknown run ${runId}`);
+  };
+  /** Instance-wide switches affect every realm, so they need an operator who sees every realm. */
+  const requireGlobal = (model: ReadModel) => {
+    if (model.projectIds !== null)
+      throw new ScopeError(
+        "this control affects every realm; it needs an operator with access to all of them",
+      );
+  };
+
+  action("/actions/queue", (c, form, model) => {
+    const cmd = formToQueueCommand(form);
+    const fields = cmd as Record<string, unknown>;
+    requireItem(model, fields.itemId as string | undefined);
+    requireItem(model, fields.beforeItemId as string | null | undefined);
+    requireItem(model, fields.dependsOn as string | undefined);
+    requireProject(model, fields.projectId as string | undefined);
+    app.queue.apply(cmd, operatorActor(c.get("user")), scoreLookup(app.orchestrator.view()));
+    return `${cmd.type} applied`;
+  });
+
+  action("/actions/request", async (c, form, model) => {
+    requireProject(model, form.projectId);
+    const actor = operatorActor(c.get("user"));
+    const project = config.projects.find((p) => p.codebaseId === form.projectId);
+    let issue: { number: number; html_url: string } | null = null;
+    if (flag(form.createIssue)) {
+      if (!issuesAllowed() || !app.github)
+        throw new ActionError("creating GitHub issues is not enabled");
+      if (!project?.repo) throw new ActionError("this project has no GitHub repository configured");
+      try {
+        issue = await app.github.createIssue(project.repo, form.title ?? "", form.body ?? "", []);
+        audit(db, actor, "github.createIssue", project.repo, "ok", { number: issue.number });
+      } catch (err) {
+        audit(db, actor, "github.createIssue", project.repo, "failed", { error: message(err) });
+        throw err;
+      }
+    }
+    const id = app.queue.apply(
+      {
+        type: "create",
+        projectId: form.projectId ?? "",
+        title: form.title ?? "",
+        body: form.body ?? "",
+        ...(form.taskClass ? { taskClass: form.taskClass as "light" | "medium" | "heavy" } : {}),
+        ...(issue ? { issueNumber: issue.number, issueUrl: issue.html_url } : {}),
+      },
+      actor,
+    );
+    return issue ? `created ${id} and issue #${issue.number}` : `created ${id}`;
+  });
+
+  action("/actions/orchestrator", (c, form, model) => {
+    const a = formToOperatorAction(form);
+    if ("itemId" in a) requireItem(model, a.itemId);
+    if ("runId" in a) requireRun(model, a.runId);
+    if (a.type === "cancelLaunchedRuns") requireGlobal(model);
+    if ("decisionId" in a && a.decisionId) {
+      const visible = model.decisions({ limit: 10_000 }).some((d) => d.id === a.decisionId);
+      if (!visible) throw new ScopeError(`unknown decision ${a.decisionId}`);
+    }
+    return app.orchestrator.operatorAction(a, operatorActor(c.get("user")));
+  });
+
+  action("/actions/mode", (c, form, model) => {
+    requireGlobal(model);
+    const now = app.clock();
+    let req: ModeRequest;
+    switch (form.mode) {
+      case "timeboxed": {
+        if (!flag(form.confirm)) throw new ActionError("a time-boxed run must be confirmed");
+        const hours = Number(form.hours);
+        if (!Number.isFinite(hours) || hours <= 0) throw new ActionError("hours must be positive");
+        req = { mode: "timeboxed", until: new Date(now + hours * 3_600_000).toISOString() };
+        break;
+      }
+      case "continuous":
+        req = { mode: "continuous", confirm: flag(form.confirm) };
+        break;
+      case "hours":
+        req = { mode: "hours" };
+        break;
+      case "disabled":
+        req = { mode: "disabled" };
+        break;
+      default:
+        throw new ActionError(`unknown mode ${form.mode}`);
+    }
+    setMode(db, req, operatorActor(c.get("user")), config, now);
+    return `mode set to ${req.mode}`;
+  });
+
+  action("/actions/emergency-stop", (c, form, model) => {
+    requireGlobal(model);
+    const stop = flag(form.stop);
+    if (stop && !form.reason?.trim()) throw new ActionError("an emergency stop needs a reason");
+    setEmergencyStop(
+      db,
+      stop,
+      stop ? (form.reason ?? null) : null,
+      operatorActor(c.get("user")),
+      app.clock(),
+    );
+    return stop ? "emergency stop engaged" : "emergency stop cleared";
+  });
+
+  action("/actions/acknowledge-version", (c, form, model) => {
+    requireGlobal(model);
+    if (!flag(form.confirm) || !form.version)
+      throw new ActionError("acknowledging a version must be confirmed");
+    acknowledgeArchonVersion(db, form.version, operatorActor(c.get("user")), app.clock());
+    return `Archon ${form.version} acknowledged; actions are enabled after the next refresh`;
+  });
+
+  action("/actions/tick", async () => {
+    const r = await app.orchestrator.tick();
+    const parts = [
+      r.lease ? "refreshed" : "not refreshed",
+      r.autonomy.reason,
+      r.launched ? `launched ${r.launched}` : "",
+      ...r.notes,
+    ].filter(Boolean);
+    return parts.join("; ");
+  });
+
+  action("/actions/runbook/backup", (c, form, model) => {
+    requireGlobal(model);
+    if (!flag(form.confirm)) throw new ActionError("the backup must be confirmed");
+    if (!config.archon.sqlitePath) throw new ActionError("archon.sqlitePath is not configured");
+    const actor = operatorActor(c.get("user"));
+    try {
+      const r = backupArchonDatabase(
+        config.archon.sqlitePath,
+        config.dataDir,
+        new Date(app.clock()),
+      );
+      audit(db, actor, "runbook.backup", r.file, r.integrity === "ok" ? "ok" : "failed", { ...r });
+      return `backup written to ${r.file} (${r.bytes} bytes), integrity: ${r.integrity}`;
+    } catch (err) {
+      audit(db, actor, "runbook.backup", null, "failed", { error: message(err) });
+      throw err;
+    }
+  });
+
+  action("/actions/runbook/patch", (c, form, model) => {
+    if (!flag(form.confirm)) throw new ActionError("the patch backup must be confirmed");
+    requireRun(model, form.runId);
+    const entry = checkoutInventory(recoveryRuns(model), config.archon).find(
+      (e) => e.runId === form.runId,
+    );
+    if (!entry) throw new ActionError(`run ${form.runId} has no unfinished checkout`);
+    const actor = operatorActor(c.get("user"));
+    try {
+      const r = backupUncommittedWork(entry, config.dataDir);
+      audit(db, actor, "runbook.patch-backup", r.runId, "ok", {
+        dir: r.dir,
+        patchBytes: r.patchBytes,
+        untracked: r.untracked.length,
+      });
+      return `patch backup of ${r.runId} written to ${r.dir} (${r.patchBytes} bytes, ${r.untracked.length} untracked files listed)`;
+    } catch (err) {
+      audit(db, actor, "runbook.patch-backup", entry.runId, "failed", { error: message(err) });
+      throw err;
+    }
+  });
+
+  return web;
+}

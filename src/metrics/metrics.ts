@@ -12,7 +12,7 @@ export interface Metric {
   formula: string;
 }
 
-const count = (db: Db, sql: string, ...args: string[]): number =>
+const count = (db: Db, sql: string, args: string[]): number =>
   db.query<{ n: number }, string[]>(sql).get(...args)?.n ?? 0;
 
 function mean(values: number[]): number | null {
@@ -22,24 +22,52 @@ function mean(values: number[]): number | null {
 const round = (v: number | null, digits = 2) =>
   v === null ? null : Math.round(v * 10 ** digits) / 10 ** digits;
 
-export function computeMetrics(db: Db, sinceIso: string): Metric[] {
+/**
+ * Restricts every query to the given projects, so a user limited to some realms never sees
+ * figures from others; `null` means every project. Each query binds `since` and then the scope.
+ */
+function projectScope(sinceIso: string, projectIds: string[] | null) {
+  return {
+    args: projectIds ? [sinceIso, JSON.stringify(projectIds)] : [sinceIso],
+    on: (column: string) =>
+      projectIds ? ` AND ${column} IN (SELECT value FROM json_each(?))` : "",
+  };
+}
+
+const INTENT_PROJECT = "(SELECT project_id FROM work_items WHERE id = action_intents.item_id)";
+
+export function computeMetrics(
+  db: Db,
+  sinceIso: string,
+  projectIds: string[] | null = null,
+): Metric[] {
+  const scope = projectScope(sinceIso, projectIds);
+  const args = scope.args;
+  const events = scope.on("project_id");
+  const intents = scope.on(INTENT_PROJECT);
+  const decisions = scope.on("project_id");
+  const runs = scope.on("codebase_id");
   const finished = count(
     db,
-    "SELECT COUNT(*) AS n FROM queue_events WHERE command = 'finished' AND at >= ?",
-    sinceIso,
+    `SELECT COUNT(*) AS n FROM queue_events WHERE command = 'finished' AND at >= ?${events}`,
+    args,
   );
   const completed = count(
     db,
-    "SELECT COUNT(DISTINCT item_id) AS n FROM queue_events WHERE command = 'finished' AND json_extract(payload, '$.outcome') = 'succeeded' AND at >= ?",
-    sinceIso,
+    `SELECT COUNT(DISTINCT item_id) AS n FROM queue_events WHERE command = 'finished' AND json_extract(payload, '$.outcome') = 'succeeded' AND at >= ?${events}`,
+    args,
   );
-  const queueEvents = count(db, "SELECT COUNT(*) AS n FROM queue_events WHERE at >= ?", sinceIso);
+  const queueEvents = count(
+    db,
+    `SELECT COUNT(*) AS n FROM queue_events WHERE at >= ?${events}`,
+    args,
+  );
 
   const autoResumes = db
-    .query<{ run_id: string }, [string]>(
-      "SELECT run_id FROM action_intents WHERE kind = 'resume' AND actor_kind = 'orchestrator' AND outcome = 'done' AND created_at >= ?",
+    .query<{ run_id: string }, string[]>(
+      `SELECT run_id FROM action_intents WHERE kind = 'resume' AND actor_kind = 'orchestrator' AND outcome = 'done' AND created_at >= ?${intents}`,
     )
-    .all(sinceIso);
+    .all(...args);
   const autoFixed = autoResumes.filter(
     (r) =>
       db.query<{ status: string }, [string]>("SELECT status FROM runs WHERE id = ?").get(r.run_id)
@@ -49,27 +77,27 @@ export function computeMetrics(db: Db, sinceIso: string): Metric[] {
   const interventions =
     count(
       db,
-      "SELECT COUNT(*) AS n FROM queue_events WHERE actor_kind = 'operator' AND command != 'create' AND at >= ?",
-      sinceIso,
+      `SELECT COUNT(*) AS n FROM queue_events WHERE actor_kind = 'operator' AND command != 'create' AND at >= ?${events}`,
+      args,
     ) +
     count(
       db,
-      "SELECT COUNT(*) AS n FROM action_intents WHERE actor_kind = 'operator' AND kind IN ('approve', 'reject', 'answer', 'resume', 'abandon', 'cancel-for-pause') AND created_at >= ?",
-      sinceIso,
+      `SELECT COUNT(*) AS n FROM action_intents WHERE actor_kind = 'operator' AND kind IN ('approve', 'reject', 'answer', 'resume', 'abandon', 'cancel-for-pause') AND created_at >= ?${intents}`,
+      args,
     );
 
   const waits = db
-    .query<{ at: string; resolved_at: string }, [string]>(
-      "SELECT at, resolved_at FROM decisions WHERE kind = 'operator' AND resolved_at IS NOT NULL AND resolved_by != 'orchestrator' AND at >= ?",
+    .query<{ at: string; resolved_at: string }, string[]>(
+      `SELECT at, resolved_at FROM decisions WHERE kind = 'operator' AND resolved_at IS NOT NULL AND resolved_by != 'orchestrator' AND at >= ?${decisions}`,
     )
-    .all(sinceIso)
+    .all(...args)
     .map((d) => (Date.parse(d.resolved_at) - Date.parse(d.at)) / 60_000);
 
   const recoveries = db
-    .query<{ run_id: string | null; item_id: string | null }, [string]>(
-      "SELECT run_id, item_id FROM action_intents WHERE (kind = 'resume' OR (kind = 'launch' AND json_extract(params, '$.adoptRunId') IS NOT NULL)) AND outcome = 'done' AND created_at >= ?",
+    .query<{ run_id: string | null; item_id: string | null }, string[]>(
+      `SELECT run_id, item_id FROM action_intents WHERE (kind = 'resume' OR (kind = 'launch' AND json_extract(params, '$.adoptRunId') IS NOT NULL)) AND outcome = 'done' AND created_at >= ?${intents}`,
     )
-    .all(sinceIso);
+    .all(...args);
   const recovered = recoveries.filter((r) => {
     if (!r.run_id) return false;
     return (
@@ -79,10 +107,10 @@ export function computeMetrics(db: Db, sinceIso: string): Metric[] {
   }).length;
 
   const packageRuns = db
-    .query<{ started_at: string; completed_at: string; cost_usd: number | null }, [string]>(
-      "SELECT started_at, completed_at, cost_usd FROM runs WHERE item_id IS NOT NULL AND status = 'completed' AND completed_at IS NOT NULL AND started_at >= ?",
+    .query<{ started_at: string; completed_at: string; cost_usd: number | null }, string[]>(
+      `SELECT started_at, completed_at, cost_usd FROM runs WHERE item_id IS NOT NULL AND status = 'completed' AND completed_at IS NOT NULL AND started_at >= ?${runs}`,
     )
-    .all(sinceIso);
+    .all(...args);
   const runtimes = packageRuns.map(
     (r) => (Date.parse(r.completed_at) - Date.parse(r.started_at)) / 60_000,
   );
@@ -90,13 +118,13 @@ export function computeMetrics(db: Db, sinceIso: string): Metric[] {
 
   const autonomous = count(
     db,
-    "SELECT COUNT(*) AS n FROM runs WHERE launched_by = 'autonomous' AND started_at >= ?",
-    sinceIso,
+    `SELECT COUNT(*) AS n FROM runs WHERE launched_by = 'autonomous' AND started_at >= ?${runs}`,
+    args,
   );
   const human = count(
     db,
-    "SELECT COUNT(*) AS n FROM runs WHERE launched_by = 'human' AND started_at >= ?",
-    sinceIso,
+    `SELECT COUNT(*) AS n FROM runs WHERE launched_by = 'human' AND started_at >= ?${runs}`,
+    args,
   );
 
   return [
@@ -176,12 +204,17 @@ export interface CostPoint {
 }
 
 /** Provider-reported cost per day from Archon run metadata; billed cost is configured separately. */
-export function costTrend(db: Db, sinceIso: string): CostPoint[] {
+export function costTrend(
+  db: Db,
+  sinceIso: string,
+  projectIds: string[] | null = null,
+): CostPoint[] {
+  const scope = projectScope(sinceIso, projectIds);
   return db
-    .query<{ day: string; c: number; n: number }, [string]>(
-      "SELECT substr(started_at, 1, 10) AS day, SUM(cost_usd) AS c, COUNT(*) AS n FROM runs WHERE cost_usd IS NOT NULL AND started_at >= ? GROUP BY day ORDER BY day",
+    .query<{ day: string; c: number; n: number }, string[]>(
+      `SELECT substr(started_at, 1, 10) AS day, SUM(cost_usd) AS c, COUNT(*) AS n FROM runs WHERE cost_usd IS NOT NULL AND started_at >= ?${scope.on("codebase_id")} GROUP BY day ORDER BY day`,
     )
-    .all(sinceIso)
+    .all(...scope.args)
     .map((r) => ({ day: r.day, reportedUsd: Math.round(r.c * 100) / 100, runs: r.n }));
 }
 

@@ -1,0 +1,537 @@
+import type { Child } from "hono/jsx";
+import { REQUIRED_OPERATIONS } from "../../archon/compat.ts";
+import type { Decision } from "../../orchestrator/decisions.ts";
+import { readState } from "../../orchestrator/state.ts";
+import { atLeast } from "../auth.ts";
+import { archonRunUrl, autonomySummary } from "./dashboard.tsx";
+import { Card, Empty, Ext, Form, Layout, type PageContext, Pill, SourceNote, When } from "./ui.tsx";
+
+function ModeForms(props: { ctx: PageContext }) {
+  const { ctx } = props;
+  const config = ctx.model.app.config;
+  const s = readState(ctx.model.app.db);
+  const summary = autonomySummary(ctx.model);
+  return (
+    <>
+      <p>
+        <Pill text={summary.label} tone={summary.tone} />{" "}
+        {s.modeSetBy && (
+          <span class="muted">
+            set by {s.modeSetBy} <When at={s.modeSetAt} />
+          </span>
+        )}
+      </p>
+      <div class="stack">
+        <Form ctx={ctx} action="/actions/mode" class="inline">
+          <input type="hidden" name="mode" value="disabled" />
+          <button type="submit">Disable autonomy</button>
+        </Form>
+        <Form ctx={ctx} action="/actions/mode" class="inline">
+          <input type="hidden" name="mode" value="timeboxed" />
+          <label>
+            Time-boxed test for{" "}
+            <input type="number" name="hours" min={1} max={24} value="2" required /> hours
+          </label>
+          <label>
+            <input type="checkbox" name="confirm" value="true" required /> confirm
+          </label>
+          <button type="submit">Start time-boxed run</button>
+        </Form>
+        <Form ctx={ctx} action="/actions/mode" class="inline">
+          <input type="hidden" name="mode" value="hours" />
+          <button type="submit" disabled={config.orchestrator.operatingHours.length === 0}>
+            Operating hours
+          </button>
+          {config.orchestrator.operatingHours.length === 0 && (
+            <span class="muted"> needs orchestrator.operatingHours in the configuration</span>
+          )}
+        </Form>
+        <Form ctx={ctx} action="/actions/mode" class="inline">
+          <input type="hidden" name="mode" value="continuous" />
+          <label>
+            <input type="checkbox" name="confirm" value="true" required /> I explicitly activate
+            continuous autonomous mode
+          </label>
+          <button type="submit" class="danger">
+            Continuous mode
+          </button>
+        </Form>
+      </div>
+    </>
+  );
+}
+
+function StopForms(props: { ctx: PageContext }) {
+  const { ctx } = props;
+  const s = readState(ctx.model.app.db);
+  return (
+    <div class="stack">
+      {s.emergencyStop ? (
+        <Form ctx={ctx} action="/actions/emergency-stop">
+          <input type="hidden" name="stop" value="false" />
+          <p>Engaged: {s.stopReason}</p>
+          <button type="submit">Clear emergency stop</button>
+        </Form>
+      ) : (
+        <Form ctx={ctx} action="/actions/emergency-stop" class="inline">
+          <input type="hidden" name="stop" value="true" />
+          <label>
+            Reason <input name="reason" required maxlength={200} />
+          </label>
+          <button type="submit" class="danger">
+            Emergency stop
+          </button>
+        </Form>
+      )}
+      <p class="muted">
+        The emergency stop blocks every Archon action. It does not stop runs already in Archon; that
+        is a separate, confirmed step:
+      </p>
+      <Form ctx={ctx} action="/actions/orchestrator" class="inline">
+        <input type="hidden" name="type" value="cancelLaunchedRuns" />
+        <label>
+          <input type="checkbox" name="confirm" value="true" required /> cancel every running run
+          Mission Control launched (worktrees and branches are kept)
+        </label>
+        <button type="submit" class="danger">
+          Cancel launched runs
+        </button>
+      </Form>
+      <Form ctx={ctx} action="/actions/tick" class="inline">
+        <button type="submit">Refresh and evaluate now</button>
+      </Form>
+    </div>
+  );
+}
+
+function Compatibility(props: { ctx: PageContext }) {
+  const { ctx } = props;
+  const compat = ctx.model.compat();
+  const r = compat.data;
+  return (
+    <>
+      {r ? (
+        <>
+          <p>
+            Archon {r.version ?? "(version not reported)"}{" "}
+            {r.versionTested ? (
+              <Pill text="tested" tone="completed" />
+            ) : r.versionAcknowledged ? (
+              <Pill text="acknowledged by operator" tone="running" />
+            ) : (
+              <Pill text="untested: actions disabled" tone="blocked" />
+            )}
+          </p>
+          {r.reachable && !r.versionTested && !r.versionAcknowledged && r.version && (
+            <Form ctx={ctx} action="/actions/acknowledge-version" class="inline">
+              <input type="hidden" name="version" value={r.version} />
+              <label>
+                <input type="checkbox" name="confirm" value="true" required /> I reviewed the
+                compatibility notes for this version
+              </label>
+              <button type="submit">Enable actions on {r.version}</button>
+            </Form>
+          )}
+          <details>
+            <summary>Interfaces used ({REQUIRED_OPERATIONS.length})</summary>
+            <table>
+              <tbody>
+                {REQUIRED_OPERATIONS.map((op) => (
+                  <tr>
+                    <td>
+                      <code>
+                        {op.method} {op.path}
+                      </code>
+                    </td>
+                    <td>{op.kind}</td>
+                    <td>
+                      {r.available[op.id] ? "available" : <Pill text="missing" tone="failed" />}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </details>
+        </>
+      ) : (
+        <Empty text="not probed yet" />
+      )}
+      <SourceNote s={compat} />
+    </>
+  );
+}
+
+function Limits(props: { ctx: PageContext }) {
+  const c = props.ctx.model.app.config;
+  const b = c.orchestrator.budgets;
+  return (
+    <>
+      <table>
+        <caption>Enforced by Mission Control at launch (configuration)</caption>
+        <tbody>
+          <tr>
+            <th scope="row">Slots heavy / medium / light</th>
+            <td>
+              {c.resources.slots.heavy} / {c.resources.slots.medium} / {c.resources.slots.light}
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">Reserve for OS and services</th>
+            <td>
+              {c.resources.reserve.memMiB} MiB memory, {c.resources.reserve.cpuCores} cores,{" "}
+              {c.resources.reserve.diskMiB} MiB disk
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">Max load ratio</th>
+            <td>{c.resources.maxLoadRatio}</td>
+          </tr>
+          <tr>
+            <th scope="row">PID headroom</th>
+            <td>
+              ≥ {Math.round(c.health.minPidHeadroomRatio * 100)}% and ≥{" "}
+              {c.health.minPidHeadroomAbsolute} tasks
+            </td>
+          </tr>
+          <tr>
+            <th scope="row">Max zombies</th>
+            <td>{c.health.maxZombies}</td>
+          </tr>
+          <tr>
+            <th scope="row">Budgets</th>
+            <td>
+              {b.perDayMaxLaunches} launches/day · {b.perItemMaxRuntimeMin} min/item
+              {b.perItemMaxCostUsd !== undefined && ` · $${b.perItemMaxCostUsd}/item`}
+              {b.perDayMaxCostUsd !== undefined && ` · $${b.perDayMaxCostUsd}/day`} (reported cost)
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="muted">
+        Advisory only: resource use of runs already inside Archon. Mission Control never stops
+        running work to free capacity; it refuses new starts instead.
+      </p>
+    </>
+  );
+}
+
+function ProjectPriorities(props: { ctx: PageContext }) {
+  const { ctx } = props;
+  const projects = ctx.model.projects();
+  if (projects.length === 0) return <Empty text="no projects configured" />;
+  const act = (projectId: string, fields: Record<string, string>, label: string, aria: string) => (
+    <Form ctx={ctx} action="/actions/queue" class="inline">
+      <input type="hidden" name="projectId" value={projectId} />
+      {Object.entries(fields).map(([k, v]) => (
+        <input type="hidden" name={k} value={v} />
+      ))}
+      <button type="submit" aria-label={aria}>
+        {label}
+      </button>
+    </Form>
+  );
+  return (
+    <table>
+      <thead>
+        <tr>
+          <th scope="col">Project</th>
+          <th scope="col">Realm</th>
+          <th scope="col">Priority</th>
+          <th scope="col">Actions</th>
+        </tr>
+      </thead>
+      <tbody>
+        {projects.map((p) => (
+          <tr>
+            <td>
+              {p.name} {p.paused && <Pill text="paused" tone="blocked" />}
+            </td>
+            <td>{p.realm}</td>
+            <td>
+              {p.priority}
+              {p.priority !== p.configuredPriority && (
+                <span class="muted"> (configured {p.configuredPriority})</span>
+              )}
+            </td>
+            <td class="actions">
+              {act(p.id, { type: "moveProject", direction: "up" }, "↑", `Move ${p.name} up`)}
+              {act(p.id, { type: "moveProject", direction: "down" }, "↓", `Move ${p.name} down`)}
+              {act(
+                p.id,
+                { type: "pauseProject", paused: String(!p.paused) },
+                p.paused ? "Resume" : "Pause",
+                `${p.paused ? "Resume" : "Pause"} ${p.name}`,
+              )}
+              <Form ctx={ctx} action="/actions/queue" class="inline">
+                <input type="hidden" name="type" value="setProjectPriority" />
+                <input type="hidden" name="projectId" value={p.id} />
+                <input
+                  type="number"
+                  name="priority"
+                  min={0}
+                  max={100}
+                  value={String(p.priority)}
+                  aria-label={`Priority of ${p.name}`}
+                />
+                <button type="submit">Set</button>
+              </Form>
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Permissions(props: { ctx: PageContext; githubRead: boolean; githubWrite: boolean }) {
+  const c = props.ctx.model.app.config;
+  return (
+    <>
+      <p>
+        Sign-in mode: <strong>{c.auth.mode}</strong>
+        {c.auth.mode === "local" && " (single local operator, loopback only)"}
+      </p>
+      {c.auth.mode === "token" && (
+        <table>
+          <thead>
+            <tr>
+              <th scope="col">User</th>
+              <th scope="col">Role</th>
+              <th scope="col">Realms</th>
+            </tr>
+          </thead>
+          <tbody>
+            {c.auth.users.map((u) => (
+              <tr>
+                <td>{u.name}</td>
+                <td>{u.role}</td>
+                <td>{u.realms.join(", ")}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <ul class="list">
+        <li>GitHub read token: {props.githubRead ? "configured" : "not configured"}</li>
+        <li>
+          GitHub write token: {props.githubWrite ? "configured" : "not configured (read-only)"}
+        </li>
+        <li>Restore Draft on governed PRs: {c.actions.enforceDraft ? "on" : "off"}</li>
+        <li>
+          Rewrite closing keywords to “Refs”: {c.actions.rewriteClosingKeywords ? "on" : "off"}
+        </li>
+        <li>Create GitHub issues from requests: {c.actions.createIssues ? "on" : "off"}</li>
+        <li>Merge, mark ready, release, deploy: never (not implemented)</li>
+      </ul>
+    </>
+  );
+}
+
+export function OperatorPage(props: {
+  ctx: PageContext;
+  githubRead: boolean;
+  githubWrite: boolean;
+}) {
+  const { ctx } = props;
+  const audit = ctx.model.audit(40);
+  return (
+    <Layout ctx={ctx} title="Operator">
+      <div class="grid">
+        <Card title="Autonomy mode">
+          <ModeForms ctx={ctx} />
+        </Card>
+        <Card title="Pause, stop and emergency stop">
+          <StopForms ctx={ctx} />
+        </Card>
+        <Card title="Archon compatibility">
+          <Compatibility ctx={ctx} />
+        </Card>
+        <Card title="Resource limits">
+          <Limits ctx={ctx} />
+        </Card>
+        <Card title="Permissions">
+          <Permissions ctx={ctx} githubRead={props.githubRead} githubWrite={props.githubWrite} />
+        </Card>
+      </div>
+      <Card title="Project priorities" wide>
+        <ProjectPriorities ctx={ctx} />
+      </Card>
+      <Card title="Audit history" wide>
+        {audit.length === 0 ? (
+          <Empty text="no audited actions yet" />
+        ) : (
+          <ol class="feed">
+            {audit.map((a) => (
+              <li>
+                <When at={a.at} /> <Pill text={a.outcome} /> {a.action} {a.target ?? ""}{" "}
+                <span class="muted">
+                  by {a.actor} ({a.actor_kind})
+                </span>
+              </li>
+            ))}
+          </ol>
+        )}
+      </Card>
+    </Layout>
+  );
+}
+
+function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: string | null }) {
+  const { ctx, d } = props;
+  const run = (type: string, extra: Record<string, string> = {}) => ({
+    type,
+    runId: d.runId ?? "",
+    ...extra,
+  });
+  const form = (fields: Record<string, string>, body: Child, label: string, danger = false) => (
+    <Form ctx={ctx} action="/actions/orchestrator" class="inline">
+      {Object.entries(fields).map(([k, v]) => (
+        <input type="hidden" name={k} value={v} />
+      ))}
+      <input type="hidden" name="decisionId" value={d.id} />
+      {body}
+      <button type="submit" class={danger ? "danger" : undefined}>
+        {label}
+      </button>
+    </Form>
+  );
+  return (
+    <div class="actions">
+      {d.category === "gate" && d.runId && (
+        <>
+          {form(
+            run("approve"),
+            <input name="comment" placeholder="comment (optional)" />,
+            "Approve",
+          )}
+          {form(run("reject"), <input name="reason" placeholder="reason (optional)" />, "Reject")}
+          {props.occurrence &&
+            form(
+              run("answer", { occurrence: props.occurrence }),
+              <input name="text" required placeholder="answer" />,
+              "Answer",
+            )}
+        </>
+      )}
+      {(d.category === "failure" || d.category === "auto-resume") &&
+        d.runId &&
+        form(run("resume"), null, "Resume run")}
+      {(d.category === "owner-died" || d.category === "runtime" || d.category === "recovery") &&
+        d.runId &&
+        form(
+          run("abandon"),
+          <label>
+            <input type="checkbox" name="confirm" value="true" required /> uncommitted work is
+            backed up (Host health → runbook)
+          </label>,
+          "Abandon run",
+          true,
+        )}
+      {d.itemId &&
+        form({ type: "requeue", itemId: d.itemId }, null, "Requeue item (adopts the run's work)")}
+      {form(
+        { type: "dismissDecision", decisionId: d.id },
+        <input name="note" required placeholder="resolution note" />,
+        "Resolve",
+      )}
+    </div>
+  );
+}
+
+export function DecisionsPage(props: { ctx: PageContext }) {
+  const { ctx } = props;
+  const { model } = ctx;
+  const operator = atLeast(ctx.user, "operator");
+  const open = model.decisions({ status: "open", kind: "operator" });
+  const auto = model.decisions({ kind: "autonomous", limit: 100 });
+  const resolved = model.decisions({ status: "resolved", kind: "operator", limit: 30 });
+  const attention = model.attention().data ?? [];
+  return (
+    <Layout ctx={ctx} title="Decisions">
+      <Card title="Waiting for an operator" wide>
+        {open.length === 0 ? (
+          <Empty text="nothing waits for an operator" />
+        ) : (
+          <ul class="decisions">
+            {open.map((d) => (
+              <li>
+                <h3>
+                  <Pill text={d.category} tone="blocked" /> {d.title}
+                </h3>
+                <p>{d.why}</p>
+                <p class="muted">
+                  raised <When at={d.at} />
+                  {d.runId && (
+                    <>
+                      {" · "}
+                      <a href={`/runs/${encodeURIComponent(d.runId)}`}>run {d.runId}</a> ·{" "}
+                      <Ext href={archonRunUrl(model, d.runId)}>Archon</Ext>
+                    </>
+                  )}
+                </p>
+                {d.evidence.length > 0 && (
+                  <p>
+                    Evidence:{" "}
+                    {d.evidence.map((e) => (
+                      <>
+                        <Ext href={e.url}>{e.label}</Ext>
+                        {e.detail ? ` (${e.detail})` : ""}{" "}
+                      </>
+                    ))}
+                  </p>
+                )}
+                {operator && (
+                  <DecisionActions
+                    ctx={ctx}
+                    d={d}
+                    occurrence={attention.find((a) => a.runId === d.runId)?.occurrence ?? null}
+                  />
+                )}
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card title="Decided autonomously (what, why, evidence)" wide>
+        {auto.length === 0 ? (
+          <Empty text="Mission Control has not decided anything on its own yet" />
+        ) : (
+          <ul class="decisions">
+            {auto.map((d) => (
+              <li>
+                <h3>
+                  <Pill text={d.category} tone="muted" /> {d.title}
+                </h3>
+                <p>{d.why}</p>
+                <p class="muted">
+                  <When at={d.at} />{" "}
+                  {d.evidence.map((e) => (
+                    <>
+                      <Ext href={e.url}>{`[${e.label}]`}</Ext>{" "}
+                    </>
+                  ))}
+                </p>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+      <Card title="Recently resolved" wide>
+        {resolved.length === 0 ? (
+          <Empty text="none" />
+        ) : (
+          <ul class="list">
+            {resolved.map((d) => (
+              <li>
+                {d.title} — {d.resolution}{" "}
+                <span class="muted">
+                  by {d.resolvedBy} <When at={d.resolvedAt} />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </Layout>
+  );
+}

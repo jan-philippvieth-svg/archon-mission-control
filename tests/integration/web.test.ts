@@ -1,0 +1,362 @@
+import { describe, expect, spyOn, test } from "bun:test";
+import { sha256Hex } from "../../src/web/auth.ts";
+import { createServer } from "../../src/web/server.ts";
+import { harness } from "../fixtures/harness.ts";
+
+const TOKENS = {
+  operator: "synthetic-operator-login",
+  developer: "synthetic-business-developer-login",
+  viewer: "synthetic-viewer-login",
+};
+
+const tokenAuth = {
+  auth: {
+    mode: "token",
+    users: [
+      {
+        name: "ops",
+        role: "operator",
+        tokenSha256: sha256Hex(TOKENS.operator),
+        realms: ["private", "business"],
+      },
+      {
+        name: "biz-dev",
+        role: "developer",
+        tokenSha256: sha256Hex(TOKENS.developer),
+        realms: ["business"],
+      },
+      {
+        name: "watcher",
+        role: "viewer",
+        tokenSha256: sha256Hex(TOKENS.viewer),
+        realms: ["private", "business"],
+      },
+    ],
+  },
+};
+
+const VIEWS = [
+  "/",
+  "/management",
+  "/developer",
+  "/operator",
+  "/queue",
+  "/health",
+  "/health/runbook",
+  "/decisions",
+  "/activity",
+  "/runs/run-api-0001",
+];
+
+function setup(config: Record<string, unknown> = {}) {
+  const h = harness({ config });
+  const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+  return { h, web };
+}
+
+type Web = ReturnType<typeof setup>["web"];
+
+class Browser {
+  cookie = "";
+  constructor(private readonly web: Web) {}
+
+  async get(path: string) {
+    return this.web.request(path, { headers: this.cookie ? { cookie: this.cookie } : {} });
+  }
+
+  async post(path: string, fields: Record<string, string>) {
+    return this.web.request(path, {
+      method: "POST",
+      headers: {
+        "content-type": "application/x-www-form-urlencoded",
+        ...(this.cookie ? { cookie: this.cookie } : {}),
+      },
+      body: new URLSearchParams(fields).toString(),
+    });
+  }
+
+  async csrf(path = "/"): Promise<string> {
+    const html = await (await this.get(path)).text();
+    const m = html.match(/name="csrf" value="([^"]+)"/);
+    if (!m?.[1]) throw new Error(`no CSRF token on ${path}`);
+    return m[1];
+  }
+
+  async login(token: string) {
+    const res = await this.post("/login", { token });
+    expect(res.status).toBe(303);
+    this.cookie = (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    return res;
+  }
+}
+
+function flash(res: Response, kind: "ok" | "error" = "error"): string {
+  return new URL(res.headers.get("location") ?? "/", "http://test").searchParams.get(kind) ?? "";
+}
+
+async function queueIds(b: Browser): Promise<string[]> {
+  const body = (await (await b.get("/api/queue")).json()) as { entries: Array<{ id: string }> };
+  return body.entries.map((e) => e.id);
+}
+
+describe("views", () => {
+  test("every view renders for the operator, with security headers", async () => {
+    const { h, web } = setup();
+    h.app.sampleHealth();
+    await h.app.orchestrator.tick();
+    const b = new Browser(web);
+    for (const path of VIEWS) {
+      const res = await b.get(path);
+      expect(res.status, path).toBe(200);
+      expect(res.headers.get("content-security-policy")).toContain("script-src 'self'");
+      expect(await res.text()).toContain("Archon Mission Control");
+    }
+    expect((await b.get("/healthz")).status).toBe(200);
+  });
+
+  test("data never fetched is marked unavailable, old data stale, missing numbers 'no data'", async () => {
+    const { h, web } = setup();
+    const b = new Browser(web);
+    const before = await (await b.get("/")).text();
+    expect(before).toContain("Unavailable — Archon /api/dashboard/runs");
+    const metrics = await (await b.get("/management")).text();
+    expect(metrics).toContain("no data");
+
+    await h.app.orchestrator.tick();
+    expect(await (await b.get("/")).text()).toContain("Source: Archon /api/dashboard/runs");
+    h.advance(h.app.config.orchestrator.tickSeconds * 4 * 1000);
+    const later = await (await b.get("/")).text();
+    expect(later).toContain("Stale — Archon /api/dashboard/runs");
+    expect(later).toContain("last good data");
+  });
+});
+
+describe("authentication and roles", () => {
+  test("token mode sends anonymous visitors to the login page and refuses unknown tokens", async () => {
+    const { web } = setup(tokenAuth);
+    const b = new Browser(web);
+    const res = await b.get("/");
+    expect(res.status).toBe(303);
+    expect(res.headers.get("location")).toBe("/login");
+    expect((await b.post("/login", { token: "wrong" })).status).toBe(401);
+    expect((await b.post("/actions/tick", { csrf: "x" })).status).toBe(401);
+  });
+
+  test("the session cookie is HttpOnly and SameSite=Strict, and only its hash is stored", async () => {
+    const { h, web } = setup(tokenAuth);
+    const b = new Browser(web);
+    const res = await b.login(TOKENS.operator);
+    const cookie = res.headers.get("set-cookie") ?? "";
+    expect(cookie).toContain("HttpOnly");
+    expect(cookie).toContain("SameSite=Strict");
+    const session = b.cookie.split("=")[1] ?? "";
+    const rows = h.app.db
+      .query<{ token_sha256: string }, []>("SELECT token_sha256 FROM sessions")
+      .all();
+    expect(rows.map((r) => r.token_sha256)).toEqual([sha256Hex(session)]);
+  });
+
+  test("viewers and developers cannot change the queue; operators can; CSRF is required", async () => {
+    const { h, web } = setup(tokenAuth);
+    const itemId = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-web", title: "Synthetic web task" },
+      { name: "seed", kind: "operator" },
+    ) as string;
+    const pin = { type: "pin", itemId, pinned: "true" };
+
+    const viewer = new Browser(web);
+    await viewer.login(TOKENS.viewer);
+    expect((await viewer.get("/queue")).status).toBe(403);
+    expect(
+      (await viewer.post("/actions/queue", { ...pin, csrf: await viewer.csrf() })).status,
+    ).toBe(403);
+
+    const dev = new Browser(web);
+    await dev.login(TOKENS.developer);
+    expect((await dev.get("/operator")).status).toBe(403);
+    expect((await dev.post("/actions/queue", { ...pin, csrf: await dev.csrf() })).status).toBe(403);
+    expect(h.app.queue.item(itemId).pinned).toBe(false);
+
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    expect((await ops.post("/actions/queue", pin)).status).toBe(403);
+    expect((await ops.post("/actions/queue", { ...pin, csrf: "forged" })).status).toBe(403);
+    const ok = await ops.post("/actions/queue", { ...pin, csrf: await ops.csrf(), back: "/queue" });
+    expect(ok.status).toBe(303);
+    expect(ok.headers.get("location")).toStartWith("/queue?ok=");
+    expect(h.app.queue.item(itemId).pinned).toBe(true);
+  });
+
+  test("proxy mode trusts identity headers only from trusted addresses", async () => {
+    const h = harness({
+      config: { auth: { mode: "proxy", proxy: { trustedCidrs: ["198.51.100.0/24"] } } },
+    });
+    const headers = {
+      "x-forwarded-user": "ops",
+      "x-forwarded-role": "operator",
+      "x-forwarded-realms": "private",
+    };
+    const trusted = createServer(h.app, { remoteAddress: () => "198.51.100.7" });
+    const untrusted = createServer(h.app, { remoteAddress: () => "192.0.2.10" });
+    expect((await trusted.request("/operator", { headers })).status).toBe(200);
+    expect((await untrusted.request("/operator", { headers })).status).toBe(401);
+  });
+});
+
+describe("realm separation", () => {
+  test("a business-only user never sees private projects in HTML or JSON, and cannot act on them", async () => {
+    const { h, web } = setup(tokenAuth);
+    h.app.sampleHealth();
+    const privateItem = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-api", title: "Private synthetic secret plan" },
+      { name: "seed", kind: "operator" },
+    ) as string;
+    await h.app.orchestrator.tick();
+    const dev = new Browser(web);
+    await dev.login(TOKENS.developer);
+    for (const path of [
+      "/",
+      "/management",
+      "/developer",
+      "/queue",
+      "/decisions",
+      "/activity",
+      "/api/queue",
+      "/api/runs",
+    ]) {
+      const text = await (await dev.get(path)).text();
+      for (const leak of [
+        "demo-api",
+        "demo-docs",
+        "cb-demo-api",
+        "run-api-0001",
+        "run-docs-",
+        privateItem,
+        "Private synthetic secret plan",
+      ]) {
+        expect(text.includes(leak), `${path} leaks ${leak}`).toBe(false);
+      }
+    }
+    expect((await dev.get("/runs/run-api-0001")).status).toBe(404);
+
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    expect(await (await ops.get("/queue")).text()).toContain("Private synthetic secret plan");
+  });
+
+  test("an operator limited to one realm cannot touch another realm's items or global switches", async () => {
+    const config = structuredClone(tokenAuth);
+    config.auth.users[0] = {
+      ...config.auth.users[0],
+      realms: ["business"],
+    } as (typeof config.auth.users)[0];
+    const { h, web } = setup(config);
+    const privateItem = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-api", title: "Private synthetic task" },
+      { name: "seed", kind: "operator" },
+    ) as string;
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const csrf = await ops.csrf();
+    const res = await ops.post("/actions/queue", {
+      type: "pin",
+      itemId: privateItem,
+      pinned: "true",
+      csrf,
+    });
+    expect(flash(res)).toContain(`unknown item ${privateItem}`);
+    expect(h.app.queue.item(privateItem).pinned).toBe(false);
+    const mode = await ops.post("/actions/mode", { mode: "continuous", confirm: "true", csrf });
+    expect(flash(mode)).toContain("every realm");
+  });
+});
+
+describe("backlog without JavaScript", () => {
+  test("↑ posts a move that reorders the shared queue and leaves running Archon runs alone", async () => {
+    const { h, web } = setup();
+    await h.app.orchestrator.tick();
+    const b = new Browser(web);
+    const csrf = await b.csrf("/operator");
+    for (const title of ["Synthetic first", "Synthetic second"]) {
+      await b.post("/actions/request", { projectId: "cb-demo-docs", title, csrf });
+    }
+    const [first, second] = await queueIds(b);
+    expect(first && second).toBeTruthy();
+    const res = await b.post("/actions/queue", {
+      type: "move",
+      itemId: second as string,
+      direction: "up",
+      csrf,
+    });
+    expect(res.status).toBe(303);
+    expect((await queueIds(b))[0]).toBe(second as string);
+    expect(h.archonPosts()).toEqual([]);
+    const history = h.app.queue.history().map((e) => e.command);
+    expect(history).toContain("move");
+  });
+
+  test("pausing a running item without confirmation is refused and cancels nothing", async () => {
+    const { h, web } = setup();
+    await h.app.orchestrator.tick();
+    const b = new Browser(web);
+    const csrf = await b.csrf("/operator");
+    await b.post("/actions/request", {
+      projectId: "cb-demo-docs",
+      title: "Synthetic running",
+      csrf,
+    });
+    const [itemId] = await queueIds(b);
+    await b.post("/actions/mode", { mode: "timeboxed", hours: "1", confirm: "true", csrf });
+    await b.post("/actions/tick", { csrf });
+    expect(h.app.queue.item(itemId as string).state).toBe("active");
+    const res = await b.post("/actions/orchestrator", {
+      type: "pauseRunning",
+      itemId: itemId as string,
+      csrf,
+    });
+    expect(flash(res)).toContain("must be confirmed");
+    expect(h.archonPosts().some((a) => a.path.endsWith("/cancel"))).toBe(false);
+  });
+
+  test("a GitHub issue is created only when the write permission is granted", async () => {
+    const { h, web } = setup();
+    const b = new Browser(web);
+    const csrf = await b.csrf("/queue");
+    const res = await b.post("/actions/request", {
+      projectId: "cb-demo-docs",
+      title: "Synthetic with issue",
+      createIssue: "true",
+      csrf,
+    });
+    expect(flash(res)).toContain("not enabled");
+    expect(h.github.writes).toEqual([]);
+    expect(await queueIds(b)).toEqual([]);
+  });
+});
+
+describe("credentials", () => {
+  test("no configured secret appears in pages, the database or logs", async () => {
+    const out = spyOn(process.stdout, "write");
+    const err = spyOn(process.stderr, "write");
+    try {
+      const { h, web } = setup();
+      h.app.sampleHealth();
+      await h.app.orchestrator.tick();
+      const b = new Browser(web);
+      const secret = "synthetic-read-token";
+      for (const path of VIEWS) expect(await (await b.get(path)).text()).not.toContain(secret);
+      const tables = h.app.db
+        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .all();
+      for (const { name } of tables) {
+        const rows = h.app.db.query(`SELECT * FROM ${name}`).all();
+        expect(JSON.stringify(rows)).not.toContain(secret);
+      }
+      const logged = [...out.mock.calls, ...err.mock.calls].map((c) => String(c[0])).join("");
+      expect(logged).not.toContain(secret);
+    } finally {
+      out.mockRestore();
+      err.mockRestore();
+    }
+  });
+});
