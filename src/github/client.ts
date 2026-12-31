@@ -154,6 +154,8 @@ const jobsSchema = z.looseObject({
       started_at: z.string().nullable(),
       completed_at: z.string().nullable(),
       labels: z.array(z.string()).default([]),
+      /** Empty for a job no runner ever picked up. */
+      steps: z.array(z.looseObject({ name: z.string(), status: z.string() })).default([]),
       html_url: z.string().nullable(),
     }),
   ),

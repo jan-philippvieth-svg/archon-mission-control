@@ -442,6 +442,11 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
         <p class="muted">
           Closes once Archon's search answers; the item stays reserved until then.
         </p>
+      ) : d.category === "ci-blocked" ? (
+        <p class="muted">
+          Closes on its own once no blocked entry with this reason remains (
+          <a href="/ci">{"CI & limits"}</a>).
+        </p>
       ) : (
         form(
           { type: "dismissDecision", decisionId: d.id },

@@ -172,6 +172,8 @@ export interface BlockedRun {
   event: string;
   runId: number;
   runUrl: string;
+  /** When GitHub created the blocked run; the entry's first-blocked time. */
+  runCreatedAt: string;
   runUpdatedAt: string;
   pendingJobs: string[];
   dispatchInputs: Record<string, DispatchInput> | null;
@@ -220,7 +222,7 @@ export function recordBlocked(db: Db, b: BlockedRun, now: number): LedgerEntry {
     b.dispatchInputs ? JSON.stringify(b.dispatchInputs) : null,
     b.reason,
     b.reasonDetail,
-    at,
+    b.runCreatedAt,
     at,
     b.runUpdatedAt,
     JSON.stringify(b.localEvidence),

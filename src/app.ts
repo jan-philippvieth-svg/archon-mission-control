@@ -1,4 +1,5 @@
 import { ArchonClient } from "./archon/client.ts";
+import { CiMonitor } from "./ci/monitor.ts";
 import type { Secrets } from "./config/load.ts";
 import type { Config } from "./config/schema.ts";
 import { GitHubClient } from "./github/client.ts";
@@ -32,6 +33,8 @@ export interface App {
   queue: Queue;
   archon: ArchonClient;
   github: GitHubClient | null;
+  /** Read-only GitHub Actions monitoring; null without GitHub or with `ci.enabled: false`. */
+  ci: CiMonitor | null;
   poller: Poller;
   orchestrator: Orchestrator;
   health(): HealthAssessment | null;
@@ -71,6 +74,7 @@ export function createApp(opts: AppOptions): App {
         })
       : null;
   const poller = new Poller(db, config, archon, github, queue, clock);
+  const ci = github && config.ci.enabled ? new CiMonitor(db, config, github, queue, clock) : null;
   let latest: HealthAssessment | null = null;
   const sampleHost =
     opts.sampleHost ??
@@ -94,6 +98,7 @@ export function createApp(opts: AppOptions): App {
     config,
     archon,
     github,
+    ci,
     queue,
     poller,
     health: () => latest,
@@ -110,6 +115,7 @@ export function createApp(opts: AppOptions): App {
     queue,
     archon,
     github,
+    ci,
     poller,
     orchestrator,
     health: () => latest,

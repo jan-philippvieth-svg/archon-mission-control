@@ -5,6 +5,7 @@ import type { ArchonClient } from "../archon/client.ts";
 import { ArchonError } from "../archon/client.ts";
 import { actionAvailable, type CompatReport, type OperationId } from "../archon/compat.ts";
 import type { ArchonRun, AttentionItem } from "../archon/types.ts";
+import type { CiMonitor } from "../ci/monitor.ts";
 import type { Config } from "../config/schema.ts";
 import type { GitHubClient } from "../github/client.ts";
 import { planDraftActions } from "../github/draft-guard.ts";
@@ -45,6 +46,7 @@ export interface OrchestratorDeps {
   config: Config;
   archon: ArchonClient;
   github: GitHubClient | null;
+  ci: CiMonitor | null;
   queue: Queue;
   poller: Poller;
   /** The latest host assessment, for display. */
@@ -204,6 +206,7 @@ export class Orchestrator {
         return report;
       }
       await this.d.poller.refreshGitHub();
+      await this.d.ci?.refresh(report);
       const runs = new Map(archon.runs.map((r) => [r.id, r]));
       await this.reconcileIntents(runs, report);
       await this.syncItems(runs, report);

@@ -18,7 +18,9 @@ export type DecisionCategory =
   | "launch"
   | "launch-unconfirmed"
   | "recovery"
-  | "compat";
+  | "compat"
+  | "ci-blocked"
+  | "ci-budget";
 
 export interface Decision {
   id: string;

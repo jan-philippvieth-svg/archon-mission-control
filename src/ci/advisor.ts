@@ -1,6 +1,7 @@
 // Read-only CI efficiency advice from a workflow file and its run history. Advice never removes
 // a job or a check: each kind states what it risks and how every check keeps reporting.
 import type { WorkflowRun } from "../github/client.ts";
+import type { DispatchInput } from "./ledger.ts";
 
 export type AdviceKind =
   | "duplicate-trigger"
@@ -187,4 +188,26 @@ export function adviseWorkflow(input: {
       `${repeated.length} commit(s) ran more than once, e.g. ${repeated[0]?.[0].slice(0, 7)} (${repeated[0]?.[1]} runs); re-run attempts are not counted`,
     );
   return advice;
+}
+
+/** The `workflow_dispatch` inputs a workflow declares, or null when it declares none. */
+export function dispatchInputs(yamlText: string): Record<string, DispatchInput> | null {
+  let doc: unknown;
+  try {
+    doc = Bun.YAML.parse(yamlText);
+  } catch {
+    return null;
+  }
+  const dispatch = isMap(doc) ? triggers(doc.on).workflow_dispatch : null;
+  if (!isMap(dispatch) || !isMap(dispatch.inputs)) return null;
+  const inputs: Record<string, DispatchInput> = {};
+  for (const [name, spec] of Object.entries(dispatch.inputs)) {
+    if (!isMap(spec)) continue;
+    inputs[name] = {
+      ...(typeof spec.description === "string" ? { description: spec.description } : {}),
+      ...(spec.default !== undefined ? { default: String(spec.default) } : {}),
+      ...(typeof spec.required === "boolean" ? { required: spec.required } : {}),
+    };
+  }
+  return inputs;
 }

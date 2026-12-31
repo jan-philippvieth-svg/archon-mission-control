@@ -222,6 +222,7 @@ CREATE TABLE ci_job_timings (
   repo TEXT NOT NULL,
   job_id INTEGER NOT NULL,
   run_id INTEGER NOT NULL,
+  job_name TEXT NOT NULL,
   workflow_path TEXT NOT NULL,
   workflow_name TEXT NOT NULL,
   head_sha TEXT NOT NULL,

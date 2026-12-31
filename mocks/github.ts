@@ -51,6 +51,7 @@ interface MockJob {
   started_at: string | null;
   completed_at: string | null;
   labels: string[];
+  steps: Array<{ name: string; status: string }>;
   html_url: string;
 }
 
@@ -223,6 +224,7 @@ function createActions(now: () => number): MockActions {
         completed_at:
           j.conclusion === null ? null : started ? iso(ago - (j.minutes ?? 1)) : iso(ago),
         labels: j.labels ?? ["ubuntu-latest"],
+        steps: ran ? [{ name: "Run", status: j.status ?? "completed" }] : [],
         html_url: `https://github.com/${run.repo}/actions/runs/${run.id}/job/${id}`,
       };
     });
