@@ -43,8 +43,12 @@ describe("CI efficiency advisor", () => {
       "heavy-job-every-commit",
       "redundant-sha-runs",
     ]);
-    expect(advice.recommendations[0]?.evidence).toContain(
-      "1 commit(s) in the history ran from both events",
+    expect(advice.recommendations[0]).toMatchObject({
+      title: "Runs twice per pull-request commit (push on every branch plus pull_request)",
+      evidence: expect.stringContaining("1 commit(s) in the history ran from both events"),
+    });
+    expect(advise(SYNTHETIC_WORKFLOW).recommendations[0]?.title).toBe(
+      "Can run twice per pull-request commit (no duplicate in the history yet)",
     );
     expect(advice.recommendations[3]?.evidence).toContain("e2e (median 12.0 min)");
   });

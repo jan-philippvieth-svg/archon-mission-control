@@ -117,8 +117,8 @@ export function adviseWorkflow(input: {
     advice.note = "could not parse: not a workflow document";
     return advice;
   }
-  const add = (kind: AdviceKind, evidence: string) =>
-    advice.recommendations.push({ kind, evidence, ...ADVICE_KINDS[kind] });
+  const add = (kind: AdviceKind, evidence: string, title = ADVICE_KINDS[kind].title) =>
+    advice.recommendations.push({ kind, evidence, ...ADVICE_KINDS[kind], title });
   const on = triggers(doc.on);
   const jobs = isMap(doc.jobs) ? doc.jobs : {};
   const jobList = Object.entries(jobs).filter((e): e is [string, YamlMap] => isMap(e[1]));
@@ -133,6 +133,9 @@ export function adviseWorkflow(input: {
     add(
       "duplicate-trigger",
       `on: push has no branches filter and pull_request is set; ${both} commit(s) in the history ran from both events`,
+      both === 0
+        ? "Can run twice per pull-request commit (no duplicate in the history yet)"
+        : undefined,
     );
   }
 

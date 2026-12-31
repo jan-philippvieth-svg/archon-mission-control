@@ -10,6 +10,8 @@ import {
   type BillingPeriod,
   billingPeriod,
   type Crossing,
+  type PeriodFigures,
+  periodFigures,
   thresholdCrossings,
   type WorkflowConsumption,
   workflowConsumption,
@@ -102,7 +104,7 @@ export type CiAccount =
       usage: Sourced<BillingUsageItem[]>;
       summary: ActionsUsage | null;
       budgets: Sourced<Budget[]>;
-      forecastMinutes: number | null;
+      figures: PeriodFigures;
       crossings: Crossing[];
     };
 
@@ -269,13 +271,8 @@ export class ReadModel {
         ciKeys.usage(owner),
         `GitHub billing usage ${owner}`,
       );
-      const forecasts = ownerProjects
-        .filter((p, i, all) => all.findIndex((q) => q.repo === p.repo) === i)
-        .flatMap((p) => workflowConsumption(this.app.db, p.repo as string, period))
-        .map((w) => w.forecastBillable)
-        .filter((f): f is number => f !== null);
-      const forecastMinutes = forecasts.length ? forecasts.reduce((a, b) => a + b, 0) : null;
       const summary = usage.data ? actionsUsage(usage.data) : null;
+      const figures = periodFigures(summary, usage.fetchedAt, period);
       return {
         owner,
         hidden: null,
@@ -284,17 +281,9 @@ export class ReadModel {
         usage,
         summary,
         budgets: this.ciSourced<Budget[]>(ciKeys.budgets(owner), `GitHub budgets ${owner}`),
-        forecastMinutes,
+        figures,
         crossings: limits
-          ? thresholdCrossings(
-              {
-                reportedMinutes: summary?.minutes ?? null,
-                reportedNetUsd: summary?.netUsd ?? null,
-                forecastMinutes,
-              },
-              limits,
-              this.app.config.ci.alertPercent,
-            )
+          ? thresholdCrossings(figures, limits, this.app.config.ci.alertPercent)
           : [],
       };
     });

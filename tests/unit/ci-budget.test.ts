@@ -4,6 +4,7 @@ import {
   billableMinutes,
   billingPeriod,
   forecast,
+  periodFigures,
   thresholdCrossings,
 } from "../../src/ci/budget.ts";
 
@@ -33,12 +34,26 @@ describe("CI budget", () => {
     expect(billableMinutes({ ...job, started_at: null }, false).billable).toBe(0);
   });
 
-  test("a forecast needs a full elapsed day and a measured job", () => {
+  test("a forecast needs a full elapsed day", () => {
     const young = billingPeriod(at("2026-06-01T10:00:00Z"), 1);
-    expect(forecast(30, 5, young)).toBeNull();
+    expect(forecast(30, young)).toBeNull();
     const tenDays = billingPeriod(at("2026-06-11T00:00:00Z"), 1);
-    expect(forecast(100, 5, tenDays)).toBe(300);
-    expect(forecast(0, 0, tenDays)).toBeNull();
+    expect(forecast(100, tenDays)).toBe(300);
+  });
+
+  test("GitHub's calendar-month figures count only for a period that is that month", () => {
+    const usage = { minutes: 1900, grossUsd: 0, discountUsd: 0, netUsd: 4 };
+    const now = at("2026-06-11T00:00:00Z");
+    const fromFirst = billingPeriod(now, 1);
+    expect(periodFigures(usage, "2026-06-10T23:00:00Z", fromFirst)).toEqual({
+      reportedMinutes: 1900,
+      reportedNetUsd: 4,
+      forecastMinutes: 5700,
+    });
+    const none = { reportedMinutes: null, reportedNetUsd: null, forecastMinutes: null };
+    expect(periodFigures(usage, "2026-05-31T23:00:00Z", fromFirst)).toEqual(none);
+    expect(periodFigures(usage, "2026-06-10T23:00:00Z", billingPeriod(now, 15))).toEqual(none);
+    expect(periodFigures(null, null, fromFirst)).toEqual(none);
   });
 
   test("only the highest reached alert percentage is reported per kind", () => {

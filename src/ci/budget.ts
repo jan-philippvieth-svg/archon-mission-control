@@ -56,7 +56,7 @@ export interface WorkflowConsumption {
   measuredMinutes: number;
   billableMinutes: number;
   runnerClasses: RunnerClass[];
-  /** Null when the period is under a day old or nothing was measured. */
+  /** Null when the period is under a day old. */
   forecastBillable: number | null;
 }
 
@@ -93,13 +93,13 @@ export function workflowConsumption(
     measuredMinutes: Math.round((r.measured ?? 0) * 10) / 10,
     billableMinutes: r.billable,
     runnerClasses: r.runners.split(",") as RunnerClass[],
-    forecastBillable: forecast(r.billable, r.jobs, period),
+    forecastBillable: forecast(r.billable, period),
   }));
 }
 
-export function forecast(billable: number, jobs: number, period: BillingPeriod): number | null {
-  if (period.elapsedDays < 1 || jobs === 0) return null;
-  return Math.round((billable / period.elapsedDays) * period.totalDays);
+export function forecast(soFar: number, period: BillingPeriod): number | null {
+  if (period.elapsedDays < 1) return null;
+  return Math.round((soFar / period.elapsedDays) * period.totalDays);
 }
 
 export interface ActionsUsage {
@@ -122,6 +122,34 @@ export function actionsUsage(items: readonly BillingUsageItem[]): ActionsUsage {
   return usage;
 }
 
+/** Account figures for the billing period; null where GitHub's report does not cover it. */
+export interface PeriodFigures {
+  reportedMinutes: number | null;
+  reportedNetUsd: number | null;
+  /** GitHub-reported minutes extrapolated to the reset. */
+  forecastMinutes: number | null;
+}
+
+/** GitHub reports usage per calendar month, which is the billing period only from the 1st. */
+export function isCalendarMonth(period: BillingPeriod): boolean {
+  return new Date(period.start).getUTCDate() === 1;
+}
+
+/** GitHub's figures measure the billing period when it is a calendar month they were read in. */
+export function periodFigures(
+  usage: ActionsUsage | null,
+  fetchedAt: string | null,
+  period: BillingPeriod,
+): PeriodFigures {
+  if (!usage || !fetchedAt || fetchedAt < period.start || !isCalendarMonth(period))
+    return { reportedMinutes: null, reportedNetUsd: null, forecastMinutes: null };
+  return {
+    reportedMinutes: usage.minutes,
+    reportedNetUsd: usage.netUsd,
+    forecastMinutes: forecast(usage.minutes, period),
+  };
+}
+
 export interface AccountLimits {
   includedMinutes?: number;
   budgetUsd?: number;
@@ -138,11 +166,7 @@ export interface Crossing {
 
 /** Per kind, the highest alert percentage the value reached. */
 export function thresholdCrossings(
-  values: {
-    reportedMinutes: number | null;
-    reportedNetUsd: number | null;
-    forecastMinutes: number | null;
-  },
+  values: PeriodFigures,
   limits: AccountLimits,
   alertPercent: readonly number[],
 ): Crossing[] {

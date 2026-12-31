@@ -1,4 +1,4 @@
-import { FORECAST_FORMULA } from "../../ci/budget.ts";
+import { FORECAST_FORMULA, isCalendarMonth } from "../../ci/budget.ts";
 import { type LedgerEntry, ledgerTarget } from "../../ci/ledger.ts";
 import type { ReplayPlan, ReplayStep } from "../../ci/replay.ts";
 import { atLeast } from "../auth.ts";
@@ -26,6 +26,8 @@ const STATUS_TONE: Record<LedgerEntry["status"], string> = {
   superseded: "muted",
 };
 
+const NotSet = (props: { setting: string }) => <span class="muted">not set ({props.setting})</span>;
+
 function Account(props: { a: CiAccount }) {
   const { a } = props;
   const limits = a.limits;
@@ -42,7 +44,7 @@ function Account(props: { a: CiAccount }) {
         <>
           <dl class="stats small">
             <div>
-              <dt>Actions minutes (GitHub-reported)</dt>
+              <dt>Actions minutes this calendar month (GitHub-reported)</dt>
               <dd>
                 <Num v={a.summary?.minutes} />
               </dd>
@@ -55,21 +57,36 @@ function Account(props: { a: CiAccount }) {
               </dd>
             </div>
             <div>
-              <dt>forecast billable minutes (measured)</dt>
+              <dt>forecast to the reset (GitHub-reported minutes extrapolated)</dt>
               <dd>
-                <Num v={a.forecastMinutes} />
+                {isCalendarMonth(a.period) ? (
+                  <Num v={a.figures.forecastMinutes} />
+                ) : (
+                  <span class="muted">
+                    not comparable: GitHub reports calendar months, this period starts on day{" "}
+                    {limits?.resetDay}
+                  </span>
+                )}
               </dd>
             </div>
             <div>
               <dt>included minutes (operator-entered)</dt>
               <dd>
-                <Num v={limits?.includedMinutes} />
+                {limits?.includedMinutes === undefined ? (
+                  <NotSet setting={`ci.accounts.${a.owner}.includedMinutes`} />
+                ) : (
+                  <Num v={limits.includedMinutes} />
+                )}
               </dd>
             </div>
             <div>
               <dt>budget (operator-entered)</dt>
               <dd>
-                <Usd v={limits?.budgetUsd} />
+                {limits?.budgetUsd === undefined ? (
+                  <NotSet setting={`ci.accounts.${a.owner}.budgetUsd`} />
+                ) : (
+                  <Usd v={limits.budgetUsd} />
+                )}
               </dd>
             </div>
           </dl>
