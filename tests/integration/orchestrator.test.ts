@@ -782,12 +782,52 @@ describe("capacity strategy", () => {
     expect((await h.app.orchestrator.tick()).launched).toBeNull();
     expect(listDecisions(h.app.db).find((d) => d.id === held?.id)).toMatchObject({
       status: "resolved",
-      resolution: "window reset; autonomy is not active, nothing starts automatically",
+      resolution: "no longer exhausted; autonomy is not active, nothing starts automatically",
     });
 
     setMode(h.app.db, { mode: "continuous", confirm: true }, operator, h.app.config, h.now());
     h.advance(30_000);
     expect((await h.app.orchestrator.tick()).launched).toBe(id);
+  });
+
+  test("without a reset time every new exhaustion raises its own decision", async () => {
+    const h = harness({ config: quota });
+    const read = (used: number) =>
+      recordManualReading(
+        h.app.db,
+        h.app.config,
+        { windowId: "five-hour", used },
+        operator,
+        h.now(),
+      );
+    const capacity = () => listDecisions(h.app.db).filter((d) => d.category === "capacity");
+    read(100);
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    const [first] = capacity();
+    expect(capacity()).toHaveLength(1);
+    expect(first).toMatchObject({
+      status: "open",
+      title: expect.stringContaining("for its reset"),
+    });
+
+    h.advance(60_000);
+    read(20);
+    await h.app.orchestrator.tick();
+    expect(capacity()).toEqual([
+      expect.objectContaining({
+        id: first?.id,
+        status: "resolved",
+        resolution: "no longer exhausted; autonomy is not active, nothing starts automatically",
+      }),
+    ]);
+
+    h.advance(60_000);
+    read(100);
+    await h.app.orchestrator.tick();
+    expect(capacity().filter((d) => d.status === "open")).toHaveLength(1);
+    expect(capacity()).toHaveLength(2);
   });
 
   test("an operator may override the strategy, but never a host refusal", async () => {

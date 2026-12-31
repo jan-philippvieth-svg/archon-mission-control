@@ -149,8 +149,10 @@ window is exhausted it:
 - starts nothing new until the reset; running work continues, and Archon stops a run that reaches
   the provider limit itself. The run's worktree and branch are its checkpoint (adopted by the next
   launch, see [operator manual](operator-manual.md#recovery-runbook));
-- raises a `capacity` decision naming the window and its reset, once per reset;
-- resolves it once the window has reset, saying whether launches resume.
+- raises a `capacity` decision naming the window and its reset, once per reset; without a reset
+  time, once per exhaustion — the next exhaustion after one cleared raises a new decision;
+- resolves it once the window no longer reads exhausted — its reset passed, or a newer reading
+  shows room — saying whether launches resume. It never claims a reset that was not observed.
 
 After the reset the old reading is obsolete, so the window is unknown and only light items start
 until a fresh reading arrives. Launches resume **only while autonomy is active** — not read-only,

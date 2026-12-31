@@ -21,6 +21,7 @@ import { getSnapshot } from "../store/snapshots.ts";
 import {
   type Evidence,
   hasDecision,
+  openDedupeKeys,
   raiseDecision,
   resolveByKeyPrefix,
   resolveDecision,
@@ -868,16 +869,22 @@ export class Orchestrator {
 
   /**
    * Records each exhausted window once per reset, naming the work that continues; nothing is
-   * cancelled. Once the window resets, admission lifts the hold and launches resume only
-   * through the autonomy gate in `tick`.
+   * cancelled. Without a reset time there is no period to key by, so each exhaustion after the
+   * previous one cleared gets its own decision. Once the window no longer reads exhausted,
+   * admission lifts the hold and launches resume only through the autonomy gate in `tick`.
    */
   private syncCapacity(autonomyActive: boolean): void {
     const ctx = strategyContext(this.d.db, this.d.config, this.now());
     const keep = new Set<string>();
     const inFlight = this.d.queue.items({ states: ["active"] }).length;
-    for (const w of ctx?.windows ?? []) {
+    const windows = ctx?.windows ?? [];
+    for (const w of windows) {
       if (w.status !== "exhausted") continue;
-      const key = `capacity-exhausted:${w.id}:${w.resetAt ?? "unknown"}`;
+      const unknownReset = `capacity-exhausted:${w.id}:unknown:`;
+      const key = w.resetAt
+        ? `capacity-exhausted:${w.id}:${w.resetAt}`
+        : (openDedupeKeys(this.d.db, unknownReset)[0] ??
+          `${unknownReset}${new Date(this.now()).toISOString()}`);
       keep.add(key);
       raiseDecision(
         this.d.db,
@@ -903,13 +910,24 @@ export class Orchestrator {
         this.now(),
       );
     }
+    const resume = autonomyActive
+      ? "launches resume while autonomy is active"
+      : "autonomy is not active, nothing starts automatically";
+    for (const w of windows)
+      resolveByKeyPrefix(
+        this.d.db,
+        `capacity-exhausted:${w.id}:`,
+        keep,
+        w.status === "exhausted"
+          ? "still exhausted; replaced by the record for its current reset"
+          : `no longer exhausted; ${resume}`,
+        this.now(),
+      );
     resolveByKeyPrefix(
       this.d.db,
       "capacity-exhausted:",
       keep,
-      autonomyActive
-        ? "window reset; launches resume while autonomy is active"
-        : "window reset; autonomy is not active, nothing starts automatically",
+      "the window is no longer configured",
       this.now(),
     );
   }
