@@ -13,6 +13,8 @@ import { planDraftActions } from "../github/draft-guard.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
+import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
+import { readStrategy, refreshOfficialReadings } from "../scheduler/capacity.ts";
 import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
@@ -31,7 +33,13 @@ import {
   type IntentKind,
   openIntents,
 } from "./intents.ts";
-import { buildQueueView, isTerminal, type QueueEntry, type QueueView } from "./planner.ts";
+import {
+  buildQueueView,
+  isTerminal,
+  type QueueEntry,
+  type QueueView,
+  strategyContext,
+} from "./planner.ts";
 import {
   ITEM_MARKER,
   itemIdFromMessage,
@@ -66,7 +74,7 @@ export interface TickReport {
 }
 
 export type OperatorAction =
-  | { type: "start"; itemId: string }
+  | { type: "start"; itemId: string; overrideStrategy?: boolean }
   | { type: "pauseRunning"; itemId: string; confirm: boolean }
   | { type: "resume"; runId: string }
   | { type: "abandon"; runId: string; confirm: boolean }
@@ -203,6 +211,7 @@ export class Orchestrator {
       const archon = await this.d.poller.refreshArchon();
       this.compat = archon.compat;
       report.autonomy = autonomyActive(this.d.db, this.d.config, this.now());
+      refreshOfficialReadings(this.d.db, this.d.config, this.now());
       if (!archon.compat.reachable) {
         report.notes.push(`Archon unreachable: ${archon.compat.error}`);
         return report;
@@ -213,6 +222,7 @@ export class Orchestrator {
       await this.reconcileIntents(runs, report);
       await this.syncItems(runs, report);
       this.syncGates(archon.attention);
+      this.syncCapacity(report.autonomy.active);
       this.syncRunHealth(archon.runs);
       if (!this.d.config.access.readOnly && !readState(this.d.db).emergencyStop)
         await this.enforceDrafts(report);
@@ -856,6 +866,54 @@ export class Orchestrator {
     resolveByKeyPrefix(this.d.db, "gate:", keep, "no longer waiting in Archon", this.now());
   }
 
+  /**
+   * Records each exhausted window once per reset, naming the work that continues; nothing is
+   * cancelled. Once the window resets, admission lifts the hold and launches resume only
+   * through the autonomy gate in `tick`.
+   */
+  private syncCapacity(autonomyActive: boolean): void {
+    const ctx = strategyContext(this.d.db, this.d.config, this.now());
+    const keep = new Set<string>();
+    const inFlight = this.d.queue.items({ states: ["active"] }).map((i) => `${i.id} "${i.title}"`);
+    for (const w of ctx?.windows ?? []) {
+      if (w.status !== "exhausted") continue;
+      const key = `capacity-exhausted:${w.id}:${w.resetAt ?? "unknown"}`;
+      keep.add(key);
+      raiseDecision(
+        this.d.db,
+        {
+          kind: "operator",
+          category: "capacity",
+          title: `${w.label} is exhausted; new work waits ${w.resetAt ? `until ${w.resetAt}` : "for its reset"}`,
+          why: `${
+            w.limitReached
+              ? `Archon reported run ${w.limitReached.runId} stopped at a provider usage limit.`
+              : `The latest ${w.source} reading shows ${w.usedPercent}% used.`
+          } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. In flight: ${inFlight.length ? inFlight.join(", ") : "nothing"}. After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives.`,
+          evidence: w.limitReached
+            ? [
+                {
+                  label: `Archon run ${w.limitReached.runId}`,
+                  url: this.runUrl(w.limitReached.runId),
+                },
+              ]
+            : [],
+          dedupeKey: key,
+        },
+        this.now(),
+      );
+    }
+    resolveByKeyPrefix(
+      this.d.db,
+      "capacity-exhausted:",
+      keep,
+      autonomyActive
+        ? "window reset; launches resume while autonomy is active"
+        : "window reset; autonomy is not active, nothing starts automatically",
+      this.now(),
+    );
+  }
+
   /** Runs whose owner died or that went silent are offered the documented recovery; nothing is changed automatically. */
   private syncRunHealth(runs: ArchonRun[]): void {
     const staleMs = this.d.config.orchestrator.staleRunAfterMinutes * 60_000;
@@ -1005,10 +1063,18 @@ export class Orchestrator {
         if (!entry) throw new ActionError("item is not queued");
         if (this.launching.has(entry.item.id))
           throw new ActionError("a launch of this item is already in progress");
-        if (!entry.admission?.startable)
+        const reasons = entry.admission?.reasons ?? ["not admitted"];
+        const hard = reasons.filter((r) => !r.startsWith(STRATEGY_PREFIX));
+        const strategyOnly = reasons.length > 0 && hard.length === 0;
+        if (hard.length > 0 || (strategyOnly && !action.overrideStrategy))
           throw new ActionError(
-            `cannot start now: ${entry.admission?.reasons.join("; ") ?? "not admitted"}`,
+            `cannot start now: ${reasons.join("; ")}${hard.length === 0 ? "; start with the strategy override to decide otherwise" : ""}`,
           );
+        if (strategyOnly)
+          audit(this.d.db, actor, "strategy.override", entry.item.id, "ok", {
+            mode: readStrategy(this.d.db).mode,
+            reasons,
+          });
         if (!(await this.launch(entry, actor)))
           throw new ActionError("launch failed; see decisions");
         return `launched ${entry.item.id}`;

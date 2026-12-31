@@ -264,4 +264,30 @@ CREATE TABLE ai_signing_key (
 INSERT INTO ai_signing_key (id, key) VALUES (1, lower(hex(randomblob(32))));
 `,
   },
+  {
+    version: 4,
+    sql: `
+CREATE TABLE quota_readings (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  window_id TEXT NOT NULL,
+  source TEXT NOT NULL CHECK (source IN ('manual', 'official')),
+  used REAL NOT NULL,
+  limit_value REAL,
+  reset_at TEXT,
+  observed_at TEXT NOT NULL,
+  recorded_at TEXT NOT NULL,
+  recorded_by TEXT NOT NULL,
+  note TEXT
+);
+CREATE INDEX quota_readings_window ON quota_readings(window_id, observed_at);
+
+CREATE TABLE strategy_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  mode TEXT NOT NULL DEFAULT 'conservative',
+  set_by TEXT,
+  set_at TEXT
+);
+INSERT INTO strategy_state (id) VALUES (1);
+`,
+  },
 ];

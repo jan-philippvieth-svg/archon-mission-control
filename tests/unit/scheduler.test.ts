@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { parseConfig } from "../../src/config/load.ts";
-import type { TaskClass } from "../../src/config/schema.ts";
+import { type StrategyMode, strategyModes, type TaskClass } from "../../src/config/schema.ts";
 import { assess } from "../../src/health/monitor.ts";
 import type { WorkItem } from "../../src/queue/queue.ts";
 import { admit, type Candidate, type RunningWork } from "../../src/scheduler/admission.ts";
+import type { WindowState } from "../../src/scheduler/capacity.ts";
 import { conflicts, globsOverlap } from "../../src/scheduler/conflicts.ts";
 import { estimate } from "../../src/scheduler/estimate.ts";
+import type { StrategyContext } from "../../src/scheduler/strategy.ts";
 import { checkCounts } from "../../src/web/views/dashboard.tsx";
 import { simulatedSample } from "../fixtures/harness.ts";
 
@@ -263,5 +265,280 @@ describe("CI check counts", () => {
         ["e2e"],
       ),
     ).toEqual({ passed: 1, failed: 1, notRun: 4, blocked: 1, skipped: 1, pending: 1 });
+  });
+});
+
+describe("quota strategy", () => {
+  const quota = (extra: Record<string, unknown> = {}) =>
+    parseConfig({
+      quota: {
+        windows: [
+          { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+        ],
+        ...extra,
+      },
+    });
+  const qconfig = quota();
+  const minutes = (n: number) => new Date(NOW + n * 60_000).toISOString();
+  const win = (overrides: Partial<WindowState> = {}): WindowState => ({
+    id: "five-hour",
+    label: "5-hour window",
+    provider: "synthetic",
+    unit: "percent",
+    durationHours: 5,
+    source: "manual",
+    reading: null,
+    freshness: "fresh",
+    ageMinutes: 1,
+    usedPercent: 10,
+    resetAt: minutes(240),
+    status: "available",
+    limitReached: null,
+    ...overrides,
+  });
+  const ctx = (
+    mode: StrategyMode,
+    windows: WindowState[],
+    extra: Partial<StrategyContext> = {},
+  ): StrategyContext => ({
+    mode,
+    windows,
+    actions: [],
+    owners: new Map(),
+    config: qconfig,
+    now: NOW,
+    ...extra,
+  });
+  const qcandidate = (i: WorkItem, cfg = qconfig, ci = { repo: false, history: null }) => ({
+    item: i,
+    estimate: estimate(i.taskClass, noHistory, cfg, ci),
+    blockers: [],
+    agingMaxed: false,
+  });
+  const light = () => qcandidate(item("l", { taskClass: "light" }));
+  const medium = () => qcandidate(item("m"));
+  const verdict = (r: ReturnType<typeof admit>, id: string) =>
+    r.decisions.find((d) => d.itemId === id)?.strategy;
+
+  test("without quota inputs the strategy adds nothing", () => {
+    const cs = [medium(), light()];
+    const without = admit(cs, [], healthy, [], qconfig);
+    const withCtx = admit(cs, [], healthy, [], qconfig, ctx("conservative", []));
+    expect(withCtx.next).toBe(without.next);
+    expect(withCtx.decisions.map((d) => [d.itemId, d.startable, d.reasons])).toEqual(
+      without.decisions.map((d) => [d.itemId, d.startable, d.reasons]),
+    );
+  });
+
+  test("near a reset, maximize prefers an item that finishes before it", () => {
+    const r = admit(
+      [medium(), light()],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("maximize-included-usage", [win({ usedPercent: 50, resetAt: minutes(30) })]),
+    );
+    expect(r.next).toBe("l");
+    const m = r.decisions.find((d) => d.itemId === "m");
+    expect(m?.startable).toBe(false);
+    expect(m?.reasons.join()).toContain(
+      `strategy (maximize-included-usage): prefers l, which can finish before the reset at ${minutes(30)}`,
+    );
+    expect(verdict(r, "m")?.until).toBe(minutes(30));
+  });
+
+  test("near exhaustion, maximize starts only small items and asks to downsize the rest", () => {
+    const r = admit(
+      [medium(), light()],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("maximize-included-usage", [win({ usedPercent: 86 })]),
+    );
+    expect(verdict(r, "m")?.verdict).toBe("downsize");
+    expect(verdict(r, "m")?.reasons.join()).toContain("near exhaustion");
+    expect(verdict(r, "l")?.verdict).toBe("start");
+    expect(r.next).toBe("l");
+  });
+
+  test("balanced paces usage evenly until the reset", () => {
+    const halfway = minutes(150);
+    const ahead = admit(
+      [medium()],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("balanced", [win({ usedPercent: 55, resetAt: halfway })]),
+    );
+    const v = verdict(ahead, "m");
+    expect(v?.verdict).toBe("wait");
+    expect(v?.limit).toBe("5-hour window pacing");
+    expect(Date.parse(v?.until ?? "")).toBeGreaterThan(NOW);
+    expect(Date.parse(v?.until ?? "")).toBeLessThan(Date.parse(halfway));
+    const behind = admit(
+      [medium()],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("balanced", [win({ usedPercent: 40, resetAt: halfway })]),
+    );
+    expect(behind.next).toBe("m");
+  });
+
+  test("an exhausted window holds every item until its reset in every mode", () => {
+    for (const mode of strategyModes) {
+      const r = admit(
+        [medium(), light()],
+        [],
+        healthy,
+        [],
+        qconfig,
+        ctx(mode, [win({ usedPercent: 100, status: "exhausted", resetAt: minutes(90) })]),
+      );
+      expect(r.next).toBeNull();
+      for (const id of ["m", "l"]) {
+        expect(verdict(r, id)).toMatchObject({
+          verdict: "wait",
+          until: minutes(90),
+          limit: "5-hour window exhausted",
+        });
+      }
+    }
+  });
+
+  test("an unknown window admits only light items, even in maximize mode", () => {
+    for (const w of [
+      win({ usedPercent: null, freshness: "none", status: "unknown" }),
+      win({ usedPercent: null, freshness: "stale", status: "unknown" }),
+    ]) {
+      const r = admit(
+        [medium(), light()],
+        [],
+        healthy,
+        [],
+        qconfig,
+        ctx("maximize-included-usage", [w]),
+      );
+      expect(verdict(r, "m")).toMatchObject({
+        verdict: "wait",
+        limit: "5-hour window usage unknown (no fresh reading)",
+        until: null,
+      });
+      expect(r.next).toBe("l");
+    }
+  });
+
+  test("conservative keeps a large reserve and starts only light items", () => {
+    const r = admit(
+      [medium(), light()],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("conservative", [win({ usedPercent: 50 })]),
+    );
+    expect(verdict(r, "m")?.verdict).toBe("downsize");
+    expect(r.next).toBe("l");
+    const tight = admit(
+      [light()],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("conservative", [win({ usedPercent: 60 })]),
+    );
+    expect(verdict(tight, "l")).toMatchObject({ verdict: "wait", limit: "5-hour window reserve" });
+  });
+
+  test("work in flight reserves its demand before anything new starts", () => {
+    const w = [win({ usedPercent: 80 })];
+    expect(
+      admit([medium()], [], healthy, [], qconfig, ctx("maximize-included-usage", w)).next,
+    ).toBe("m");
+    const r = admit(
+      [medium()],
+      [running("a", "medium")],
+      healthy,
+      [],
+      qconfig,
+      ctx("maximize-included-usage", w),
+    );
+    expect(r.next).toBeNull();
+    expect(verdict(r, "m")?.reasons.join()).toContain("8% reserved for running work");
+  });
+
+  test("security, operator and host refusals stand whatever the strategy says", () => {
+    const ample = ctx("maximize-included-usage", [win({ usedPercent: 0 })]);
+    const crowded = assess(
+      simulatedSample(NOW, { tasks: { current: 8000, max: 8192, source: "simulated" } }),
+      [],
+      config.health,
+    );
+    const host = admit([light()], [], crowded, [], qconfig, ample);
+    const stop = admit([light()], [], healthy, ["emergency stop: drill"], qconfig, ample);
+    const paused = admit(
+      [{ ...light(), blockers: ["paused by operator"] }],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ample,
+    );
+    for (const [r, reason] of [
+      [host, "host:"],
+      [stop, "emergency stop: drill"],
+      [paused, "paused by operator"],
+    ] as const) {
+      expect(r.next).toBeNull();
+      expect(r.decisions[0]?.reasons.some((x) => x.startsWith(reason))).toBe(true);
+      expect(r.decisions[0]?.strategy?.verdict).toBe("start");
+    }
+  });
+
+  test("GitHub Actions minutes hold work only when enforced, never into paid overage", () => {
+    const cfg = quota({ githubActions: { enforce: true } });
+    const period = { start: minutes(-1000), end: minutes(1000), elapsedDays: 10, totalDays: 30 };
+    const state = (enforced: boolean) => ({
+      owner: "demo-org",
+      includedMinutes: 100,
+      period,
+      figures: { reportedMinutes: 95, reportedNetUsd: 0, forecastMinutes: null },
+      enforced,
+    });
+    const c = qcandidate(item("m"), cfg, { repo: true, history: null });
+    const run = (enforced: boolean) =>
+      admit(
+        [c],
+        [],
+        healthy,
+        [],
+        cfg,
+        ctx("maximize-included-usage", [], {
+          config: cfg,
+          actions: [state(enforced)],
+          owners: new Map([["p1", "demo-org"]]),
+        }),
+      );
+    expect(verdict(run(true), "m")).toMatchObject({
+      verdict: "wait",
+      until: period.end,
+      limit: "GitHub Actions minutes (demo-org)",
+    });
+    expect(verdict(run(true), "m")?.reasons.join()).toContain("no paid overage");
+    expect(run(false).next).toBe("m");
+  });
+
+  test("a configured PID demand is checked against the host's PID headroom", () => {
+    const classes = structuredClone(config.resources.classes);
+    const cfg = parseConfig({
+      resources: { classes: { ...classes, medium: { ...classes.medium, pids: 7000 } } },
+    });
+    const r = admit([qcandidate(item("m"), cfg)], [], healthy, [], cfg);
+    expect(r.decisions[0]?.reasons).toContain("PIDs: headroom 7892, required 1639, needs 7000");
+    expect(admit([medium()], [], healthy, [], config).decisions[0]?.reasons).toEqual([]);
   });
 });

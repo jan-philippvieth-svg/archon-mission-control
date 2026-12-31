@@ -1,0 +1,227 @@
+// The quota strategy: one more check inside admission. It only ever holds work back — it never
+// launches, never removes another check's reason and never creates work — so security, gates,
+// Draft rules, operator decisions and host limits keep precedence by construction.
+import type { Config, QuotaWindowConfig, StrategyMode, TaskClass } from "../config/schema.ts";
+import type { Candidate, RunningWork } from "./admission.ts";
+import type { ActionsState, WindowState } from "./capacity.ts";
+import type { Estimate, Figure } from "./estimate.ts";
+
+export interface StrategyContext {
+  mode: StrategyMode;
+  windows: WindowState[];
+  actions: ActionsState[];
+  /** GitHub owner of each project's repository, by project id. */
+  owners: Map<string, string>;
+  config: Config;
+  now: number;
+}
+
+export interface StrategyVerdict {
+  /** `downsize` is advice: the item is held, and only an operator changes its class. */
+  verdict: "start" | "wait" | "downsize";
+  reasons: string[];
+  /** The limit holding the item, when one does. */
+  limit: string | null;
+  /** When the hold is expected to lift; null when nothing known lifts it by itself. */
+  until: string | null;
+}
+
+const DOWNSIZE_HINT = "an operator can change its class in Backlog";
+
+function windowConfig(config: Config, id: string): QuotaWindowConfig | undefined {
+  return config.quota.windows.find((w) => w.id === id);
+}
+
+/** Share of a window one item is expected to use; scaled by measured tokens when Archon reported them. */
+export function aiDemand(
+  estimate: Pick<Estimate, "taskClass" | "tokens">,
+  window: QuotaWindowConfig,
+  config: Config,
+): Figure {
+  const base = window.demandPercent[estimate.taskClass];
+  const classTokens = config.resources.classes[estimate.taskClass].tokens;
+  if (estimate.tokens.basis.startsWith("measured") && classTokens > 0)
+    return {
+      value: Math.round(((base * estimate.tokens.value) / classTokens) * 10) / 10,
+      basis: `scaled from measured tokens, ${estimate.tokens.basis.replace(/^measured /, "")}`,
+    };
+  return { value: base, basis: `estimate (config, ${estimate.taskClass})` };
+}
+
+/** Demand held back for work already running, so new starts never eat into what it still needs. */
+export function inFlightReserve(running: RunningWork[], window: QuotaWindowConfig): number {
+  return running
+    .filter((r) => r.phase !== "waiting_external_ci")
+    .reduce((sum, r) => sum + window.demandPercent[r.taskClass], 0);
+}
+
+const pct = (v: number) => `${Math.round(v * 10) / 10}%`;
+
+interface Outcome {
+  verdict: "wait" | "downsize";
+  reason: string;
+  limit: string;
+  until: string | null;
+}
+
+function judgeWindow(
+  c: Candidate,
+  w: WindowState,
+  running: RunningWork[],
+  ctx: StrategyContext,
+): Outcome | null {
+  const cfg = windowConfig(ctx.config, w.id);
+  if (!cfg) return null;
+  const s = ctx.config.quota.strategy;
+  const taskClass: TaskClass = c.estimate.taskClass;
+  if (w.status === "exhausted") {
+    const reset = w.resetAt ? `until the reset at ${w.resetAt}` : "until it resets (time unknown)";
+    return {
+      verdict: "wait",
+      reason: `${w.label} is exhausted ${reset}; running work continues, nothing new starts`,
+      limit: `${w.label} exhausted`,
+      until: w.resetAt,
+    };
+  }
+  const unknown = (why: string): Outcome | null =>
+    taskClass === "light"
+      ? null
+      : {
+          verdict: "wait",
+          reason: `${w.label} ${why}; only light items start until a fresh reading arrives`,
+          limit: `${w.label} usage unknown (no fresh reading)`,
+          until: null,
+        };
+  if (w.usedPercent === null)
+    return unknown(
+      w.freshness === "none" ? "has no reading" : `has no fresh reading (latest is ${w.freshness})`,
+    );
+  const u = w.usedPercent;
+  const reserve = inFlightReserve(running, cfg);
+  const d = aiDemand(c.estimate, cfg, ctx.config).value;
+  const avail = 100 - u - reserve;
+  const holdToReset = (reason: string, limit: string): Outcome => ({
+    verdict: "wait",
+    reason,
+    limit,
+    until: w.resetAt,
+  });
+  const room = `${w.label}: ${pct(u)} used, ${pct(reserve)} reserved for running work, needs ${pct(d)}`;
+  switch (ctx.mode) {
+    case "conservative":
+      if (taskClass !== "light")
+        return {
+          verdict: "downsize",
+          reason: `only light items start in conservative mode; ${DOWNSIZE_HINT}`,
+          limit: "conservative mode",
+          until: null,
+        };
+      if (d > avail - s.conservativeReservePercent)
+        return holdToReset(
+          `${room}, keeps a ${s.conservativeReservePercent}% reserve`,
+          `${w.label} reserve`,
+        );
+      return null;
+    case "balanced": {
+      if (!w.resetAt) return unknown("has no known reset time");
+      const hoursLeft = (Date.parse(w.resetAt) - ctx.now) / 3_600_000;
+      const pace = Math.min(100, Math.max(0, 100 * (1 - hoursLeft / cfg.durationHours)));
+      const target = u + reserve + d;
+      const cap = Math.min(100 - s.maximizeReservePercent, pace + s.balancedSlackPercent);
+      if (target <= cap) return null;
+      const reachAt =
+        target > 100 - s.maximizeReservePercent
+          ? Date.parse(w.resetAt)
+          : Math.min(
+              Date.parse(w.resetAt),
+              Date.parse(w.resetAt) -
+                cfg.durationHours * (1 - (target - s.balancedSlackPercent) / 100) * 3_600_000,
+            );
+      return {
+        verdict: "wait",
+        reason: `${room}; even pacing allows ${pct(cap)} by now`,
+        limit: `${w.label} pacing`,
+        until: new Date(Math.max(ctx.now, reachAt)).toISOString(),
+      };
+    }
+    case "maximize-included-usage": {
+      if (d > avail - s.maximizeReservePercent) {
+        if (taskClass !== "light" && cfg.demandPercent.light <= avail - s.maximizeReservePercent)
+          return {
+            verdict: "downsize",
+            reason: `${room}; it would fit as a light item; ${DOWNSIZE_HINT}`,
+            limit: `${w.label} remaining`,
+            until: null,
+          };
+        return holdToReset(
+          `${room}, keeps a ${s.maximizeReservePercent}% reserve`,
+          `${w.label} remaining`,
+        );
+      }
+      if (taskClass !== "light" && avail < s.nearExhaustionPercent)
+        return {
+          verdict: "downsize",
+          reason: `${w.label} is near exhaustion (${pct(avail)} left after running work); only small completable items start; ${DOWNSIZE_HINT}`,
+          limit: `${w.label} near exhaustion`,
+          until: null,
+        };
+      return null;
+    }
+  }
+}
+
+function judgeActions(c: Candidate, ctx: StrategyContext): Outcome | null {
+  const owner = ctx.owners.get(c.item.projectId);
+  const state = ctx.actions.find((a) => a.owner === owner && a.enforced);
+  const need = c.estimate.ciMinutes;
+  if (!state || state.includedMinutes === null || !need) return null;
+  const reported = state.figures.reportedMinutes;
+  const limit = `GitHub Actions minutes (${state.owner})`;
+  if (reported === null)
+    return need.value === 0
+      ? null
+      : {
+          verdict: "wait",
+          reason: `GitHub Actions usage for ${state.owner} is unknown this period; needs ${need.value} min (${need.basis})`,
+          limit,
+          until: null,
+        };
+  const margin = ctx.mode === "conservative" ? 0.2 * state.includedMinutes : 0;
+  if (reported + need.value <= state.includedMinutes - margin) return null;
+  return {
+    verdict: "wait",
+    reason: `GitHub Actions ${state.owner}: ${reported} of ${state.includedMinutes} included minutes used, needs ${need.value} (${need.basis})${margin ? ", keeps a 20% reserve" : ""}; no paid overage`,
+    limit,
+    until: state.period.end,
+  };
+}
+
+/** The strategy's verdict on one candidate; it can hold the candidate back but never admit it. */
+export function judge(c: Candidate, running: RunningWork[], ctx: StrategyContext): StrategyVerdict {
+  const outcomes = [
+    ...ctx.windows.map((w) => judgeWindow(c, w, running, ctx)),
+    judgeActions(c, ctx),
+  ].filter((o): o is Outcome => o !== null);
+  if (outcomes.length === 0) return { verdict: "start", reasons: [], limit: null, until: null };
+  const waits = outcomes.filter((o) => o.verdict === "wait");
+  const binding = waits.length > 0 ? waits : outcomes;
+  const known = binding.flatMap((o) => (o.until ? [Date.parse(o.until)] : []));
+  const until = known.length === binding.length ? new Date(Math.max(...known)).toISOString() : null;
+  return {
+    verdict: waits.length > 0 ? "wait" : "downsize",
+    reasons: outcomes.map((o) => o.reason),
+    limit: binding.map((o) => o.limit).join(", "),
+    until,
+  };
+}
+
+/**
+ * The shortest time left among windows the strategy can read; work that outlasts it may stall
+ * at the limit, so maximize prefers work that finishes before.
+ */
+export function minutesToNearestReset(ctx: StrategyContext): number | null {
+  const resets = ctx.windows
+    .filter((w) => w.usedPercent !== null && w.resetAt)
+    .map((w) => (Date.parse(w.resetAt as string) - ctx.now) / 60_000);
+  return resets.length ? Math.min(...resets) : null;
+}

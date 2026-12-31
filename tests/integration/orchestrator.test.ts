@@ -14,6 +14,7 @@ import {
   setEmergencyStop,
   setMode,
 } from "../../src/orchestrator/state.ts";
+import { recordManualReading, setStrategyMode } from "../../src/scheduler/capacity.ts";
 import { type Actor, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { harness, simulatedSample } from "../fixtures/harness.ts";
 
@@ -736,5 +737,89 @@ describe("external CI", () => {
     expect(h.app.queue.item(a).state).toBe("done");
     const blocked = h.app.orchestrator.view().entries.find((e) => e.item.id === b);
     expect(blocked?.blockers.join()).toContain(`waits for external CI of ${a}`);
+  });
+});
+
+describe("capacity strategy", () => {
+  const quota = {
+    quota: {
+      windows: [
+        { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+      ],
+    },
+  };
+  const at = (h: ReturnType<typeof harness>, minutes: number) =>
+    new Date(h.now() + minutes * 60_000).toISOString();
+
+  test("an exhausted window holds launches; after its reset nothing resumes unless autonomy is active", async () => {
+    const h = harness({ config: quota });
+    setStrategyMode(h.app.db, "maximize-included-usage", operator, h.now());
+    const id = createItem(h, "Quota-held task", "cb-demo-docs", { taskClass: "light" });
+    recordManualReading(
+      h.app.db,
+      h.app.config,
+      { windowId: "five-hour", used: 100, resetAt: at(h, 60) },
+      operator,
+      h.now(),
+    );
+    enable(h, 600);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const [held] = listDecisions(h.app.db, { status: "open" }).filter(
+      (d) => d.category === "capacity",
+    );
+    expect(held?.title).toContain("5-hour window is exhausted");
+    expect(h.app.queue.item(id).state).toBe("queued");
+
+    setMode(h.app.db, { mode: "disabled" }, operator, h.app.config, h.now());
+    h.advance(61 * 60_000);
+    recordManualReading(
+      h.app.db,
+      h.app.config,
+      { windowId: "five-hour", used: 10, resetAt: at(h, 300) },
+      operator,
+      h.now(),
+    );
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    expect(listDecisions(h.app.db).find((d) => d.id === held?.id)).toMatchObject({
+      status: "resolved",
+      resolution: "window reset; autonomy is not active, nothing starts automatically",
+    });
+
+    setMode(h.app.db, { mode: "continuous", confirm: true }, operator, h.app.config, h.now());
+    h.advance(30_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+  });
+
+  test("an operator may override the strategy, but never a host refusal", async () => {
+    const h = harness({ config: quota });
+    const id = createItem(h, "Medium task", "cb-demo-docs");
+    await h.app.orchestrator.tick();
+    const start = (overrideStrategy?: boolean) =>
+      h.app.orchestrator.operatorAction({ type: "start", itemId: id, overrideStrategy }, operator);
+    await expect(start()).rejects.toThrow(/start with the strategy override/);
+    expect(await start(true)).toBe(`launched ${id}`);
+    expect(recentAudit(h.app.db, 20, { prefix: "strategy." })[0]).toMatchObject({
+      action: "strategy.override",
+      target: id,
+    });
+
+    const crowded = harness({
+      config: quota,
+      sample: (now) =>
+        simulatedSample(now, { tasks: { current: 8000, max: 8192, source: "simulated" } }),
+    });
+    const other = crowded.app.queue.apply(
+      { type: "create", projectId: "cb-demo-docs", title: "Host-held task" },
+      operator,
+    );
+    if (!other) throw new Error("not created");
+    await crowded.app.orchestrator.tick();
+    await expect(
+      crowded.app.orchestrator.operatorAction(
+        { type: "start", itemId: other, overrideStrategy: true },
+        operator,
+      ),
+    ).rejects.toThrow(/host:/);
+    expect(crowded.archonPosts()).toEqual([]);
   });
 });
