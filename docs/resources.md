@@ -4,7 +4,8 @@ Before every start the scheduler takes a fresh host measurement and checks, in o
 
 1. emergency stop, autonomy mode, Archon compatibility, daily launch and cost budgets;
 2. host health: PID headroom (`pids.max − pids.current`) at least `minPidHeadroomRatio` of the
-   limit and `minPidHeadroomAbsolute` tasks; zombies at most `maxZombies`; a readable task count;
+   limit and `minPidHeadroomAbsolute` tasks, also after the item's PID estimate when its class sets
+   `pids`; zombies at most `maxZombies`; a readable task count;
 3. memory available minus the reserve covers the item's memory estimate; current load plus the
    item's CPU estimate stays below `maxLoadRatio × cores` and outside the reserved cores; free
    disk minus the reserve covers its disk estimate (`resources.reserve`);
@@ -15,7 +16,9 @@ Before every start the scheduler takes a fresh host measurement and checks, in o
 5. conflicts with running work: same repository and same branch, one branch stacked on the other,
    overlapping file globs, or the same interface, database or port. Conflicting work waits;
    independent work in other projects runs in parallel;
-6. queue rules: paused, deferred, unmet dependencies, project paused.
+6. queue rules: paused, deferred, unmet dependencies, project paused;
+7. the quota strategy, only when quota is configured: it can only add reasons, never remove one
+   (see [capacity](capacity.md)).
 
 Every refusal is shown with its reason next to the item on the Backlog page.
 

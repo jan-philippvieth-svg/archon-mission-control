@@ -58,10 +58,38 @@ Mission Control escalates only what its policy cannot decide:
 | launch cannot be confirmed (Archon's search keeps failing)                                       | open the linked Archon run (found through the item's conversation; the evidence says when Archon lists none); the decision closes once the search answers, and the item stays reserved until then |
 | GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage, unrecognised)   | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                  |
 | Actions usage threshold reached or forecast (`ci-budget`)                                        | raise the limit, reduce CI usage (see the advisor), or resolve with a note; each threshold fires once per billing period                                                                          |
+| quota window exhausted (`capacity`)                                                              | nothing to do; new work waits for the reset and running work continues. It closes at the reset and says whether launches resume (only while autonomy is active)                                   |
 | budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                                                                                                                  |
 
 Automatic actions (for example resuming a failed publish step once) are documented on the
 Decisions page with what, why and evidence links.
+
+## Capacity and strategy
+
+The **Capacity & strategy** page shows the AI subscription windows you configured
+(`quota.windows`, see [capacity](capacity.md)), GitHub Actions minutes, host headroom, a forecast
+per window and, for every queued item, whether it would start now, wait (which limit, until when)
+or should be downsized.
+
+- **Choose a mode.** `conservative` (the default) keeps 40 % of each window in reserve and starts
+  only light items; `balanced` spreads use evenly until each reset; `maximize-included-usage` uses
+  what the subscription already includes before the reset, prefers items that finish before it,
+  and starts only light items near the end. The selector needs an operator who sees every realm;
+  every change is audited.
+- **Enter a reading** when no official source feeds a window: the used share in percent (or the
+  used units for a units window), optionally the reset time (UTC) and a note. It is stamped with
+  your name and the time, stays fresh for `quota.manualMaxAgeMinutes` (120) and is audited. Read
+  the value from the provider's own display, for example `/usage` in Claude Code or `/status` in
+  the Codex CLI.
+- **Unknown is careful.** A window without a fresh reading admits only light items, in every mode.
+- **Override.** An item held only by the strategy shows **Start (override strategy)** in Backlog.
+  The start is audited as `strategy.override`; host, security, budget and queue reasons still
+  refuse it.
+- **Downsize** is advice only: change the item's class yourself if a smaller package fits.
+- **Exhausted.** New work waits for the reset, running work continues (Mission Control never
+  cancels it), and a `capacity` decision records the window and reset. After the reset the window
+  is unknown until a fresh reading arrives, and launches resume only while autonomy is active;
+  with autonomy disabled nothing starts on its own.
 
 ## CI budgets and blocked verification
 

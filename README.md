@@ -88,8 +88,9 @@ autonomy stays off until an operator enables it in the Operator view.
 | [GitHub authentication](docs/github-auth.md)               | least privilege, fine-grained tokens, the `workflow` scope                                          |
 | [Configuration](docs/configuration.md)                     | every setting and environment variable                                                              |
 | [User manual](docs/user-manual.md)                         | reading the views                                                                                   |
-| [Operator manual](docs/operator-manual.md)                 | modes, backlog, decisions, CI budgets and blocked verification, emergency stop, runbook             |
+| [Operator manual](docs/operator-manual.md)                 | modes, backlog, decisions, capacity, CI budgets, blocked verification, emergency stop, runbook      |
 | [Resources](docs/resources.md)                             | admission control, enforced vs advisory limits                                                      |
+| [Capacity and strategy](docs/capacity.md)                  | quota windows and sources, demand, strategy modes, exhaustion and resume                            |
 | [Backup, restore, updates](docs/backup-restore-update.md)  | deploy scripts, rollback, what a backup contains                                                    |
 | [Security](docs/security.md)                               | security concept                                                                                    |
 | [AI integrations](docs/ai-integrations.md)                 | connecting Claude, ChatGPT and other MCP clients; tested and untested paths                         |
