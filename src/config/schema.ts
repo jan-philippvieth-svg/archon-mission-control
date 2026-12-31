@@ -67,12 +67,14 @@ const classFigures = (light: number, medium: number, heavy: number) =>
     })
     .prefault({});
 
+export const quotaUnits = ["percent", "units"] as const;
+
 const quotaWindow = z
   .object({
     id: z.string().regex(/^[a-z][a-z0-9-]*$/, "window ids are lower-case slugs"),
     label: z.string().min(1),
     provider: z.string().min(1),
-    unit: z.enum(["percent", "units"]).default("percent"),
+    unit: z.enum(quotaUnits).default("percent"),
     /** The window's size in units; manual entries may also carry it. */
     limit: z.number().positive().optional(),
     /** Length of the window; the balanced mode paces usage across it. */

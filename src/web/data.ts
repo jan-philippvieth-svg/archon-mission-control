@@ -55,7 +55,7 @@ import {
   type WindowState,
 } from "../scheduler/capacity.ts";
 import type { Figure } from "../scheduler/estimate.ts";
-import { aiDemand, inFlightReserve } from "../scheduler/strategy.ts";
+import { aiDemand, inFlightReserve, type StrategyVerdict } from "../scheduler/strategy.ts";
 import { type AuditEntry, type AuditFilter, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
 import { type Freshness, freshness, getSnapshot, type Snapshot } from "../store/snapshots.ts";
@@ -143,7 +143,7 @@ export interface CapacityItem {
   title: string;
   taskClass: TaskClass;
   /** `start`: admitted now. `downsize`: held only by the strategy, which suggests a smaller class. */
-  verdict: "start" | "wait" | "downsize";
+  verdict: StrategyVerdict["verdict"];
   reasons: string[];
   /** The strategy's limit holding the item; null when the strategy does not hold it. */
   limit: string | null;

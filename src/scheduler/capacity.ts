@@ -21,7 +21,8 @@ import { getSnapshot } from "../store/snapshots.ts";
 
 export class QuotaError extends Error {}
 
-export type ReadingSource = "manual" | "official";
+export const readingSources = ["manual", "official"] as const;
+export type ReadingSource = (typeof readingSources)[number];
 
 export interface Reading {
   windowId: string;
@@ -35,8 +36,10 @@ export interface Reading {
 }
 
 /** `none`: no reading yet. `stale`: older than its source's maximum age. `obsolete`: its window has reset since. */
-export type Freshness = "fresh" | "stale" | "obsolete" | "none";
-export type WindowStatus = "available" | "near-exhaustion" | "exhausted" | "unknown";
+export const freshnessLevels = ["fresh", "stale", "obsolete", "none"] as const;
+export type Freshness = (typeof freshnessLevels)[number];
+export const windowStatuses = ["available", "near-exhaustion", "exhausted", "unknown"] as const;
+export type WindowStatus = (typeof windowStatuses)[number];
 
 export interface WindowState {
   id: string;
