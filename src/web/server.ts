@@ -16,10 +16,9 @@ import {
   manageableBy,
   revokeConnection,
 } from "../ai/connections.ts";
-import { CONTRACTS } from "../ai/contract.ts";
 import { mountAiRoutes } from "../ai/http.ts";
 import { authorizeRedirect, issuer, parseAuthorizeRequest } from "../ai/oauth.ts";
-import { ReadService } from "../ai/service.ts";
+import { ReadService, TEST_VIAS, testConnection } from "../ai/service.ts";
 import type { App } from "../app.ts";
 import { LedgerError, recordConfirmation } from "../ci/ledger.ts";
 import { sampleHistory } from "../health/monitor.ts";
@@ -761,7 +760,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     e.actor === `ai:${id}` &&
     e.action.startsWith("ai.tool.") &&
     e.outcome === "ok" &&
-    json<{ via?: unknown }>(e.detail, {}).via !== "dashboard-test";
+    !TEST_VIAS.some((via) => via === json<{ via?: unknown }>(e.detail, {}).via);
 
   const callsOf = (calls: AuditEntry[], id: string) =>
     calls.filter((e) => e.actor === `ai:${id}` || e.target === id).slice(0, 100);
@@ -836,20 +835,16 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
 
   action("/actions/ai/test", async (c, form, model) => {
     const conn = manageable(model, form.id);
-    const actor = operatorActor(c.get("user"));
-    let visible = 0;
-    for (const tool of ["list_projects", "get_autonomy_status"] as const) {
-      const out = await service.call(conn.id, tool, {}, "dashboard-test");
-      if (!out.ok) {
-        const { code, message } = out.envelope.error;
-        audit(db, actor, "ai.connection.test", conn.id, "refused", { tool, error: code });
-        throw new ActionError(`test failed: ${tool} answered ${code} — ${message}`);
-      }
-      if (tool === "list_projects")
-        visible = CONTRACTS.list_projects.data.parse(out.envelope.data).projects.length;
-    }
-    audit(db, actor, "ai.connection.test", conn.id, "ok", { projects: visible });
-    return `test passed: the read API answered; ${visible} project(s) visible to ${conn.name}`;
+    const out = await testConnection(
+      service,
+      db,
+      conn,
+      operatorActor(c.get("user")),
+      "dashboard-test",
+    );
+    if (!out.ok)
+      throw new ActionError(`test failed: ${out.tool} answered ${out.code} — ${out.message}`);
+    return `test passed: the read API answered; ${out.projects} project(s) visible to ${conn.name}`;
   });
 
   if (issuer(config)) {
