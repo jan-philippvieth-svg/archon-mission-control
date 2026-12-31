@@ -2,6 +2,7 @@ import { describe, expect, spyOn, test } from "bun:test";
 import { BILLING_REFUSAL } from "../../mocks/github.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
+import { beginIntent } from "../../src/orchestrator/intents.ts";
 import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
 import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
@@ -200,7 +201,7 @@ describe("read-only instance", () => {
     const viewer = new Browser(web);
     await viewer.login(TOKENS.viewer);
     expect(await (await viewer.get("/")).text()).toContain(
-      "Read-only: Mission Control sends nothing to Archon or GitHub — writes are off in the configuration (access.readOnly)",
+      "Read-only: Mission Control sends nothing to Archon or GitHub — read-only instance (access.readOnly)",
     );
 
     const ops = new Browser(web);
@@ -221,7 +222,7 @@ describe("read-only instance", () => {
       .split("<li>")
       .find((li) => li.includes("waits for an answer"));
     expect(gate).toContain(
-      "Mission Control cannot send it there now: writes are off in the configuration (access.readOnly)",
+      "Mission Control cannot send it there now: read-only instance (access.readOnly)",
     );
     expect(gate).not.toContain(">Approve<");
   });
@@ -243,9 +244,24 @@ describe("read-only instance", () => {
     await h.app.orchestrator.tick();
     setMode(h.app.db, { mode: "continuous", confirm: true }, operatorActor, h.app.config, h.now());
     const page = await (await new Browser(web).get("/")).text();
+    expect(page).toContain("Continuous (confirmed by ops) — paused");
     expect(page).toContain(
-      "Continuous (confirmed by ops) — paused: Archon 0.14.0 is untested and not acknowledged by an operator",
+      "Paused: Archon 0.14.0 is untested; acknowledge it in the Operator view to enable actions",
     );
+  });
+
+  test("a used launch budget pauses an active mode in the banner and the Autonomy card", async () => {
+    const h = harness({ config: { orchestrator: { budgets: { perDayMaxLaunches: 1 } } } });
+    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+    await h.app.orchestrator.tick();
+    setMode(h.app.db, { mode: "continuous", confirm: true }, operatorActor, h.app.config, h.now());
+    beginIntent(h.app.db, "launch", {}, {}, operatorActor, h.now());
+    const page = await (await new Browser(web).get("/")).text();
+    expect(page).toContain(
+      "Mission Control starts no Archon runs — daily launch budget used (1/1)",
+    );
+    expect(page).toContain("Continuous (confirmed by ops) — paused");
+    expect(page).toContain("Paused: daily launch budget used (1/1)");
   });
 
   test("modes the policy leaves out are named, not silently missing", async () => {

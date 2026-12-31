@@ -11,7 +11,6 @@ import {
   Empty,
   Ext,
   Layout,
-  launchPauses,
   Num,
   type PageContext,
   Pill,
@@ -78,7 +77,11 @@ function activeModeLabel(s: OrchestratorState, maxTimeboxHours: number): string 
   }
 }
 
-export function autonomySummary(model: ReadModel): { label: string; tone: string } {
+export function autonomySummary(model: ReadModel): {
+  label: string;
+  tone: string;
+  pausedBy?: string;
+} {
   const s = readState(model.app.db);
   const config = model.app.config;
   if (s.emergencyStop)
@@ -88,10 +91,10 @@ export function autonomySummary(model: ReadModel): { label: string; tone: string
   if (s.mode === "disabled") return { label: "Autonomy disabled", tone: "muted" };
   const label = activeModeLabel(s, config.autonomy.maxTimeboxHours);
   const paused = config.autonomy.allowedModes.includes(s.mode)
-    ? launchPauses(model)[0]
+    ? model.app.orchestrator.launchBlockers()[0]
     : `${s.mode} mode is not allowed by autonomy.allowedModes`;
   return paused
-    ? { label: `${label} — paused: ${paused}`, tone: "paused" }
+    ? { label: `${label} — paused`, tone: "paused", pausedBy: paused }
     : { label, tone: "running" };
 }
 
@@ -269,6 +272,7 @@ export function OverviewPage(props: { ctx: PageContext }) {
           <p>
             <Pill text={autonomy.label} tone={autonomy.tone} />
           </p>
+          {autonomy.pausedBy && <p class="muted">Paused: {autonomy.pausedBy}</p>}
           {!model.app.config.access.readOnly && readState(model.app.db).mode === "disabled" && (
             <p class="muted">Autonomy is off unless an operator enables it.</p>
           )}

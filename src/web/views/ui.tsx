@@ -1,6 +1,6 @@
 import type { Child, PropsWithChildren } from "hono/jsx";
 import { atLeast, type Role, type User } from "../auth.ts";
-import { readState } from "../../orchestrator/state.ts";
+import { READ_ONLY_REASON } from "../../orchestrator/state.ts";
 import type { ReadModel, Sourced } from "../data.ts";
 
 export interface PageContext {
@@ -29,8 +29,7 @@ const NAV: Array<{ href: string; label: string; role: Role }> = [
 /** Why Mission Control can send no action to Archon right now; empty when it can. */
 export function archonBlockers(model: ReadModel): string[] {
   const reasons: string[] = [];
-  if (model.app.config.access.readOnly)
-    reasons.push("writes are off in the configuration (access.readOnly)");
+  if (model.app.config.access.readOnly) reasons.push(READ_ONLY_REASON);
   const compat = model.compat().data;
   if (compat && !compat.reachable) reasons.push("Archon is unreachable");
   else if (compat && !compat.actionsAllowed)
@@ -40,17 +39,9 @@ export function archonBlockers(model: ReadModel): string[] {
   return reasons;
 }
 
-/** Why Mission Control starts no Archon run right now; empty when it may. */
-export function launchPauses(model: ReadModel): string[] {
-  const reasons = archonBlockers(model);
-  const state = readState(model.app.db);
-  if (state.emergencyStop) reasons.push(`emergency stop: ${state.stopReason ?? "engaged"}`);
-  return reasons;
-}
-
 export function Layout(props: PropsWithChildren<{ ctx: PageContext; title: string }>) {
   const { ctx } = props;
-  const pauses = launchPauses(ctx.model);
+  const pauses = ctx.model.app.orchestrator.launchBlockers();
   return (
     <html lang="en">
       <head>
