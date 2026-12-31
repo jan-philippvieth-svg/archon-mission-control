@@ -88,12 +88,7 @@ export interface NewDecision {
 }
 
 export function raiseDecision(db: Db, d: NewDecision, now: number): Decision | null {
-  if (d.dedupeKey) {
-    const existing = db
-      .query<{ id: string }, [string]>("SELECT id FROM decisions WHERE dedupe_key = ?")
-      .get(d.dedupeKey);
-    if (existing) return null;
-  }
+  if (d.dedupeKey && hasDecision(db, d.dedupeKey)) return null;
   const id = `dec-${crypto.randomUUID().slice(0, 8)}`;
   const at = new Date(now).toISOString();
   db.query(
@@ -117,6 +112,15 @@ export function raiseDecision(db: Db, d: NewDecision, now: number): Decision | n
     d.kind === "autonomous" ? d.why : null,
   );
   return getDecision(db, id);
+}
+
+/** True once a decision with this key was raised, whatever its status. */
+export function hasDecision(db: Db, dedupeKey: string): boolean {
+  return (
+    db
+      .query<{ id: string }, [string]>("SELECT id FROM decisions WHERE dedupe_key = ?")
+      .get(dedupeKey) !== null
+  );
 }
 
 export function getDecision(db: Db, id: string): Decision | null {

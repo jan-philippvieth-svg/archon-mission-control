@@ -83,6 +83,28 @@ describe("compatibility probe", () => {
     expect(actionAvailable(report, "resume").ok).toBe(true);
   });
 
+  test("a missing conversation lookup marks only that read unavailable", async () => {
+    const { archon } = client(createMockArchon({ missing: ["conversationRuns"] }));
+    const report = await probeCompatibility(archon, null);
+    expect(report.available.conversationRuns).toBe(false);
+    expect(report.available.runDetail).toBe(true);
+    expect(report.actionsAllowed).toBe(true);
+    expect((await archon.runDetail("run-api-0001")).run.id).toBe("run-api-0001");
+  });
+
+  test("a conversation's runs are found through its database id", async () => {
+    const { archon } = client();
+    const created = await archon.createConversation("cb-demo-api");
+    await archon.launch("demo-implement", {
+      conversationId: created.conversationId,
+      message: "synthetic",
+    });
+    const conversation = await archon.conversation(created.conversationId);
+    expect(conversation.id).toBe(created.id);
+    const { runs } = await archon.conversationRuns(conversation.id);
+    expect(runs.map((r) => r.user_message)).toEqual(["synthetic"]);
+  });
+
   test("unreachable Archon is reported, not thrown", async () => {
     const archon = new ArchonClient({
       baseUrl: "http://archon.example.com",

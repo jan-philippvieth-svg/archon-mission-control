@@ -14,7 +14,13 @@ import type { Queue, WorkItem } from "../queue/queue.ts";
 import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
-import { type Evidence, raiseDecision, resolveByKeyPrefix, resolveDecision } from "./decisions.ts";
+import {
+  type Evidence,
+  hasDecision,
+  raiseDecision,
+  resolveByKeyPrefix,
+  resolveDecision,
+} from "./decisions.ts";
 import {
   beginIntent,
   completeIntent,
@@ -468,7 +474,9 @@ export class Orchestrator {
       const error = (err as Error).message;
       report?.notes.push(`launch of ${itemId} unconfirmed: Archon search failed: ${error}`);
       // Unanswered is not absent: the intent stays open and keeps the item from launching again.
-      if (overdue) {
+      const dedupeKey = `launch-unconfirmable:${intent.id}`;
+      if (overdue && !hasDecision(this.d.db, dedupeKey)) {
+        const { evidence, hint } = await this.launchEvidence(item);
         raiseDecision(
           this.d.db,
           {
@@ -477,9 +485,9 @@ export class Orchestrator {
             itemId,
             projectId: item.projectId,
             title: `Launch of "${item.title}" cannot be confirmed: Archon search fails`,
-            why: `Searching Archon for "${ITEM_MARKER} ${itemId}" fails (${error}). The item stays reserved and is not launched again until the search answers. Check the Archon conversation.`,
-            evidence: item.conversationId ? [{ label: `conversation ${item.conversationId}` }] : [],
-            dedupeKey: `launch-unconfirmable:${intent.id}`,
+            why: `Searching Archon for "${ITEM_MARKER} ${itemId}" fails (${error}). The item stays reserved and is not launched again until the search answers.${hint}`,
+            evidence,
+            dedupeKey,
           },
           this.now(),
         );
@@ -508,6 +516,9 @@ export class Orchestrator {
         { note: "no Archon run with this item's marker appeared" },
         this.now(),
       );
+      const dedupeKey = `launch-lost:${intent.id}`;
+      if (hasDecision(this.d.db, dedupeKey)) return;
+      const { evidence, hint } = await this.launchEvidence(item);
       raiseDecision(
         this.d.db,
         {
@@ -516,12 +527,67 @@ export class Orchestrator {
           itemId,
           projectId: item.projectId,
           title: `Launch of "${item.title}" was not confirmed by Archon`,
-          why: `No run carrying "${ITEM_MARKER} ${itemId}" appeared within ${LAUNCH_LINK_TIMEOUT_MS / 60_000} minutes. Check the Archon conversation before starting again.`,
-          evidence: item.conversationId ? [{ label: `conversation ${item.conversationId}` }] : [],
-          dedupeKey: `launch-lost:${intent.id}`,
+          why: `No run carrying "${ITEM_MARKER} ${itemId}" appeared within ${LAUNCH_LINK_TIMEOUT_MS / 60_000} minutes.${hint} Do not start it again before checking.`,
+          evidence,
+          dedupeKey,
         },
         this.now(),
       );
+    }
+  }
+
+  /**
+   * Links the run Archon lists in the item's conversation. Archon has no page for a single
+   * conversation, so a run page is the only link to the launch itself. Returns the evidence and a
+   * sentence (with a leading space, or empty) telling the operator what to check.
+   */
+  private async launchEvidence(item: WorkItem): Promise<{ evidence: Evidence[]; hint: string }> {
+    const platformId = item.conversationId;
+    if (!platformId) return { evidence: [], hint: "" };
+    const label = `Archon conversation ${platformId}`;
+    const hint = ` Check the Archon conversation ${platformId}.`;
+    const missing = (["conversation", "conversationRuns"] as const).find(
+      (op) => !this.compat?.available[op],
+    );
+    if (missing)
+      return {
+        evidence: [
+          { label, detail: `run lookup unavailable: this Archon does not offer ${missing}` },
+        ],
+        hint,
+      };
+    try {
+      const conversation = await this.d.archon.conversation(platformId);
+      const { runs } = await this.d.archon.conversationRuns(conversation.id);
+      const [run] = runs
+        .filter((r) => itemIdFromMessage(r.user_message ?? "") === item.id)
+        .sort((a, b) => (b.started_at ?? "").localeCompare(a.started_at ?? ""));
+      if (!run)
+        return {
+          evidence: [
+            {
+              label,
+              detail:
+                "Archon lists no run of this item in this conversation (Archon has no page for a single conversation)",
+            },
+          ],
+          hint,
+        };
+      return {
+        evidence: [
+          {
+            label: `Archon run ${run.id}`,
+            url: this.runUrl(run.id),
+            detail: `${run.status}, in conversation ${platformId}`,
+          },
+        ],
+        hint: " Check the linked Archon run.",
+      };
+    } catch (err) {
+      return {
+        evidence: [{ label, detail: `run lookup failed: ${(err as Error).message}` }],
+        hint,
+      };
     }
   }
 

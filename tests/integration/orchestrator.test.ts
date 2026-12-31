@@ -398,6 +398,21 @@ describe("duplicate launches", () => {
   test("a launch intent stays open while Archon cannot be searched, so nothing relaunches", async () => {
     const h = harness();
     const id = createItem(h, "Unconfirmed task");
+    const created = await h.app.archon.createConversation("cb-demo-api");
+    h.app.queue.lifecycle(
+      { type: "conversation", itemId: id, conversationId: created.conversationId },
+      ORCHESTRATOR,
+    );
+    const template = structuredClone(h.archon.runs[0]);
+    if (!template) throw new Error("fixture missing");
+    h.archon.runs.push({
+      ...template,
+      id: "run-in-conversation",
+      conversation_id: created.id,
+      status: "failed",
+      user_message: `x\n\nmission-control-item: ${id}`,
+    });
+    h.archon.actions.length = 0;
     beginIntent(h.app.db, "launch", { itemId: id }, {}, ORCHESTRATOR, h.now());
     h.advance(11 * 60_000);
     const search = h.app.archon.dashboardRuns.bind(h.app.archon);
@@ -412,6 +427,11 @@ describe("duplicate launches", () => {
     const titles = listDecisions(h.app.db, { status: "open" }).map((d) => d.title);
     expect(titles.filter((t) => t.includes("cannot be confirmed"))).toHaveLength(1);
     expect(titles.some((t) => t.includes("was not confirmed"))).toBe(false);
+    const [raised] = listDecisions(h.app.db, { status: "open" }).filter((d) =>
+      d.title.includes("cannot be confirmed"),
+    );
+    expect(raised?.evidence[0]?.url).toEndWith("/workflows/runs/run-in-conversation");
+    expect(raised?.why).toContain("Check the linked Archon run.");
 
     h.app.archon.dashboardRuns = search;
     await h.app.orchestrator.tick();
@@ -422,6 +442,51 @@ describe("duplicate launches", () => {
     expect(unconfirmable?.resolution).toBe("Archon's search answers again");
     const reopened = listDecisions(h.app.db, { status: "open" }).map((d) => d.title);
     expect(reopened.some((t) => t.includes("was not confirmed"))).toBe(true);
+  });
+
+  test("an unconfirmable launch without a conversation names no conversation", async () => {
+    const h = harness();
+    const id = createItem(h, "Never reached Archon");
+    beginIntent(h.app.db, "launch", { itemId: id }, {}, ORCHESTRATOR, h.now());
+    h.advance(11 * 60_000);
+    const search = h.app.archon.dashboardRuns.bind(h.app.archon);
+    h.app.archon.dashboardRuns = (opts) =>
+      opts?.search ? Promise.reject(new Error("synthetic timeout")) : search(opts);
+    await h.app.orchestrator.tick();
+    const [raised] = listDecisions(h.app.db, { status: "open" }).filter((d) =>
+      d.title.includes("cannot be confirmed"),
+    );
+    expect(raised?.why).not.toContain("Archon conversation");
+    expect(raised?.evidence).toEqual([]);
+  });
+
+  test("a lost launch links the run Archon lists in its conversation", async () => {
+    const h = harness();
+    const id = createItem(h, "Finished elsewhere");
+    const created = await h.app.archon.createConversation("cb-demo-api");
+    h.app.queue.lifecycle(
+      { type: "conversation", itemId: id, conversationId: created.conversationId },
+      ORCHESTRATOR,
+    );
+    const template = structuredClone(h.archon.runs[0]);
+    if (!template) throw new Error("fixture missing");
+    h.archon.runs.push({
+      ...template,
+      id: "run-already-failed",
+      conversation_id: created.id,
+      status: "failed",
+      user_message: `x\n\nmission-control-item: ${id}`,
+    });
+    beginIntent(h.app.db, "launch", { itemId: id }, {}, ORCHESTRATOR, h.now());
+    h.advance(11 * 60_000);
+    await h.app.orchestrator.tick();
+    const [lost] = listDecisions(h.app.db, { status: "open" }).filter((d) =>
+      d.title.includes("was not confirmed"),
+    );
+    expect(lost?.evidence[0]).toMatchObject({
+      label: "Archon run run-already-failed",
+      url: expect.stringMatching(/\/workflows\/runs\/run-already-failed$/),
+    });
   });
 });
 

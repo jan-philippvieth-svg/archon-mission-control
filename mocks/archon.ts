@@ -124,6 +124,21 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
     });
   });
 
+  app.get("/api/conversations/:id", (c) => {
+    const id = c.req.param("id");
+    if (!conversations.has(id)) return c.json({ error: "Conversation not found" }, 404);
+    return c.json({ id: `db-${id}`, platform_conversation_id: id });
+  });
+
+  app.get("/api/workflows/runs", (c) => {
+    const conversationId = c.req.query("conversationId");
+    return c.json({
+      runs: state.runs
+        .filter((r) => !conversationId || r.conversation_id === conversationId)
+        .map(({ nodes: _nodes, ...r }) => r),
+    });
+  });
+
   app.get("/api/workflows/runs/:runId", (c) => {
     const run = find(c.req.param("runId"));
     if (!run) return c.json({ error: "Workflow run not found" }, 404);

@@ -11,6 +11,8 @@ export type OperationId =
   | "attention"
   | "workflows"
   | "artifacts"
+  | "conversation"
+  | "conversationRuns"
   | "createConversation"
   | "launch"
   | "resume"
@@ -71,6 +73,20 @@ export const REQUIRED_OPERATIONS: readonly Operation[] = [
     path: "/api/runs/{runId}/artifacts",
     kind: "read",
     purpose: "run artifacts and reports",
+  },
+  {
+    id: "conversation",
+    method: "GET",
+    path: "/api/conversations/{id}",
+    kind: "read",
+    purpose: "conversation database id for the run lookup",
+  },
+  {
+    id: "conversationRuns",
+    method: "GET",
+    path: "/api/workflows/runs",
+    kind: "read",
+    purpose: "runs of a conversation, to link a launch",
   },
   {
     id: "createConversation",

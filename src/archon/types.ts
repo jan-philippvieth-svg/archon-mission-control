@@ -117,6 +117,19 @@ export const createConversationSchema = z.looseObject({
   id: z.string(),
 });
 
+export const conversationSchema = z.looseObject({ id: z.string() });
+
+export const conversationRunsSchema = z.looseObject({
+  runs: z.array(
+    z.looseObject({
+      id: z.string(),
+      status: z.string(),
+      user_message: z.string().nullable().optional(),
+      started_at: z.string().nullable().optional(),
+    }),
+  ),
+});
+
 export const actionResultSchema = z.looseObject({
   success: z.boolean().optional(),
   accepted: z.boolean().optional(),

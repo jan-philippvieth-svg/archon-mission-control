@@ -5,6 +5,8 @@ import {
   artifactsSchema,
   attentionSchema,
   codebaseSchema,
+  conversationRunsSchema,
+  conversationSchema,
   createConversationSchema,
   dashboardRunsSchema,
   healthSchema,
@@ -137,6 +139,24 @@ export class ArchonClient {
 
   artifacts(runId: string) {
     return this.request("GET", `/api/runs/${encodeURIComponent(runId)}/artifacts`, artifactsSchema);
+  }
+
+  /** Takes the platform conversation id; the answer carries Archon's database id. */
+  conversation(platformId: string) {
+    return this.request(
+      "GET",
+      `/api/conversations/${encodeURIComponent(platformId)}`,
+      conversationSchema,
+    );
+  }
+
+  /** Runs whose `conversation_id` is this database id. */
+  conversationRuns(conversationDbId: string) {
+    return this.request(
+      "GET",
+      `/api/workflows/runs?conversationId=${encodeURIComponent(conversationDbId)}&limit=50`,
+      conversationRunsSchema,
+    );
   }
 
   createConversation(codebaseId: string) {
