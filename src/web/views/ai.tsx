@@ -224,10 +224,17 @@ function detailOf(e: AuditEntry): Record<string, unknown> {
   return json<Record<string, unknown>>(e.detail, {});
 }
 
-/** Assistant calls are audited as `ai:<connection id>`; operators know connections by name. */
-function who(e: AuditEntry, names: Map<string, string>): string {
-  const name = e.actor.startsWith("ai:") ? names.get(e.actor.slice(3)) : undefined;
-  return name ?? e.actor;
+function ConnectionLink(props: { id: string; name: string }) {
+  return <a href={`/ai/connections/${encodeURIComponent(props.id)}`}>{props.name}</a>;
+}
+
+/** Assistant calls are audited as `ai:<connection id>`; operators know connections by name, which need not be unique. */
+function Who(props: { e: AuditEntry; names: Map<string, string> }) {
+  const { actor } = props.e;
+  const id = actor.startsWith("ai:") ? actor.slice(3) : undefined;
+  const name = id === undefined ? undefined : props.names.get(id);
+  if (id === undefined || name === undefined) return <>{actor}</>;
+  return <ConnectionLink id={id} name={name} />;
 }
 
 /** Connection actions target the connection itself; show it the way the connection list does. */
@@ -236,7 +243,7 @@ function Target(props: { e: AuditEntry; names: Map<string, string> }) {
   if (target === null) return <></>;
   const name = action.startsWith("ai.connection.") ? props.names.get(target) : undefined;
   if (name === undefined) return <>{target}</>;
-  return <a href={`/ai/connections/${encodeURIComponent(target)}`}>{name}</a>;
+  return <ConnectionLink id={target} name={name} />;
 }
 
 function RecentCalls(props: { calls: AuditEntry[]; names: Map<string, string> }) {
@@ -263,7 +270,9 @@ function RecentCalls(props: { calls: AuditEntry[]; names: Map<string, string> })
                 <td>
                   <When at={e.at} />
                 </td>
-                <td>{who(e, props.names)}</td>
+                <td>
+                  <Who e={e} names={props.names} />
+                </td>
                 <td>
                   <code>{e.action}</code>
                 </td>

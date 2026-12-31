@@ -680,9 +680,9 @@ describe("AI integrations view", () => {
     expect(view).toContain("ai.tool.list_projects");
     expect(view).toContain("dashboard-test");
     expect(view).not.toContain(`ai:${connection.id}`);
-    expect(view).toContain(
-      `<a href="/ai/connections/${encodeURIComponent(connection.id)}">${connection.name}</a>`,
-    );
+    const link = `<a href="/ai/connections/${encodeURIComponent(connection.id)}">${connection.name}</a>`;
+    expect(view).toContain(link);
+    expect(view).toContain(`<td>${link}</td><td><code>ai.tool.list_projects</code>`);
     expect(view).not.toContain(`<td>${connection.id}</td>`);
     const revoked = await (await ops.get(`/ai/connections/${connection.id}`)).text();
     expect(revoked).not.toContain("Test connection");
