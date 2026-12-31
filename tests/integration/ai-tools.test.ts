@@ -224,8 +224,17 @@ describe("read tools", () => {
     const own = create(h, "synthetic api item");
     create(h, "synthetic web item", "cb-demo-web");
     const { connection } = connect(h, { scopes: ["cb-demo-api"] });
-    const out = await service.call(connection.id, "get_capacity", {}, "read-api");
-    const data = envelopeOf(CONTRACTS.get_capacity, out.envelope).data;
+    const capacity = async () =>
+      envelopeOf(
+        CONTRACTS.get_capacity,
+        (await service.call(connection.id, "get_capacity", {}, "read-api")).envelope,
+      ).data;
+    const unattributed = await capacity();
+    expect(unattributed.items[0]?.demand.ai).toEqual([
+      { windowId: "five-hour", percent: 8, basis: "estimate (config, medium)" },
+    ]);
+    h.app.db.query("UPDATE runs SET item_id = ? WHERE tokens_in IS NOT NULL").run(own);
+    const data = await capacity();
     expect(data.strategy.mode).toBe("conservative");
     expect(data.aiWindows).toMatchObject([
       { id: "five-hour", source: "unknown", freshness: "none", status: "unknown" },
@@ -235,7 +244,13 @@ describe("read tools", () => {
       verdict: "wait",
       limit: { text: "5-hour window usage unknown (no fresh reading)" },
       demand: {
-        ai: [{ windowId: "five-hour", percent: 9.2, basis: "scaled from measured tokens (1 run)" }],
+        ai: [
+          {
+            windowId: "five-hour",
+            percent: 9.2,
+            basis: "scaled from measured medium tokens (1 run)",
+          },
+        ],
       },
     });
     expect(JSON.stringify(data)).not.toContain("synthetic web item");
