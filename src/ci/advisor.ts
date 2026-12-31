@@ -24,9 +24,9 @@ export const ADVICE_KINDS: Record<
   "missing-concurrency": {
     title: "No concurrency group: superseded runs keep running",
     saving: "Runs of commits that were already replaced stop early",
-    risk: "Group by pull request or ref, never across the default branch's commits, or a commit that must be verified on its own is cancelled.",
+    risk: "Group pull-request runs by pull request and give every other run its own group (for example its run id): GitHub cancels a pending run whenever a newer one queues in the same group, so a ref group on the default branch drops the CI of queued commits.",
     keepsChecks:
-      "Only superseded runs of the same pull request or ref are cancelled; the newest commit runs every check.",
+      "Only superseded runs of the same pull request are cancelled; the newest commit runs every check, and every default-branch commit keeps its run.",
   },
   "docs-only-trigger": {
     title: "Documentation-only changes run the full workflow",
