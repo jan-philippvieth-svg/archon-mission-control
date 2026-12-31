@@ -129,5 +129,26 @@ state tables (a write path), dynamic client registration and client ID metadata 
 anonymous registration surface, and new egress), and editable connections (revoke and recreate
 instead, so a live credential never gains reach).
 
+**D16 — Public HTTPS is a prepared, optional overlay; scheme trust is an explicit allowlist.**
+Hosted assistants need a public `https` address. `compose.https.yaml` packages the TLS reverse
+proxy that remote exposure already required (D15): Caddy, in Mission Control's network namespace,
+forwarding only `/mcp` and the OAuth endpoints, with the consent sign-in behind Basic auth. It
+serves nothing of its own, so it is not the AI sidecar D15 rejects, and D13's host-health rule is
+untouched. The deploy scripts add it only with `AMC_HTTPS_OVERLAY=on`; its ports stay on loopback
+until the operator changes `AMC_HTTPS_PUBLISH_ADDRESS`; `amc expose-check` verifies the setup
+offline and, with `--url`, by GET probes. Forwarded headers are believed only from
+`server.trustedProxies` and decide only the session cookie's `Secure` flag and `__Host-` name, not
+addresses, hosts or identity (identity stays with `auth.proxy.trustedCidrs`). Rate limits stay in
+the application. Rejected: edge rate limiting through a custom Caddy build (a plugin, a build
+pipeline and a supply-chain surface for an off-by-default feature), a separate compose network
+with a fixed subnet (an address the private-marker rule forbids, or one that cannot be
+allowlisted), and a `server.publicUrl` next to `ai.http.publicUrl` (two keys that could disagree).
+
+**PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
+GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or
+every ten minutes); classification runs at read time for the view and `get_pr_hygiene`. The
+suggested `gh`/`git` commands are built only from PR numbers, hex SHAs and the configured
+repository; the write allowlist is unchanged.
+
 The recommended priority is computed by Mission Control from traceable Archon, GitHub and operator
 inputs and labelled as such; Archon has no priority API.

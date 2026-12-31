@@ -38,3 +38,4 @@ the image (Debian packages, Bun, npm packages) with its declared license.
 | syft (`anchore/syft`)                          | v1.58.0               | Apache-2.0                                                    | CI SBOM of the image                                                    |
 | ShellCheck (`koalaman/shellcheck`)             | v0.12.0               | GPL-3.0                                                       | CI lint of the shell scripts; not distributed                           |
 | BusyBox (`busybox`)                            | 1.37                  | GPL-2.0                                                       | CI test of the deploy scripts under ash; not distributed                |
+| Caddy (`caddy` image)                          | 2.11.9                | Apache-2.0                                                    | optional HTTPS overlay (`compose.https.yaml`); not in the image         |
