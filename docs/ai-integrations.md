@@ -93,7 +93,8 @@ amc connection revoke <id>
 
 `create` prints the token — or, with `--auth oauth --redirect-uri URI`, the client ID and client
 secret — **once** on standard output and nothing else there; Mission Control stores only its hash.
-`--expires` defaults to 30 days. In `token` and `proxy` sign-in mode, `--as <operator>` names the
+`--scope` takes a codebase id or a project name (case-insensitive); a value that matches no
+project you can see, or more than one, is refused. `--expires` defaults to 30 days. In `token` and `proxy` sign-in mode, `--as <operator>` names the
 operator the command acts for; in `token` mode it must be a configured operator who sees every
 chosen project. `test` makes the same two calls as **Test connection**, audited with path
 `cli-test`. Exit codes: 0 ok, 1 refused or failed, 2 usage or configuration error.

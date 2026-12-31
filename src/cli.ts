@@ -11,6 +11,7 @@ import {
   getConnection,
   listConnections,
   manageableBy,
+  resolveScopes,
   revokeConnection,
 } from "./ai/connections.ts";
 import { serveMcpStdio } from "./ai/mcp.ts";
@@ -156,6 +157,7 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
       );
     const user = operatorFor(config, v.as as string | undefined);
     const model = new ReadModel(app, user);
+    const visible = config.projects.filter((p) => model.canSee(p.codebaseId));
     const { connection, secret } = createConnection(
       db,
       config,
@@ -164,13 +166,13 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
         clientType: v.client,
         transport: v.transport,
         auth: v.auth ?? "token",
-        scopes: v.scope ?? [],
+        scopes: resolveScopes(v.scope ?? [], visible),
         expiresInDays: v.expires ?? Math.min(30, config.ai.maxConnectionDays),
         redirectUris: v["redirect-uri"] ?? [],
       },
       {
         actor: operatorActor(user),
-        visibleProjects: config.projects.map((p) => p.codebaseId).filter((id) => model.canSee(id)),
+        visibleProjects: visible.map((p) => p.codebaseId),
       },
       now,
     );
