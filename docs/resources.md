@@ -26,7 +26,10 @@ because Archon does not report host usage per run. The forecast is shown per ite
 reports show the actuals.
 
 **Phases.** An item whose PR waits on external CI with no Archon step running locally holds only a
-light slot, leaving capacity for other work.
+light slot, leaving capacity for other work. It waits on external CI while its PR has checks that
+have not completed, or while its PR head has unverified CI in the blocked verification queue
+(GitHub refused the jobs); blocked CI never counts as passed. An item whose dependency is done but
+whose dependency's branch has unverified CI waits too.
 
 **Aging.** Waiting items gain `agingPerHour` up to `agingMax`. An item at the maximum that is
 blocked only by capacity reserves it, so lower-priority work cannot starve it.

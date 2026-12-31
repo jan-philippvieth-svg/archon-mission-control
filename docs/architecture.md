@@ -11,11 +11,12 @@ workflow run.
                 ▼
    queue ◄──► orchestrator ──► ArchonClient ──► Archon HTTP API
      │            │   ▲
-     │            │   └── poller ──► GitHubClient ──► GitHub API
+     │            │   ├── poller ──► GitHubClient ──► GitHub API
+     │            │   └── CI monitor (reads only) ──► GitHubClient
      │            ▼
      │        scheduler (admission) ◄── health monitor ◄── /proc, cgroup
      ▼
-   SQLite (dataDir/mission-control.db): queue, events, audit, intents, snapshots, decisions, reports
+   SQLite (dataDir/mission-control.db): queue, events, audit, intents, snapshots, decisions, reports, CI ledger
 ```
 
 | Module             | Responsibility                                                                                           |
@@ -24,6 +25,7 @@ workflow run.
 | `src/store`        | SQLite with numbered migrations; append-only `queue_events` and `audit_log`                              |
 | `src/archon`       | typed client for the operations in [compatibility](compatibility.md); compatibility probe                |
 | `src/github`       | read client plus a write allowlist; Draft rules                                                          |
+| `src/ci`           | CI usage, blocked-verification ledger, probe and replay plan, efficiency advisor — reads only            |
 | `src/queue`        | the single backlog: every change is a command that writes an event and the projection in one transaction |
 | `src/scheduler`    | estimates, conflicts and admission (slots, host measurements, budgets)                                   |
 | `src/orchestrator` | tick loop with a lease, intents, failure policy, decisions, completion reports                           |
@@ -77,6 +79,13 @@ JavaScript. Charts are inline SVG.
 sample size and reads "no data" when nothing was measured. Reported cost (Archon run metadata
 `total_cost_usd`, the provider's API-equivalent figure) is never mixed with billed cost, which comes
 only from `billing.monthlyUsd`. No productivity or time-saved claims.
+
+**D12 — CI verification is observed, never triggered.** Mission Control reads GitHub Actions and
+never dispatches, re-runs or cancels a run; the write allowlist stays as in D7. A commit counts as
+verified only when a run of the same workflow passed on that exact SHA. A job GitHub refused
+(billing, quota, rate limit, outage, recognised from its annotations) leaves the SHA UNVERIFIED in
+the ledger (migration 2), and blocked CI is never shown or scheduled as passed. Recovery is a
+replay plan the operator runs; costly or manual steps need a recorded confirmation first.
 
 **D11 — Public-repository hygiene.** gitleaks over the full history, a private-marker check
 (e-mail addresses, workspace and home paths, routable IPs, unknown hosts, hashed denylist), and a

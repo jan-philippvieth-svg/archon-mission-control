@@ -50,10 +50,70 @@ Mission Control escalates only what its policy cannot decide:
 | failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve                                                                                                                              |
 | owner died / stale run                                                                           | back up uncommitted work, abandon, then requeue to adopt                                                                                                                                          |
 | launch cannot be confirmed (Archon's search keeps failing)                                       | open the linked Archon run (found through the item's conversation; the evidence says when Archon lists none); the decision closes once the search answers, and the item stays reserved until then |
+| GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage)                 | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                  |
+| Actions usage threshold reached or forecast (`ci-budget`)                                        | raise the limit, reduce CI usage (see the advisor), or resolve with a note; each threshold fires once per billing period                                                                          |
 | budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                                                                                                                  |
 
 Automatic actions (for example resuming a failed publish step once) are documented on the
 Decisions page with what, why and evidence links.
+
+## CI budgets and blocked verification
+
+The **CI & limits** view (developer role; confirmations need the operator role) watches GitHub
+Actions for every configured repository. Mission Control only reads GitHub Actions: it never
+dispatches, re-runs or cancels a run.
+
+**What is read, and when it is unavailable.** Every refresh interval (`ci.refreshMinutes`) it
+reads the repository's visibility, its active workflows and their files, the runs of the current
+billing period with their jobs (each run once, at most 20 per refresh), and the owner's
+GitHub-reported Actions usage and budgets. A read the token is not allowed, or an endpoint GitHub
+does not offer, shows as "unavailable" with GitHub's answer; nothing is estimated in its place.
+Usage is shown only to users who see every project of that owner, because GitHub's usage report
+names repositories.
+
+**Public and private repositories.** Standard GitHub-hosted runners are free on public
+repositories, so their jobs count 0 billable minutes; larger runners always count, self-hosted
+runners never do. Private repositories count every GitHub-hosted job, rounded up to whole
+minutes. No per-OS multiplier is applied.
+
+**Period, forecast and alerts.** The billing period starts on `ci.accounts.<owner>.resetDay`
+(default the 1st) and the view shows its reset date. The forecast per workflow is billable
+minutes so far ÷ elapsed days × days in the period, with its sample; it shows "no data" in the
+first day. When GitHub-reported minutes or net spend, or the forecast, reach a percentage in
+`ci.alertPercent` of the operator-entered included minutes or budget, a `ci-budget` decision is
+raised once per threshold and period.
+
+**Blocked verification queue.** When GitHub refuses a job (the job's annotation names billing,
+a quota, a rate limit or an outage) or a run stays queued longer than `ci.queuedOutageMinutes`,
+the ledger records one entry per repository, head SHA and workflow: the reason and GitHub's
+message, when GitHub first refused it, the pending jobs, the workflow's dispatch inputs, the
+blocked run and the local evidence (the latest completion report Mission Control wrote for an
+item on that branch). The entry is **UNVERIFIED** until a run of the same workflow passes on that
+exact SHA (**verified**). A run that executes and fails marks it **failed**; when the pull
+request's head moves or it closes, the entry is **superseded** and never counts as passed. Every
+change is in the CI history and the audit log. While an entry is unverified, the pull request's
+checks show "blocked" instead of passed, a paused item stays in `waiting_external_ci`, and items
+depending on it wait.
+
+**Probe.** For each repository with unverified entries, the probe reads what happened since the
+first block: a later run whose jobs started means `available`, a later refused run means
+`blocked`, and a passed period reset with no run since means `unknown`.
+
+**Replay plan.** One step per unverified SHA and workflow: per stack of pull requests, the top
+first, then the rest from the bottom up. Identical SHAs, SHAs already verified for that workflow,
+superseded and failed entries are skipped with the reason. Each step has a link and a
+`gh run rerun <run> --failed --repo <repo>` command that re-runs the refused jobs on the same SHA.
+A step that uses billed minutes (private repository or larger runners) or a manually dispatched
+workflow shows its command only after an operator confirms it ("Confirm this step"); the
+confirmation is audited. When the probe is not `available`, run step 1 alone first. You run the
+commands; Mission Control then reads the results and verifies each SHA.
+
+**Efficiency advisor.** Read-only recommendations from the workflow files and run history:
+duplicate push/pull_request triggers, missing concurrency groups, workflows run for
+documentation-only changes, dependency installs without a cache, heavy jobs on every commit, and
+the same commit running a workflow more than once. Each recommendation states its saving, its
+quality or security risk, and how every required check keeps reporting; none removes a job or a
+check.
 
 ## Recovery runbook
 

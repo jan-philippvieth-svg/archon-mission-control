@@ -19,8 +19,8 @@ and `business`). Users see only their realms; all reads — pages, JSON, metrics
 are filtered on the server, and actions on items, runs or decisions of another realm are refused.
 
 **GitHub.** Read-only token by default; a separate write token only for explicitly enabled
-actions; a write allowlist without merge, ready-for-review, releases, deployments or workflow
-dispatch ([github-auth](github-auth.md)).
+actions; a write allowlist without merge, ready-for-review, releases, deployments, workflow
+dispatch, re-runs or run cancellation ([github-auth](github-auth.md)).
 
 **Never:** merge, mark a PR ready, publish, deploy, answer a gate, bypass a check, or restart or
 reconfigure a host. Draft rules keep governed PRs as Drafts and rewrite closing keywords to

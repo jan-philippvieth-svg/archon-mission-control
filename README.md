@@ -24,11 +24,13 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
 - **Autonomy is disabled by default.** It never merges, marks a PR ready, publishes, deploys,
   answers gates, or restarts a host.
 
-| Overview                                                      | Backlog                                                      |
-| ------------------------------------------------------------- | ------------------------------------------------------------ |
-| ![Overview](docs/screenshots/overview-desktop-1920x1080.png)  | ![Backlog](docs/screenshots/backlog-desktop-1920x1080.png)   |
-| **Host health**                                               | **Operator**                                                 |
-| ![Host health](docs/screenshots/health-desktop-1920x1080.png) | ![Operator](docs/screenshots/operator-desktop-1920x1080.png) |
+| Overview                                                      | Backlog                                                        |
+| ------------------------------------------------------------- | -------------------------------------------------------------- |
+| ![Overview](docs/screenshots/overview-desktop-1920x1080.png)  | ![Backlog](docs/screenshots/backlog-desktop-1920x1080.png)     |
+| **Host health**                                               | **Operator**                                                   |
+| ![Host health](docs/screenshots/health-desktop-1920x1080.png) | ![Operator](docs/screenshots/operator-desktop-1920x1080.png)   |
+| **CI & limits**                                               | **CI & limits (mobile)**                                       |
+| ![CI & limits](docs/screenshots/ci-desktop-1920x1080.png)     | ![CI & limits, mobile](docs/screenshots/ci-mobile-390x844.png) |
 
 Screenshots show the built-in demo on **synthetic data** (mock Archon, mock GitHub, simulated host
 metrics). CI captures every view at 1920×1080 and 390×844 as the `screenshots` artifact.
@@ -59,23 +61,23 @@ Start read-only: autonomy stays off until you enable it in the Operator view.
 
 ## Documentation
 
-| Topic                                                     |                                                            |
-| --------------------------------------------------------- | ---------------------------------------------------------- |
-| [Architecture](docs/architecture.md)                      | components, data flow, design decisions                    |
-| [Requirements](docs/requirements.md)                      | what is covered and how it is verified                     |
-| [Compatibility](docs/compatibility.md)                    | Archon versions, interfaces used, GitHub                   |
-| [Local install](docs/install-local.md)                    | Bun on the Archon host                                     |
-| [Linux server deployment](docs/deploy-linux.md)           | Docker Compose and systemd                                 |
-| [Connecting Archon](docs/connect-archon.md)               | URLs, authentication, projects                             |
-| [GitHub authentication](docs/github-auth.md)              | least privilege, fine-grained tokens, the `workflow` scope |
-| [Configuration](docs/configuration.md)                    | every setting and environment variable                     |
-| [User manual](docs/user-manual.md)                        | reading the views                                          |
-| [Operator manual](docs/operator-manual.md)                | modes, backlog, decisions, emergency stop, runbook         |
-| [Resources](docs/resources.md)                            | admission control, enforced vs advisory limits             |
-| [Backup, restore, updates](docs/backup-restore-update.md) |                                                            |
-| [Security](docs/security.md)                              | security concept                                           |
-| [Troubleshooting](docs/troubleshooting.md)                | zombies and PID exhaustion, `workflow` scope, `/tmp`       |
-| [Licenses](docs/licenses.md)                              | dependencies, image and CI tools                           |
+| Topic                                                     |                                                                                              |
+| --------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| [Architecture](docs/architecture.md)                      | components, data flow, design decisions                                                      |
+| [Requirements](docs/requirements.md)                      | what is covered and how it is verified                                                       |
+| [Compatibility](docs/compatibility.md)                    | Archon versions, interfaces used, GitHub                                                     |
+| [Local install](docs/install-local.md)                    | Bun on the Archon host                                                                       |
+| [Linux server deployment](docs/deploy-linux.md)           | Docker Compose and systemd                                                                   |
+| [Connecting Archon](docs/connect-archon.md)               | URLs, authentication, projects                                                               |
+| [GitHub authentication](docs/github-auth.md)              | least privilege, fine-grained tokens, the `workflow` scope                                   |
+| [Configuration](docs/configuration.md)                    | every setting and environment variable                                                       |
+| [User manual](docs/user-manual.md)                        | reading the views                                                                            |
+| [Operator manual](docs/operator-manual.md)                | modes, backlog, decisions, CI budgets and blocked verification, emergency stop, runbook      |
+| [Resources](docs/resources.md)                            | admission control, enforced vs advisory limits                                               |
+| [Backup, restore, updates](docs/backup-restore-update.md) |                                                                                              |
+| [Security](docs/security.md)                              | security concept                                                                             |
+| [Troubleshooting](docs/troubleshooting.md)                | zombies and PID exhaustion, `workflow` scope, `/tmp`, jobs refused for billing, quota resets |
+| [Licenses](docs/licenses.md)                              | dependencies, image and CI tools                                                             |
 
 ## Development
 

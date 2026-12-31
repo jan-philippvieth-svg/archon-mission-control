@@ -49,12 +49,56 @@ writable layer and disappears with it.
 volume and makes the root file system read-only. Check Archon's own data and worktree paths the
 same way before recreating its container.
 
+## Jobs refused for billing
+
+**Symptom:** a pull request's checks fail within seconds, the CI & limits view lists the commit
+as UNVERIFIED with reason `billing`, and a `ci-blocked` decision is open. The job's annotation
+reads:
+
+```
+The job was not started because recent account payments have failed or your spending limit needs to be increased. Please check the 'Billing & plans' section in your settings
+```
+
+(older wording: "…because the spending limit for Actions and Packages has been exceeded").
+
+**Cause:** GitHub did not run the job. Nothing was tested, so Mission Control does not count the
+check as passed, keeps the item in `waiting_external_ci`, and holds back items that depend on it.
+
+**Fix:**
+
+1. Fix the payment method or raise the Actions spending limit or budget in the account's
+   GitHub billing settings (an organization owner or billing manager can).
+2. Watch the probe line of the replay plan in CI & limits. It turns `available` once a later
+   run in the repository starts its jobs.
+3. Run the replay plan's steps in order, stack tops first; for billed or manually dispatched
+   workflows confirm each step first, then run the shown `gh run rerun … --failed` command (or
+   use "Re-run failed jobs" on the linked run page). GitHub only re-runs a run within 30 days;
+   after that, push or dispatch on the branch instead.
+4. Mission Control reads the result: a pass on the exact SHA verifies the entry, a real failure
+   marks it failed, and the decision closes once no entry with that reason is left.
+
+Mission Control never starts, re-runs or cancels a run itself.
+
+## Quota resets and rate limits
+
+- **Included minutes reset** at the start of each billing period. CI & limits shows the period
+  and its reset date; set `ci.accounts.<owner>.resetDay` when the account does not reset on the
+  1st. A reset alone does not prove GitHub runs jobs again: the probe says `unknown` until a run
+  starts, so run step 1 of the replay plan alone first.
+- **Forecasts** are measured minutes so far ÷ elapsed days × days in the period. They show "no
+  data" during the first day of a period.
+- **GitHub API rate limit:** the view shows the remaining requests and the reset time. When
+  fewer than 5% (at least 50) are left, the report notes "CI reads deferred" and the usage,
+  history and advisor reads wait; blocked SHAs keep being checked. A rate-limited answer stops
+  the tick's remaining CI reads, and entries stay UNVERIFIED until GitHub answers again.
+
 ## Other
 
-| Symptom                                     | Check                                                                                                                                |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
-| "Unavailable — Archon …"                    | `archon.baseUrl` from inside the Mission Control container; Archon auth settings                                                     |
-| actions disabled, "untested version"        | acknowledge the version in the Operator view after reading [compatibility](compatibility.md)                                         |
-| GitHub blocks stale                         | token permissions and rate limits; the error is shown next to the block                                                              |
-| health panel "unreadable"                   | PID namespace and cgroup mount ([deploy-linux](deploy-linux.md#seeing-archons-processes)); admission refuses starts while unreadable |
-| start refused: "auth.mode local … loopback" | use `token` or `proxy` when listening on another address                                                                             |
+| Symptom                                     | Check                                                                                                                                                                           |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Unavailable — Archon …"                    | `archon.baseUrl` from inside the Mission Control container; Archon auth settings                                                                                                |
+| actions disabled, "untested version"        | acknowledge the version in the Operator view after reading [compatibility](compatibility.md)                                                                                    |
+| GitHub blocks stale                         | token permissions and rate limits; the error is shown next to the block                                                                                                         |
+| CI usage "unavailable: … 404/403/410"       | the token cannot read billing usage, or the account is not on the enhanced billing platform ([github-auth](github-auth.md#billing-usage-optional)); measured minutes still work |
+| health panel "unreadable"                   | PID namespace and cgroup mount ([deploy-linux](deploy-linux.md#seeing-archons-processes)); admission refuses starts while unreadable                                            |
+| start refused: "auth.mode local … loopback" | use `token` or `proxy` when listening on another address                                                                                                                        |

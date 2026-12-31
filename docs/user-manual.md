@@ -27,6 +27,11 @@ the Operator view and every action). You only ever see projects in your realms.
 - **Developer** — all runs with current step, last activity, cost and tokens; failures; PRs with
   CI and recent commits; completion reports with artifacts; recovery history (resume, abandon,
   adopt).
+- **CI & limits** — GitHub Actions usage and budgets against the operator-entered limits, the
+  billing period and its reset, measured and billable minutes and forecasts per workflow (public
+  repositories run standard runners for free), the blocked verification queue, the replay plan
+  with its probe, the CI efficiency advisor, and the CI history. Usage that the token cannot read
+  shows as unavailable. See the [operator manual](operator-manual.md#ci-budgets-and-blocked-verification).
 - **Run page** — steps with progress, events, artifacts and decisions, read live from Archon.
 - **Completion report** — outcome, runtime, cost, attempts, interventions, and every decision
   Mission Control took on its own with what, why and evidence.

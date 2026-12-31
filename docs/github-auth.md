@@ -10,17 +10,30 @@ database, logs, audit history or pages.
 Create a [fine-grained personal access token](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens)
 limited to the repositories you configure, with **Read-only** access to:
 
-| Permission       | Used for                |
-| ---------------- | ----------------------- |
-| Metadata         | required by GitHub      |
-| Contents         | recent commits          |
-| Pull requests    | open PRs, Draft state   |
-| Issues           | open issues, milestones |
-| Actions / Checks | check runs of PR heads  |
-| Commit statuses  | CI state                |
+| Permission      | Used for                                                                   |
+| --------------- | -------------------------------------------------------------------------- |
+| Metadata        | required by GitHub                                                         |
+| Contents        | recent commits                                                             |
+| Pull requests   | open PRs, Draft state                                                      |
+| Issues          | open issues, milestones                                                    |
+| Actions         | workflows, workflow runs and jobs (CI & limits)                            |
+| Checks          | check runs of PR heads, and the annotations that say why a job was refused |
+| Contents        | recent commits, and the workflow files the CI advisor reads                |
+| Commit statuses | CI state                                                                   |
 
 That is all monitoring needs. Without any token the dashboard simply shows GitHub data as
 unavailable.
+
+### Billing usage (optional)
+
+The CI & limits view reads Actions usage from GitHub's enhanced billing platform
+(`/organizations/{org}/settings/billing/usage` or `/users/{user}/settings/billing/usage`) and,
+for organizations, budgets (`/organizations/{org}/settings/billing/budgets`). These need
+account-level permissions a repository-scoped token usually lacks; see
+[GitHub's billing API documentation](https://docs.github.com/rest/billing/enhanced-billing) for
+the permission each endpoint requires. Without it the view shows usage as "unavailable" with
+GitHub's answer, and everything else (blocked-run detection, measured minutes, forecasts) still
+works from the Actions read access above. GitHub offers no budget read for personal accounts.
 
 ## Optional write token
 
@@ -34,8 +47,8 @@ Only needed when you enable one of these in `actions`:
 
 Without a write token these situations become operator decisions instead. The client holds an
 allowlist of exactly three write calls (PR body update, issue creation, the
-`convertPullRequestToDraft` mutation); merge, mark ready, releases, deployments and workflow
-dispatch are not implemented, and a test enforces that.
+`convertPullRequestToDraft` mutation); merge, mark ready, releases, deployments, workflow
+dispatch, re-runs and run cancellation are not implemented, and a test enforces that.
 
 ## The `workflow` scope
 
