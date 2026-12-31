@@ -142,9 +142,10 @@ certificates in the `amc-caddy-data` volume and retries on its own.
 PR hygiene compares each open PR's head with its base and default branch tips through GitHub's
 compare API, at most every ten minutes while the heads stay unchanged. "Not evaluated yet" clears
 with the next refresh. "Ancestry unavailable" carries GitHub's answer: a head in a deleted fork,
-a token without Contents read access, or the rate limit. Those PRs are then classified only by
-checks and age, never recommended for closing. "Inconclusive" means GitHub listed only part of a
-very long commit list.
+a token without Contents read access, or the rate limit. A failed refresh is retried after ten
+minutes. Those PRs are never recommended for closing: they are classified by checks and age, else
+as "unverified" with "review: ancestry unavailable". "Inconclusive" means GitHub listed only part
+of a very long commit list.
 
 ## Other
 

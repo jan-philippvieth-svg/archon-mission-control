@@ -108,6 +108,11 @@ function seedCi(): void {
     head,
     base: { ref: base.head.ref },
   });
+  const graph = github.graph.get("demo-org/demo-api");
+  if (graph) {
+    graph.branches[base.head.ref] = base.head.sha;
+    graph.parents[head.sha] = [base.head.sha];
+  }
   github.ci.addRun({
     repo: "demo-org/demo-api",
     sha: head.sha,

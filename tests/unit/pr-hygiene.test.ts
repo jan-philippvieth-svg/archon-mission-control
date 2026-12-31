@@ -77,11 +77,17 @@ function ancestry(
   };
 }
 
-function classify(pulls: PullWithChecks[], a: AncestrySnapshot | null, blocked: string[] = []) {
+function classify(
+  pulls: PullWithChecks[],
+  a: AncestrySnapshot | null,
+  blocked: string[] = [],
+  ancestryError: string | null = null,
+) {
   const out = classifyPulls({
     repo: REPO,
     pulls,
     ancestry: a,
+    ancestryError,
     blockedChecks: () => blocked,
     now: NOW,
   });
@@ -203,14 +209,31 @@ describe("PR hygiene classification", () => {
     expect(of(1).classification).toBe("active");
   });
 
-  test("missing, failed or truncated ancestry is evidence, never a close recommendation", () => {
+  test("missing, failed or truncated ancestry is evidence, never a close or keep recommendation", () => {
     const [h1, h2] = [sha("1"), sha("2")];
+    const unverified = {
+      classification: "unverified",
+      action: "review",
+      recommendation: "review: ancestry unavailable",
+    };
     const none = classify([pull(1, h1)], null);
-    expect(none(1)).toMatchObject({ classification: "active" });
+    expect(none(1)).toMatchObject(unverified);
     expect(none(1).evidence).toContainEqual({ check: "ancestry", result: "not evaluated yet" });
 
+    const broken = classify([pull(1, h1)], null, [], "GET branches/main → 502");
+    expect(broken(1)).toMatchObject(unverified);
+    expect(broken(1).evidence).toContainEqual({
+      check: "ancestry",
+      result: "ancestry unavailable: GET branches/main → 502",
+    });
+
     const failed = classify([pull(1, h1)], ancestry({ [h1]: { error: "GET compare → 404" } }));
+    expect(failed(1)).toMatchObject(unverified);
     expect(failed(1).evidence[0]?.result).toBe("ancestry unavailable: GET compare → 404");
+
+    const pending = [{ name: "test", status: "queued", conclusion: null }];
+    const checked = classify([pull(1, h1, { checks: pending })], null);
+    expect(checked(1).classification).toBe("checks-pending");
 
     const truncated = classify(
       [pull(1, h1), pull(2, h2)],
@@ -226,7 +249,7 @@ describe("PR hygiene classification", () => {
   test("the stale boundary is 30 days", () => {
     const of = classify(
       [pull(1, sha("1"), { daysIdle: 29 }), pull(2, sha("2"), { daysIdle: 30 })],
-      ancestry({}),
+      ancestry({ [sha("1")]: ahead(sha("1")), [sha("2")]: ahead(sha("2")) }),
     );
     expect(of(1).classification).toBe("active");
     expect(of(2).classification).toBe("stale");

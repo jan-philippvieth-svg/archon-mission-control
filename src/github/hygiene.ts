@@ -23,10 +23,12 @@ export const HYGIENE_CLASSES = [
   "checks-blocked",
   "checks-pending",
   "stale",
+  "unverified",
   "active",
 ] as const;
 export type HygieneClass = (typeof HYGIENE_CLASSES)[number];
-export type HygieneAction = "keep" | "close" | "review";
+export const HYGIENE_ACTIONS = ["keep", "close", "review"] as const;
+export type HygieneAction = (typeof HYGIENE_ACTIONS)[number];
 
 export type CompareOutcome = Ancestry | { error: string };
 
@@ -86,7 +88,8 @@ function headsSignature(pulls: readonly PullWithChecks[]): string {
 
 /**
  * Re-reads branch tips and compares new tip/head pairs when the open PR heads changed or the last
- * attempt is older than HYGIENE_REFRESH_MS. A failed compare is kept per pair; a failed branch
+ * attempt is older than HYGIENE_REFRESH_MS; after a failed attempt it waits HYGIENE_REFRESH_MS
+ * even if the heads changed, so a failing read is not retried every tick. A failed compare is kept per pair; a failed branch
  * read fails the refresh and leaves the last good snapshot marked with the error.
  */
 export async function refreshHygiene(
@@ -101,12 +104,8 @@ export async function refreshHygiene(
   const prev = getSnapshot<AncestrySnapshot>(db, key);
   const heads = headsSignature(pulls);
   const last = prev?.data;
-  if (
-    last &&
-    last.heads === heads &&
-    last.defaultBranch === defaultBranch &&
-    now - Date.parse(prev.attemptedAt) < HYGIENE_REFRESH_MS
-  )
+  const recent = prev && now - Date.parse(prev.attemptedAt) < HYGIENE_REFRESH_MS;
+  if (recent && (prev.error || (last?.heads === heads && last.defaultBranch === defaultBranch)))
     return;
   const source = `GitHub branches and compare ${repo}`;
   try {
@@ -148,6 +147,8 @@ export interface ClassifyInput {
   repo: string;
   pulls: readonly PullWithChecks[];
   ancestry: AncestrySnapshot | null;
+  /** Why the last ancestry refresh failed, if it did. */
+  ancestryError: string | null;
   /** Check names GitHub never ran for a head SHA (the CI ledger's unverified entries). */
   blockedChecks: (sha: string) => string[];
   now: number;
@@ -162,6 +163,9 @@ interface Finding {
 
 export function classifyPulls(input: ClassifyInput): PrHygiene {
   const { repo, pulls, ancestry, now } = input;
+  const unread = input.ancestryError
+    ? `ancestry unavailable: ${input.ancestryError}`
+    : "not evaluated yet";
   const defaultBranch = ancestry?.defaultBranch ?? "";
   const gh = (verb: string, n: number, extra = "") => `gh pr ${verb} ${n} --repo ${repo}${extra}`;
   const close = (n: number, comment: string) => gh("close", n, ` --comment "${comment}"`);
@@ -205,13 +209,15 @@ export function classifyPulls(input: ClassifyInput): PrHygiene {
       });
     }
 
-    if (!ancestry) evidence.push({ check: "ancestry", result: "not evaluated yet" });
+    let ancestryRead = ancestry !== null;
+    if (!ancestry) evidence.push({ check: "ancestry", result: unread });
     const branches = ancestry ? new Set([p.base.ref, ancestry.defaultBranch]) : [];
     for (const branch of branches) {
       const tip = ancestry?.tips[branch];
       const cmp = compareOf(branch, sha);
+      if (!tip || !cmp || "error" in cmp) ancestryRead = false;
       if (!tip || !cmp) {
-        evidence.push({ check: `compare ${branch}...${short(sha)}`, result: "not evaluated yet" });
+        evidence.push({ check: `compare ${branch}...${short(sha)}`, result: unread });
         continue;
       }
       const label = `compare ${branch}@${short(tip)}...${short(sha)}`;
@@ -343,6 +349,14 @@ export function classifyPulls(input: ClassifyInput): PrHygiene {
         commands: [gh("view", p.number, " --comments")],
       });
     }
+
+    if (!ancestryRead)
+      add({
+        cls: "unverified",
+        action: "review",
+        recommendation: "review: ancestry unavailable",
+        commands: [gh("view", p.number)],
+      });
 
     const rank = (f: Finding) => HYGIENE_CLASSES.indexOf(f.cls);
     const chosen = findings.sort((a, b) => rank(a) - rank(b))[0] ?? {
