@@ -199,7 +199,7 @@ export class Orchestrator {
       }
       await this.d.poller.refreshGitHub();
       const runs = new Map(archon.runs.map((r) => [r.id, r]));
-      await this.reconcileIntents(runs);
+      await this.reconcileIntents(runs, report);
       await this.syncItems(runs, report);
       this.syncGates(archon.attention);
       this.syncRunHealth(archon.runs);
@@ -423,11 +423,11 @@ export class Orchestrator {
   }
 
   /** Resolves intents whose outcome was not recorded, by reading Archon. Nothing is re-sent. */
-  private async reconcileIntents(runs: Map<string, ArchonRun>): Promise<void> {
+  private async reconcileIntents(runs: Map<string, ArchonRun>, report: TickReport): Promise<void> {
     // An intent younger than the request timeout may still be in flight in a concurrent operator action.
     const settledBefore = this.now() - this.d.config.archon.timeoutMs - 5_000;
     for (const intent of openIntents(this.d.db)) {
-      if (intent.kind === "launch" && intent.itemId) await this.reconcileLaunch(intent);
+      if (intent.kind === "launch" && intent.itemId) await this.reconcileLaunch(intent, report);
       else if (Date.parse(intent.createdAt) < settledBefore) {
         const run = intent.runId ? runs.get(intent.runId) : undefined;
         completeIntent(
@@ -444,7 +444,7 @@ export class Orchestrator {
     }
   }
 
-  private async reconcileLaunch(intent: Intent): Promise<void> {
+  private async reconcileLaunch(intent: Intent, report?: TickReport): Promise<void> {
     const itemId = intent.itemId as string;
     let item: WorkItem;
     try {
@@ -459,11 +459,30 @@ export class Orchestrator {
       );
       return;
     }
+    const overdue = this.now() - Date.parse(intent.createdAt) > LAUNCH_LINK_TIMEOUT_MS;
     let run: ArchonRun | null;
     try {
       run = await this.findOpenRunFor(item);
-    } catch {
+    } catch (err) {
+      const error = (err as Error).message;
+      report?.notes.push(`launch of ${itemId} unconfirmed: Archon search failed: ${error}`);
       // Unanswered is not absent: the intent stays open and keeps the item from launching again.
+      if (overdue) {
+        raiseDecision(
+          this.d.db,
+          {
+            kind: "operator",
+            category: "launch",
+            itemId,
+            projectId: item.projectId,
+            title: `Launch of "${item.title}" cannot be confirmed: Archon search fails`,
+            why: `Searching Archon for "${ITEM_MARKER} ${itemId}" fails (${error}). The item stays reserved and is not launched again until the search answers. Check the Archon conversation.`,
+            evidence: item.conversationId ? [{ label: `conversation ${item.conversationId}` }] : [],
+            dedupeKey: `launch-unconfirmable:${intent.id}`,
+          },
+          this.now(),
+        );
+      }
       return;
     }
     if (run && Date.parse(run.started_at) >= Date.parse(intent.createdAt) - 60_000) {
@@ -473,7 +492,7 @@ export class Orchestrator {
       completeIntent(this.d.db, intent.id, "done", { runId: run.id }, this.now(), run.id);
       return;
     }
-    if (this.now() - Date.parse(intent.createdAt) > LAUNCH_LINK_TIMEOUT_MS) {
+    if (overdue) {
       completeIntent(
         this.d.db,
         intent.id,

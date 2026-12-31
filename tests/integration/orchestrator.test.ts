@@ -400,14 +400,58 @@ describe("duplicate launches", () => {
     h.app.archon.dashboardRuns = (opts) =>
       opts?.search ? Promise.reject(new Error("synthetic timeout")) : search(opts);
     enable(h);
+    const report = await h.app.orchestrator.tick();
     await h.app.orchestrator.tick();
+    expect(report.notes.join()).toContain(`launch of ${id} unconfirmed: Archon search failed`);
     expect(h.archonPosts()).toEqual([]);
     expect(openIntents(h.app.db).map((i) => i.itemId)).toEqual([id]);
-    expect(listDecisions(h.app.db).some((d) => d.title.includes("was not confirmed"))).toBe(false);
+    const titles = listDecisions(h.app.db, { status: "open" }).map((d) => d.title);
+    expect(titles.filter((t) => t.includes("cannot be confirmed"))).toHaveLength(1);
+    expect(titles.some((t) => t.includes("was not confirmed"))).toBe(false);
   });
 });
 
 describe("slots", () => {
+  /** Beside the fixture's live medium run on cb-demo-api, records an active item's running run. */
+  async function besideLiveRun(h: ReturnType<typeof harness>, owner: "reachable" | "unreachable") {
+    await h.app.orchestrator.tick();
+    const [active, waiting] = ["Owned run", "Waiting"].map((t) => createItem(h, t, "cb-demo-api"));
+    if (!active || !waiting) throw new Error("not created");
+    h.app.queue.lifecycle(
+      { type: "started", itemId: active, runId: "run-owned", conversationId: "c" },
+      ORCHESTRATOR,
+    );
+    const template = structuredClone(h.archon.runs[0]);
+    if (!template) throw new Error("fixture missing");
+    recordRun(
+      h.app.db,
+      {
+        ...template,
+        id: "run-owned",
+        codebase_id: "cb-demo-api",
+        status: "running",
+        owner_observation: owner,
+        user_message: `x\n\nmission-control-item: ${active}`,
+      },
+      h.now(),
+      "autonomous",
+    );
+    const view = h.app.orchestrator.view(true);
+    return { view, waiting: view.entries.find((e) => e.item.id === waiting) };
+  }
+
+  test("a running run whose owner is unreachable holds no slot", async () => {
+    const { view, waiting } = await besideLiveRun(harness(), "unreachable");
+    expect(view.running.map((w) => w.id)).toEqual(["run-api-0001"]);
+    expect(waiting?.admission).toMatchObject({ startable: true, reasons: [] });
+  });
+
+  test("a running run whose owner is reachable keeps its slot", async () => {
+    const { view, waiting } = await besideLiveRun(harness(), "reachable");
+    expect(view.running.map((w) => w.id).sort()).toEqual(["run-api-0001", "run-owned"]);
+    expect(waiting?.admission?.reasons.join()).toContain("medium slots full (2/2)");
+  });
+
   test("a run paused at a gate keeps its slot", async () => {
     const h = harness();
     const ids = ["Gated", "Running", "Third"].map((t) => createItem(h, t, "cb-demo-api"));
