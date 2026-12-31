@@ -96,6 +96,13 @@ describe("read tools", () => {
       await read("get_autonomy_status"),
     ).data;
     expect(autonomy).toMatchObject({ readOnly: false, mode: "disabled", emergencyStop: false });
+    // A proxy-forwarded operator name can be an e-mail address.
+    h.app.db
+      .query("UPDATE orchestrator_state SET mode_set_by = ? WHERE id = 1")
+      .run("ops.person@example.com");
+    expect(
+      envelopeOf(CONTRACTS.get_autonomy_status, await read("get_autonomy_status")).data.modeSetBy,
+    ).toBe("[redacted-email]");
 
     const runs = envelopeOf(CONTRACTS.list_active_runs, await read("list_active_runs")).data;
     expect(runs.runs.map((r) => r.id)).toContain("run-api-0001");

@@ -75,6 +75,12 @@ function http(conn: Connection, config: Config): Instruction[] {
   const url = base ? resourceUrl(base) : localUrl(config);
   const remote = base !== null && config.ai.http.exposure === "external";
   const header = `Authorization: Bearer ${TOKEN}`;
+  const exposure = (who: string) =>
+    remote
+      ? []
+      : [
+          `${who}, so this needs ai.http.publicUrl and ai.http.exposure "external" behind a TLS reverse proxy; see docs/ai-security.md.`,
+        ];
   if (conn.auth === "oauth") {
     const client = [
       `Client ID: ${clientIdOf(conn.id)}`,
@@ -90,6 +96,7 @@ function http(conn: Connection, config: Config): Instruction[] {
             `MCP server URL: ${url}; authentication: OAuth; enter the client ID and secret below in the advanced OAuth settings.`,
             ...client,
             "Approve the request on the consent page Mission Control shows; you must be signed in as an operator who sees every scoped project.",
+            ...exposure("ChatGPT connects from OpenAI's cloud"),
           ],
         },
       ];
@@ -103,6 +110,11 @@ function http(conn: Connection, config: Config): Instruction[] {
           `Server URL: ${url}`,
           "Choose your own OAuth client in the connector's advanced settings and enter:",
           ...client,
+          ...exposure(
+            conn.clientType === "claude-remote"
+              ? "Claude connects from Anthropic's cloud"
+              : "OAuth sign-in is served only on the public URL",
+          ),
         ],
       },
     ];
@@ -115,11 +127,7 @@ function http(conn: Connection, config: Config): Instruction[] {
           "Customize → Connectors → Add custom connector.",
           `Remote MCP server URL: ${url}`,
           `Sign-in: API key, sent as "Authorization: Bearer"; paste ${TOKEN}.`,
-          ...(remote
-            ? []
-            : [
-                'Claude connects from Anthropic\'s cloud, so this needs ai.http.exposure "external" behind a TLS reverse proxy; see docs/ai-security.md.',
-              ]),
+          ...exposure("Claude connects from Anthropic's cloud"),
         ],
       },
     ];

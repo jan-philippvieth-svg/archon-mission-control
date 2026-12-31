@@ -36,10 +36,20 @@ export function audit(
   ).run(at, actor.name, actor.kind, action, target, outcome, JSON.stringify(redactValue(detail)));
 }
 
-export function recentAudit(db: Db, limit = 200, actionPrefix = ""): AuditEntry[] {
+/** Actions starting with `prefix` and, when `exclude` is set, not starting with `exclude`. */
+export interface AuditFilter {
+  prefix?: string;
+  exclude?: string;
+}
+
+export function recentAudit(db: Db, limit = 200, filter: AuditFilter = {}): AuditEntry[] {
+  const prefix = filter.prefix ?? "";
+  const exclude = filter.exclude ?? "";
   return db
-    .query<AuditEntry, [number, string, number]>(
-      "SELECT * FROM audit_log WHERE substr(action, 1, ?) = ? ORDER BY id DESC LIMIT ?",
+    .query<AuditEntry, [number, string, string, number, string, number]>(
+      `SELECT * FROM audit_log
+       WHERE substr(action, 1, ?) = ? AND (? = '' OR substr(action, 1, ?) <> ?)
+       ORDER BY id DESC LIMIT ?`,
     )
-    .all(actionPrefix.length, actionPrefix, limit);
+    .all(prefix.length, prefix, exclude, exclude.length, exclude, limit);
 }

@@ -538,6 +538,17 @@ describe("OAuth for remote clients", () => {
     expect(() => connect(o.h, { expiresInDays: 91 })).toThrow(/at most 90 days/);
     expect(() => connect(o.h, { scopes: [] })).toThrow(/at least one project/);
   });
+
+  test("OAuth instructions say the vendor cloud needs external exposure while it is loopback", async () => {
+    const { h, web } = setup({ ai: { http: { publicUrl: PUBLIC } } });
+    const page = async (clientType: string) => {
+      const { connection } = connect(h, { clientType, auth: "oauth", redirectUris: [REDIRECT] });
+      return (await web.request(`${PUBLIC}/ai/connections/${connection.id}`)).text();
+    };
+    expect(await page("chatgpt")).toContain("ChatGPT connects from OpenAI&#39;s cloud");
+    expect(await page("claude-remote")).toContain("Claude connects from Anthropic&#39;s cloud");
+    expect(await page("generic")).toContain("OAuth sign-in is served only on the public URL");
+  });
 });
 
 describe("AI integrations view", () => {
@@ -560,6 +571,17 @@ describe("AI integrations view", () => {
     const ops = await new Browser(web).login(TOKENS.operator);
     expect((await ops.post("/ai/connections", { ...form, csrf: "wrong" })).status).toBe(403);
     expect(h.app.db.query("SELECT COUNT(*) AS n FROM ai_connections").get()).toEqual({ n: 0 });
+    const failed = await ops.post("/ai/connections", {
+      ...form,
+      expiresInDays: "999",
+      csrf: await ops.csrf(),
+    });
+    expect(failed.status).toBe(400);
+    const retry = await failed.text();
+    expect(retry).toContain('value="synthetic desktop"');
+    expect(retry).toContain('<option value="claude-desktop" selected="">');
+    expect(retry).toContain('<option value="stdio" selected="">');
+    expect(retry).toContain('value="cb-demo-docs" checked=""');
     const res = await ops.post("/ai/connections", { ...form, csrf: await ops.csrf() });
     expect(res.status).toBe(200);
     expect(res.headers.get("location")).toBeNull();
@@ -617,7 +639,7 @@ describe("AI integrations view", () => {
 
   test("test connection calls the read API and reports refusal once revoked", async () => {
     const { h, web } = setup({ auth: tokenAuth });
-    const { connection } = connect(h, { scopes: ["cb-demo-web"] });
+    const { connection, secret } = connect(h, { scopes: ["cb-demo-web"] });
     const ops = await new Browser(web).login(TOKENS.operator);
     const csrf = await ops.csrf();
     const flash = (res: Response, kind: string) =>
@@ -625,6 +647,15 @@ describe("AI integrations view", () => {
     const ok = await ops.post("/actions/ai/test", { id: connection.id, csrf, back: "/ai" });
     expect(flash(ok, "ok")).toContain("test passed");
     expect(flash(ok, "ok")).toContain("1 project(s)");
+    // Only the client's own successful calls count as its last call.
+    const lastCall = async () =>
+      (await (await ops.get("/ai")).text()).match(/<td><span class="muted">never<\/span><\/td>/);
+    expect(await lastCall()).not.toBeNull();
+    const own = await web.request(`${PUBLIC}/api/read/v1/tools/list_projects`, {
+      headers: bearer(tokenOf(secret)),
+    });
+    expect(own.status).toBe(200);
+    expect(await lastCall()).toBeNull();
     await ops.post("/actions/ai/revoke", { id: connection.id, confirm: "true", csrf, back: "/ai" });
     const after = await ops.post("/actions/ai/test", { id: connection.id, csrf, back: "/ai" });
     expect(flash(after, "error")).toContain("unauthenticated");
@@ -643,5 +674,9 @@ describe("AI integrations view", () => {
     const view = await (await ops.get("/ai")).text();
     expect(view).toContain("ai.tool.list_projects");
     expect(view).toContain("dashboard-test");
+    expect(view).not.toContain(`ai:${connection.id}`);
+    const revoked = await (await ops.get(`/ai/connections/${connection.id}`)).text();
+    expect(revoked).not.toContain("Test connection");
+    expect(revoked).toContain("this connection is revoked");
   });
 });
