@@ -1,7 +1,7 @@
 // Builds the queue view the UI shows and the orchestrator acts on: priority with reasons,
 // blockers, and the scheduler's admission preview, all from the same data.
 
-import type { ArchonRun } from "../archon/types.ts";
+import type { ArchonRun, AttentionItem } from "../archon/types.ts";
 import { TERMINAL_STATUSES } from "../archon/types.ts";
 import { unverifiedForBranch } from "../ci/ledger.ts";
 import type { Config, TaskClass } from "../config/schema.ts";
@@ -14,9 +14,17 @@ import {
   type Candidate,
   type RunningWork,
 } from "../scheduler/admission.ts";
-import { type Estimate, estimate, measuredHistory } from "../scheduler/estimate.ts";
+import { actionsStates, readStrategy, windowStates } from "../scheduler/capacity.ts";
+import {
+  type Estimate,
+  estimate,
+  measuredCiMinutes,
+  measuredHistory,
+} from "../scheduler/estimate.ts";
+import type { StrategyContext, StrategyVerdict } from "../scheduler/strategy.ts";
 import type { Db } from "../store/db.ts";
 import { json } from "../store/db.ts";
+import { getSnapshot } from "../store/snapshots.ts";
 
 export interface QueueEntry {
   item: WorkItem;
@@ -24,7 +32,7 @@ export interface QueueEntry {
   priority: Priority;
   estimate: Estimate;
   blockers: string[];
-  admission: { startable: boolean; reasons: string[] } | null;
+  admission: { startable: boolean; reasons: string[]; strategy: StrategyVerdict | null } | null;
   isNext: boolean;
 }
 
@@ -34,6 +42,8 @@ export interface QueueView {
   running: RunningWork[];
   admission: AdmissionResult;
   globalBlockers: string[];
+  /** Null when no quota is configured; admission then runs without the strategy. */
+  strategy: StrategyContext | null;
 }
 
 function pendingLaunches(db: Db): Set<string> {
@@ -117,6 +127,22 @@ function externalCiBlockers(
   return blockers;
 }
 
+/** Only quota the operator configured can hold work, so an instance without it admits as before. */
+export function strategyContext(db: Db, config: Config, now: number): StrategyContext | null {
+  if (config.quota.windows.length === 0 && !config.quota.githubActions.enforce) return null;
+  const attention = getSnapshot<AttentionItem[]>(db, "archon:attention")?.data ?? [];
+  const owners = new Map<string, string>();
+  for (const p of config.projects) if (p.repo) owners.set(p.codebaseId, p.repo.split("/")[0] ?? "");
+  return {
+    mode: readStrategy(db).mode,
+    windows: windowStates(db, config, attention, now),
+    actions: actionsStates(db, config, now),
+    owners,
+    config,
+    now,
+  };
+}
+
 export function buildQueueView(
   db: Db,
   queue: Queue,
@@ -144,7 +170,10 @@ export function buildQueueView(
       item,
       project,
       priority: computePriority(item, project, dependents.get(item.id) ?? 0, config, now),
-      estimate: estimate(item.taskClass, measuredHistory(db, workflow), config),
+      estimate: estimate(item.taskClass, measuredHistory(db, workflow), config, {
+        repo: Boolean(project?.repo),
+        history: project?.repo ? measuredCiMinutes(db, project.repo, now) : null,
+      }),
       blockers,
       admission: null,
       isNext: false,
@@ -166,16 +195,24 @@ export function buildQueueView(
     blockers: e.blockers,
     agingMaxed: e.priority.aging >= config.resources.agingMax,
   }));
-  const admission = admit(candidates, running, health, globalBlockers, config);
+  const strategy = strategyContext(db, config, now);
+  const admission = admit(
+    candidates,
+    running,
+    health,
+    globalBlockers,
+    config,
+    strategy ?? undefined,
+  );
   for (const e of queued) {
     const d = admission.decisions.find((x) => x.itemId === e.item.id);
-    e.admission = d ? { startable: d.startable, reasons: d.reasons } : null;
+    e.admission = d ? { startable: d.startable, reasons: d.reasons, strategy: d.strategy } : null;
     e.isNext = admission.next === e.item.id;
   }
   const active = all
     .filter((i) => i.state === "active" || i.state === "needs_decision")
     .map(entryFor);
-  return { entries: queued, active, running, admission, globalBlockers };
+  return { entries: queued, active, running, admission, globalBlockers, strategy };
 }
 
 export function scoreLookup(view: QueueView): (itemId: string) => { score: number; aging: number } {

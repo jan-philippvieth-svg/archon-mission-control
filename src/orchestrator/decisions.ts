@@ -20,7 +20,8 @@ export type DecisionCategory =
   | "recovery"
   | "compat"
   | "ci-blocked"
-  | "ci-budget";
+  | "ci-budget"
+  | "capacity";
 
 export interface Decision {
   id: string;

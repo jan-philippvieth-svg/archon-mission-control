@@ -14,6 +14,10 @@ export interface Estimate {
   runtimeMin: Figure;
   tokens: Figure;
   costUsd: Figure | null;
+  /** Null when the class configures no PID figure; admission then checks no PID demand. */
+  pids: Figure | null;
+  /** GitHub Actions minutes; null when the project has no repository. */
+  ciMinutes: Figure | null;
 }
 
 const ALPHA = 0.3;
@@ -60,7 +64,33 @@ export function measuredHistory(db: Db, workflow: string, limit = 20): MeasuredH
   };
 }
 
-export function estimate(taskClass: TaskClass, history: MeasuredHistory, config: Config): Estimate {
+export interface CiHistory {
+  minutesPerCommit: number;
+  commits: number;
+}
+
+/**
+ * Billable Actions minutes per tested commit of a repository over the last 30 days. Job timings
+ * carry no item or branch, so this is a repository figure, not a per-class one.
+ */
+export function measuredCiMinutes(db: Db, repo: string, now: number): CiHistory | null {
+  const since = new Date(now - 30 * 86_400_000).toISOString();
+  const r = db
+    .query<{ minutes: number | null; commits: number }, [string, string]>(
+      `SELECT SUM(billable_minutes) AS minutes, COUNT(DISTINCT head_sha) AS commits
+       FROM ci_job_timings WHERE repo = ? AND started_at >= ?`,
+    )
+    .get(repo, since);
+  if (!r || r.commits === 0) return null;
+  return { minutesPerCommit: (r.minutes ?? 0) / r.commits, commits: r.commits };
+}
+
+export function estimate(
+  taskClass: TaskClass,
+  history: MeasuredHistory,
+  config: Config,
+  ci: { repo: boolean; history: CiHistory | null } = { repo: false, history: null },
+): Estimate {
   const base: ResourceEstimate = config.resources.classes[taskClass];
   const cfg = (value: number): Figure => ({ value, basis: `estimate (config, ${taskClass})` });
   const refined = (values: number[], fallback: number): Figure =>
@@ -78,5 +108,14 @@ export function estimate(taskClass: TaskClass, history: MeasuredHistory, config:
     runtimeMin: refined(history.runtimeMin, base.runtimeMin),
     tokens: refined(history.tokens, base.tokens),
     costUsd: history.costUsd.length > 0 ? refined(history.costUsd, 0) : null,
+    pids: base.pids === undefined ? null : cfg(base.pids),
+    ciMinutes: !ci.repo
+      ? null
+      : ci.history
+        ? {
+            value: Math.round(ci.history.minutesPerCommit * 10) / 10,
+            basis: `measured per commit (${ci.history.commits} commit${ci.history.commits === 1 ? "" : "s"}, last 30 days)`,
+          }
+        : cfg(config.quota.ciMinutesPerItem[taskClass]),
   };
 }

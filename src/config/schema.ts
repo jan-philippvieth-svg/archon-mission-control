@@ -6,6 +6,8 @@ const resourceEstimate = z.object({
   diskMiB: z.number().nonnegative(),
   runtimeMin: z.number().positive(),
   tokens: z.number().nonnegative(),
+  /** Processes a run of this class adds; admission checks PID headroom against it only when set. */
+  pids: z.number().int().positive().optional(),
 });
 
 export const taskClasses = ["light", "medium", "heavy"] as const;
@@ -55,6 +57,43 @@ const window = z.object({
   start: z.string().regex(/^\d{2}:\d{2}$/),
   end: z.string().regex(/^\d{2}:\d{2}$/),
 });
+
+const classFigures = (light: number, medium: number, heavy: number) =>
+  z
+    .object({
+      light: z.number().nonnegative().default(light),
+      medium: z.number().nonnegative().default(medium),
+      heavy: z.number().nonnegative().default(heavy),
+    })
+    .prefault({});
+
+const quotaWindow = z
+  .object({
+    id: z.string().regex(/^[a-z][a-z0-9-]*$/, "window ids are lower-case slugs"),
+    label: z.string().min(1),
+    provider: z.string().min(1),
+    unit: z.enum(["percent", "units"]).default("percent"),
+    /** The window's size in units; manual entries may also carry it. */
+    limit: z.number().positive().optional(),
+    /** Length of the window; the balanced mode paces usage across it. */
+    durationHours: z.number().positive(),
+    /** Share of the window one item of each class is expected to use, in percent. */
+    demandPercent: classFigures(2, 8, 20),
+    /** A documented provider source; without it the window is fed by manual entry only. */
+    official: z
+      .object({
+        kind: z.literal("claude-code-statusline"),
+        file: z.string().min(1),
+        window: z.enum(["five_hour", "seven_day"]),
+      })
+      .optional(),
+  })
+  .refine((w) => w.unit === "percent" || w.official === undefined, {
+    message: "the Claude Code status line reports percent; an official window needs unit percent",
+  });
+
+export const strategyModes = ["conservative", "balanced", "maximize-included-usage"] as const;
+export type StrategyMode = (typeof strategyModes)[number];
 
 export const autonomyModes = ["timeboxed", "hours", "continuous"] as const;
 export type AutonomyMode = (typeof autonomyModes)[number];
@@ -204,6 +243,37 @@ export const configSchema = z.object({
       historyHours: z.number().positive().default(48),
     })
     .prefault({}),
+  quota: z
+    .object({
+      /** AI subscription windows; an empty list leaves admission as it is without quota. */
+      windows: z
+        .array(quotaWindow)
+        .default([])
+        .refine(
+          (ws) => new Set(ws.map((w) => w.id)).size === ws.length,
+          "window ids must be unique",
+        ),
+      manualMaxAgeMinutes: z.number().int().positive().default(120),
+      officialMaxAgeMinutes: z.number().int().positive().default(30),
+      historyDays: z.number().int().positive().default(14),
+      strategy: z
+        .object({
+          conservativeReservePercent: z.number().min(0).max(100).default(40),
+          balancedSlackPercent: z.number().min(0).max(100).default(10),
+          maximizeReservePercent: z.number().min(0).max(100).default(5),
+          nearExhaustionPercent: z.number().min(0).max(100).default(15),
+        })
+        .prefault({}),
+      /** CI minutes one item is expected to use when its repository has no measured history. */
+      ciMinutesPerItem: classFigures(5, 15, 30),
+      githubActions: z
+        .object({
+          /** Hold work that would push an owner past `ci.accounts.<owner>.includedMinutes`. */
+          enforce: z.boolean().default(false),
+        })
+        .prefault({}),
+    })
+    .prefault({}),
   billing: z
     .object({
       /** Operator-entered billed cost, e.g. a subscription; shown separately from reported cost. */
@@ -257,3 +327,4 @@ export type ProjectConfig = z.infer<typeof projectConfig>;
 export type UserConfig = z.infer<typeof userConfig>;
 export type ResourceEstimate = z.infer<typeof resourceEstimate>;
 export type OperatingWindow = z.infer<typeof window>;
+export type QuotaWindowConfig = z.infer<typeof quotaWindow>;

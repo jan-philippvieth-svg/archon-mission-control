@@ -3,6 +3,12 @@ import type { HealthAssessment } from "../health/monitor.ts";
 import type { Phase, WorkItem } from "../queue/queue.ts";
 import { conflicts } from "./conflicts.ts";
 import type { Estimate } from "./estimate.ts";
+import {
+  judge,
+  minutesToNearestReset,
+  type StrategyContext,
+  type StrategyVerdict,
+} from "./strategy.ts";
 
 export interface RunningWork {
   id: string;
@@ -27,7 +33,13 @@ export interface SlotUsage {
 
 export interface AdmissionResult {
   slots: Record<TaskClass, SlotUsage>;
-  decisions: Array<{ itemId: string; startable: boolean; reasons: string[] }>;
+  decisions: Array<{
+    itemId: string;
+    startable: boolean;
+    reasons: string[];
+    /** Null when no quota is configured, so the strategy did not judge. */
+    strategy: StrategyVerdict | null;
+  }>;
   next: string | null;
 }
 
@@ -67,6 +79,12 @@ function resourceReasons(est: Estimate, health: HealthAssessment | null, config:
   const reasons: string[] = [];
   for (const alert of health.alerts)
     if (alert.blocksAdmission) reasons.push(`host: ${alert.message}`);
+  if (est.pids && health.headroom !== null && health.requiredHeadroom !== null) {
+    if (health.headroom - est.pids.value < health.requiredHeadroom)
+      reasons.push(
+        `PIDs: headroom ${health.headroom}, required ${health.requiredHeadroom}, needs ${est.pids.value}`,
+      );
+  }
   const { memory, cpu, disks } = health.sample;
   const reserve = config.resources.reserve;
   if (memory.availableMiB === null) reasons.push("memory unmeasured");
@@ -95,9 +113,13 @@ function resourceReasons(est: Estimate, health: HealthAssessment | null, config:
   return reasons;
 }
 
+/** Prefix of every reason the strategy adds; anything else is a hard reason no override lifts. */
+export const STRATEGY_PREFIX = "strategy (";
+
 /**
  * Decides which candidates could start now. It never stops running work: overload only
  * refuses new starts. Candidates arrive in priority order; the first startable one is `next`.
+ * The strategy, when given, runs after every other check and can only add reasons.
  */
 export function admit(
   candidates: Candidate[],
@@ -105,6 +127,7 @@ export function admit(
   health: HealthAssessment | null,
   globalBlockers: string[],
   config: Config,
+  strategy?: StrategyContext,
 ): AdmissionResult {
   const slots = slotUsage(running, config);
   const decisions: AdmissionResult["decisions"] = [];
@@ -127,6 +150,9 @@ export function admit(
         `capacity reserved for ${reservedFor.item.id}, which has waited longest at higher priority`,
       );
     }
+    const verdict = strategy ? judge(c, running, strategy) : null;
+    for (const r of verdict?.reasons ?? [])
+      reasons.push(`${STRATEGY_PREFIX}${strategy?.mode}): ${r}`);
     const startable = reasons.length === 0;
     if (startable && next === null) next = c.item.id;
     if (
@@ -137,7 +163,40 @@ export function admit(
       c.agingMaxed
     )
       reservedFor = c;
-    decisions.push({ itemId: c.item.id, startable, reasons });
+    decisions.push({ itemId: c.item.id, startable, reasons, strategy: verdict });
   }
+  if (strategy?.mode === "maximize-included-usage")
+    next = preferCompletable(candidates, decisions, next, strategy);
   return { slots, decisions, next };
+}
+
+/**
+ * In maximize mode, a `next` that would outlast the nearest reset yields to the first later
+ * startable candidate that can finish before it.
+ */
+function preferCompletable(
+  candidates: Candidate[],
+  decisions: AdmissionResult["decisions"],
+  next: string | null,
+  strategy: StrategyContext,
+): string | null {
+  const left = minutesToNearestReset(strategy);
+  const runtime = (id: string) =>
+    candidates.find((c) => c.item.id === id)?.estimate.runtimeMin.value ?? 0;
+  if (next === null || left === null || runtime(next) <= left) return next;
+  const from = decisions.findIndex((d) => d.itemId === next);
+  const better = decisions.slice(from + 1).find((d) => d.startable && runtime(d.itemId) <= left);
+  const skipped = decisions[from];
+  if (!better || !skipped) return next;
+  const resetAt = new Date(strategy.now + left * 60_000).toISOString();
+  const reason = `prefers ${better.itemId}, which can finish before the reset at ${resetAt}`;
+  skipped.startable = false;
+  skipped.reasons.push(`${STRATEGY_PREFIX}${strategy.mode}): ${reason}`);
+  skipped.strategy = {
+    verdict: "wait",
+    reasons: [...(skipped.strategy?.reasons ?? []), reason],
+    limit: "nearest reset",
+    until: resetAt,
+  };
+  return better.itemId;
 }
