@@ -17,7 +17,7 @@ workflow run.
      │            ▼
      │        scheduler (admission) ◄── health monitor ◄── /proc, cgroup
      ▼
-   SQLite (dataDir/mission-control.db): queue, events, audit, intents, snapshots, decisions, reports, CI ledger
+   SQLite (dataDir/mission-control.db): queue, events, audit, intents, snapshots, decisions, reports, CI ledger, capacity
 ```
 
 | Module             | Responsibility                                                                                           |
@@ -28,7 +28,7 @@ workflow run.
 | `src/github`       | read client plus a write allowlist; Draft rules                                                          |
 | `src/ci`           | CI usage, blocked-verification ledger, probe and replay plan, efficiency advisor — reads only            |
 | `src/queue`        | the single backlog: every change is a command that writes an event and the projection in one transaction |
-| `src/scheduler`    | estimates, conflicts and admission (slots, host measurements, budgets)                                   |
+| `src/scheduler`    | estimates, conflicts, admission (slots, host measurements, budgets), quota windows and strategy          |
 | `src/orchestrator` | tick loop with a lease, intents, failure policy, decisions, completion reports                           |
 | `src/health`       | `/proc` and cgroup reader, alert rules, recovery runbook                                                 |
 | `src/metrics`      | evidence-based metrics with formula and sample size                                                      |
@@ -143,6 +143,28 @@ the application. Rejected: edge rate limiting through a custom Caddy build (a pl
 pipeline and a supply-chain surface for an off-by-default feature), a separate compose network
 with a fixed subnet (an address the private-marker rule forbids, or one that cannot be
 allowlisted), and a `server.publicUrl` next to `ai.http.publicUrl` (two keys that could disagree).
+
+**D17 — The quota strategy is one more admission check that can only hold work back.**
+`judge` (`src/scheduler/strategy.ts`) runs inside `admit` after every existing check and appends
+reasons prefixed `strategy (<mode>)`; it never removes a reason, never launches and never reorders
+by priority, except that in maximize mode a later admitted item that finishes before the nearest
+reset may go before one that would not. So security, budgets, gates, Draft rules, operator
+decisions and host limits keep precedence, launches still pass only through `tick`'s autonomy gate
+or an operator's start, and the operator may override a hold that is only the strategy's
+(audited). Quota readings and the mode live in migration 4 (`quota_readings`, `strategy_state`);
+manual entries and mode changes are audited. Only what the operator configured gates admission:
+without `quota.windows` or Actions enforcement no strategy context exists and admission is
+unchanged, while a configured window without a fresh reading is unknown and admits only light
+items. The only official source is the Claude Code status-line JSON, read from a file the
+operator's documented status-line hook writes; other providers document no subscriber API, so
+they are fed by manual entry. An exhausted window — a reading at 100 % or Archon's `usage_limit`
+report, which names no window — holds every start until its reset and raises a `capacity`
+decision; running work is never cancelled (D2), its worktree and branch are the checkpoint, and
+after the reset the window is unknown until a fresh reading arrives. Rejected: a separate strategy
+pass or second scheduler (a parallel engine, and a second queue view against D4), the mode in
+configuration (the operator selects it on the dashboard), cancelling runs at exhaustion, an
+automatic Archon `resume` after a reset (Archon resumes only failed runs), a separate auto-resume
+switch (autonomy already authorises launches), and a plugin interface for sources (one source).
 
 **PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
 GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or

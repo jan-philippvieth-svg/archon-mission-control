@@ -70,6 +70,7 @@ Compose also reads these from `.env` (they are not Mission Control settings):
 | `resources.maxLoadRatio`                                           | `0.85`                                                           | load average / cores above which starts wait                                                                                                                                                                       |
 | `resources.agingPerHour` / `agingMax`                              | `2` / `30`                                                       | priority bonus while waiting                                                                                                                                                                                       |
 | `resources.diskPaths`                                              | `["."]`                                                          | free space measured                                                                                                                                                                                                |
+| `resources.classes.<class>.pids`                                   | none                                                             | processes a run of this class adds; when set, a start waits unless PID headroom minus it stays above the required headroom                                                                                         |
 | `health.procRoot` / `cgroupRoot`                                   | `/proc` / `/sys/fs/cgroup`                                       | where to read                                                                                                                                                                                                      |
 | `health.intervalSeconds`                                           | `15`                                                             | sampling                                                                                                                                                                                                           |
 | `health.minPidHeadroomRatio` / `minPidHeadroomAbsolute`            | `0.2` / `500`                                                    | admission refuses below                                                                                                                                                                                            |
@@ -82,11 +83,34 @@ Compose also reads these from `.env` (they are not Mission Control settings):
 | `ci.queuedOutageMinutes`                                           | `60`                                                             | a run or check queued longer than this counts as blocked by an outage                                                                                                                                              |
 | `ci.alertPercent`                                                  | `[75, 90, 100]`                                                  | percentages of the operator-entered limits that raise a `ci-budget` decision, once per period                                                                                                                      |
 | `ci.accounts.<owner>.includedMinutes` / `budgetUsd` / `resetDay`   | none / none / `1`                                                | operator-entered limits per GitHub owner, shown labelled as such; `resetDay` (1–28) starts the billing period                                                                                                      |
+| `quota.windows[]`                                                  | `[]`                                                             | AI subscription windows: `id`, `label`, `provider`, `unit` (`percent` or `units` with `limit`), `durationHours`, `demandPercent` per class (2/8/20), optional `official` — see [capacity](capacity.md)             |
+| `quota.manualMaxAgeMinutes` / `officialMaxAgeMinutes`              | `120` / `30`                                                     | a reading older than this is stale, so its window counts as unknown                                                                                                                                                |
+| `quota.historyDays`                                                | `14`                                                             | retention of quota readings                                                                                                                                                                                        |
+| `quota.strategy.*`                                                 | reserve 40 / slack 10 / reserve 5 / near 15                      | `conservativeReservePercent`, `balancedSlackPercent`, `maximizeReservePercent`, `nearExhaustionPercent` of a window                                                                                                |
+| `quota.ciMinutesPerItem.<class>`                                   | 5 / 15 / 30                                                      | CI minutes per item when the repository has no measured history                                                                                                                                                    |
+| `quota.githubActions.enforce`                                      | `false`                                                          | hold work that would exceed `ci.accounts.<owner>.includedMinutes`                                                                                                                                                  |
 | `ai.http.exposure`                                                 | `loopback`                                                       | `loopback`: the AI endpoints answer only requests addressed to `127.0.0.1`, `localhost` or `[::1]` and refuse proxied ones; `external` also answers `ai.http.publicUrl`'s host — see [AI security](ai-security.md) |
 | `ai.http.publicUrl`                                                |                                                                  | address assistants reach Mission Control at; enables OAuth for remote connections; must be `https` unless its host is loopback                                                                                     |
 | `ai.http.allowedOrigins`                                           | `[]`                                                             | browser origins allowed on the AI endpoints besides Mission Control's own; any other `Origin` is refused                                                                                                           |
 | `ai.maxConnectionDays`                                             | `90`                                                             | longest expiry of an AI connection (1–365)                                                                                                                                                                         |
 | `ai.rateLimitPerMinute`                                            | `60`                                                             | tool calls per AI connection and minute (1–600)                                                                                                                                                                    |
+
+A quota window fed by manual entry, sized in requests (synthetic values):
+
+```json
+{
+  "quota": {
+    "windows": [
+      { "id": "gemini-daily", "label": "Gemini daily requests", "provider": "Google",
+        "unit": "units", "limit": 1500, "durationHours": 24 }
+    ],
+    "githubActions": { "enforce": true }
+  }
+}
+```
+
+The strategy mode is not configuration: an operator sets it on **Capacity & strategy**. See
+[capacity](capacity.md) for sources, modes and the official status-line window.
 
 ## Validation
 

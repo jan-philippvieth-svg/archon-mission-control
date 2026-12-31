@@ -43,11 +43,12 @@ const ALLOWED_HOSTS = [
   /^www\.w3\.org$/,
   /^snapshot\.debian\.org$/,
   /^host\.docker\.internal$/,
-  // Official vendor and specification documentation for the AI integrations.
+  // Official vendor and specification documentation for the AI integrations and quota sources.
   /^modelcontextprotocol\.io$/,
   /^(support|code)\.claude\.com$/,
   /^claude\.(com|ai)$/,
   /^(developers|help)\.openai\.com$/,
+  /^docs\.cloud\.google\.com$/,
   /^token\.actions\.githubusercontent\.com$/,
   /^[\w-]+$/, // single-label service names inside compose networks
 ];
