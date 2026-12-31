@@ -5,7 +5,8 @@ import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { ConfigError, loadConfig, loadSecrets } from "./config/load.ts";
 import type { Config } from "./config/schema.ts";
-import { BackupError, backupTo, DB_FILE, exportAudit, restoreFrom } from "./store/backup.ts";
+import { BackupError, backupTo, exportAudit, restoreFrom } from "./store/backup.ts";
+import { DB_FILE } from "./store/db.ts";
 import {
   exitCodeFor,
   formatHuman,

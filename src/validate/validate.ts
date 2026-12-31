@@ -12,6 +12,7 @@ import { GitHubClient, GitHubError } from "../github/client.ts";
 import { assess } from "../health/monitor.ts";
 import { type HostSample, readHostSample } from "../health/reader.ts";
 import { redactValue, registerSecret } from "../log.ts";
+import { DB_FILE } from "../store/db.ts";
 
 export type CheckStatus = "pass" | "warn" | "fail";
 
@@ -103,7 +104,7 @@ function message(err: unknown): string {
 }
 
 function acknowledgedVersion(dataDir: string): { version: string | null; note: Check } {
-  const path = join(dataDir, "mission-control.db");
+  const path = join(dataDir, DB_FILE);
   if (!existsSync(path))
     return {
       version: null,
