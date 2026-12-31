@@ -24,7 +24,5 @@ test("docs/ai-read-api.md lists exactly the registered tools, in order", () => {
 });
 
 test("docs/ai-read-api.md lists every error code with its HTTP status", () => {
-  expect(tableRows("Errors").map((r) => [r[0], Number(r[1])])).toEqual(
-    Object.entries(ERROR_CODES),
-  );
+  expect(tableRows("Errors").map((r) => [r[0], Number(r[1])])).toEqual(Object.entries(ERROR_CODES));
 });
