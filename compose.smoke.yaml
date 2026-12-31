@@ -1,6 +1,6 @@
 # Smoke test on SYNTHETIC DEMO DATA: Mission Control against the mock Archon and mock GitHub,
 # all from the same image. Used by CI; never point this at real services.
-#   docker compose -f compose.yaml -f compose.smoke.yaml up -d --build --wait
+#   docker compose -f compose.yaml -f compose.build.yaml -f compose.smoke.yaml up -d --build --wait
 services:
   mission-control:
     environment:
@@ -17,8 +17,7 @@ services:
         condition: service_healthy
 
   mock-archon:
-    image: archon-mission-control:local
-    init: true
+    image: ${AMC_IMAGE:-archon-mission-control}:${AMC_VERSION:-local}
     command: ["bun", "mocks/serve.ts", "archon"]
     environment:
       MOCK_HOST: 0.0.0.0
@@ -34,8 +33,7 @@ services:
       retries: 10
 
   mock-github:
-    image: archon-mission-control:local
-    init: true
+    image: ${AMC_IMAGE:-archon-mission-control}:${AMC_VERSION:-local}
     command: ["bun", "mocks/serve.ts", "github"]
     environment:
       MOCK_HOST: 0.0.0.0
