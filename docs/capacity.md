@@ -11,12 +11,12 @@ Nothing here applies until you configure it. With no `quota.windows` and
 
 ## The model
 
-| Input                   | Where it comes from                                                                                                         |
-| ----------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Input                   | Where it comes from                                                                                                           |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
 | AI subscription windows | `quota.windows[]`: one entry per limit, e.g. a rolling five-hour window and a weekly one, in percent or in units with a limit |
-| Readings of a window    | `official` (a documented provider source, below), `manual` (entered by an operator, with time and name), or none (`unknown`) |
-| GitHub Actions minutes  | GitHub-reported usage per owner and `ci.accounts.<owner>.includedMinutes`, as on CI & limits                                 |
-| Host                    | CPU, memory, disk and PID headroom from host health                                                                         |
+| Readings of a window    | `official` (a documented provider source, below), `manual` (entered by an operator, with time and name), or none (`unknown`)  |
+| GitHub Actions minutes  | GitHub-reported usage per owner and `ci.accounts.<owner>.includedMinutes`, as on CI & limits                                  |
+| Host                    | CPU, memory, disk and PID headroom from host health                                                                           |
 
 A reading is **fresh** while it is younger than `quota.manualMaxAgeMinutes` (manual, default 120)
 or `quota.officialMaxAgeMinutes` (official, default 30) and its reset time, when known, is still
@@ -35,14 +35,14 @@ exhausted until its reset (or, without a reset time, until the report goes away)
 Retrieved 2026-12-31. Mission Control implements only documented sources and manual entry; it does
 not scrape provider pages, work around provider limits or buy overage.
 
-| Provider / plan                                       | What the provider documents for subscribers                                                                                                                                                                                                                                                                                                                                                       | Implemented as                                          |
-| ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------- |
-| Claude Code (Pro, Max, Ultra)                         | The status-line command receives JSON with `rate_limits.five_hour` and `rate_limits.seven_day`: "`used_percentage` … Percentage of the 5-hour or 7-day rate limit consumed, from 0 to 100" and "`resets_at` … Unix epoch seconds when the 5-hour or 7-day rate limit window resets". "`rate_limits`: appears only for claude.ai Pro, Max, and Ultra subscribers … it appears only after the first API response in the session." [statusline](https://code.claude.com/docs/en/statusline) | `official`, kind `claude-code-statusline` (below)       |
-| Claude Code                                           | "Subscribers see plan usage bars, activity stats, and a usage breakdown" in `/usage`; the only usage API named is the Enterprise Analytics API, per organisation. [costs](https://code.claude.com/docs/en/costs)                                                                                                                                                                                       | manual entry                                            |
-| OpenAI Codex (ChatGPT plans)                          | Local messages per five-hour period for Plus and Business, "Weekly limits may also apply", remaining limits shown by `/status` in the Codex CLI; no subscriber API. The page now redirects to `learn.chatgpt.com`; on retrieval its text could be read only in summarised form. [pricing](https://developers.openai.com/codex/pricing)                                                            | manual entry                                            |
-| Gemini Code Assist / Gemini CLI                       | "Maximum requests per user per day": Standard 1500, Enterprise 2000; "Once the maximum number of requests per day is reached, no further requests can be made … until the quota resets." No subscriber API. [quotas](https://docs.cloud.google.com/gemini/docs/quotas)                                                                                                                                 | manual entry (`unit: units`, `limit: 1500`)             |
-| GitHub Copilot (personal plan)                        | `GET /users/{username}/settings/billing/premium_request/usage` returns `usageItems` (gross, discount and net quantities and amounts) with no included or remaining quota field. [billing usage](https://docs.github.com/en/rest/billing/usage)                                                                                                                                                         | not implemented; Archon does not run Copilot            |
-| GitHub Actions                                        | GitHub-reported billing usage per calendar month (already read for CI & limits)                                                                                                                                                                                                                                                                                                                   | reused                                                  |
+| Provider / plan                 | What the provider documents for subscribers                                                                                                                                                                                                                                                                                                                                                                                                                                              | Implemented as                                    |
+| ------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| Claude Code (Pro, Max, Ultra)   | The status-line command receives JSON with `rate_limits.five_hour` and `rate_limits.seven_day`: "`used_percentage` … Percentage of the 5-hour or 7-day rate limit consumed, from 0 to 100" and "`resets_at` … Unix epoch seconds when the 5-hour or 7-day rate limit window resets". "`rate_limits`: appears only for claude.ai Pro, Max, and Ultra subscribers … it appears only after the first API response in the session." [statusline](https://code.claude.com/docs/en/statusline) | `official`, kind `claude-code-statusline` (below) |
+| Claude Code                     | "Subscribers see plan usage bars, activity stats, and a usage breakdown" in `/usage`; the only usage API named is the Enterprise Analytics API, per organisation. [costs](https://code.claude.com/docs/en/costs)                                                                                                                                                                                                                                                                         | manual entry                                      |
+| OpenAI Codex (ChatGPT plans)    | Local messages per five-hour period for Plus and Business, "Weekly limits may also apply", remaining limits shown by `/status` in the Codex CLI; no subscriber API. The page now redirects to `learn.chatgpt.com`; on retrieval its text could be read only in summarised form. [pricing](https://developers.openai.com/codex/pricing)                                                                                                                                                   | manual entry                                      |
+| Gemini Code Assist / Gemini CLI | "Maximum requests per user per day": Standard 1500, Enterprise 2000; "Once the maximum number of requests per day is reached, no further requests can be made … until the quota resets." No subscriber API. [quotas](https://docs.cloud.google.com/gemini/docs/quotas)                                                                                                                                                                                                                   | manual entry (`unit: units`, `limit: 1500`)       |
+| GitHub Copilot (personal plan)  | `GET /users/{username}/settings/billing/premium_request/usage` returns `usageItems` (gross, discount and net quantities and amounts) with no included or remaining quota field. [billing usage](https://docs.github.com/en/rest/billing/usage)                                                                                                                                                                                                                                           | not implemented; Archon does not run Copilot      |
+| GitHub Actions                  | GitHub-reported billing usage per calendar month (already read for CI & limits)                                                                                                                                                                                                                                                                                                                                                                                                          | reused                                            |
 
 ### Claude Code status-line file
 
@@ -50,14 +50,28 @@ Claude Code hands its documented status-line JSON to a command you configure. Ha
 also write the JSON to a file Mission Control can read, for example in Claude Code's settings:
 
 ```json
-{ "statusLine": { "type": "command", "command": "tee /srv/amc-quota/statusline.json | your-status-line" } }
+{
+  "statusLine": {
+    "type": "command",
+    "command": "tee /srv/amc-quota/statusline.json | your-status-line"
+  }
+}
 ```
 
 and point a window at it:
 
 ```json
-{ "id": "claude-five-hour", "label": "Claude 5-hour", "provider": "Anthropic", "durationHours": 5,
-  "official": { "kind": "claude-code-statusline", "file": "/quota/statusline.json", "window": "five_hour" } }
+{
+  "id": "claude-five-hour",
+  "label": "Claude 5-hour",
+  "provider": "Anthropic",
+  "durationHours": 5,
+  "official": {
+    "kind": "claude-code-statusline",
+    "file": "/quota/statusline.json",
+    "window": "five_hour"
+  }
+}
 ```
 
 In Docker, mount the directory read-only, e.g. `- /srv/amc-quota:/quota:ro` under the service's
@@ -72,13 +86,13 @@ fill the gap.
 
 Every figure carries its basis.
 
-| Demand            | Source                                                                                                                                                       |
-| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Demand            | Source                                                                                                                                                                                     |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | AI, per window    | `quota.windows[].demandPercent.<class>` (2 / 8 / 20 %), "estimate (config, class)"; scaled by measured tokens ÷ the class's configured tokens when Archon reported tokens for the workflow |
-| CI minutes        | billable minutes per tested commit of the project's repository over 30 days, "measured per commit (n commits)"; else `quota.ciMinutesPerItem.<class>` (5 / 15 / 30) |
-| CPU, memory, disk | `resources.classes.<class>`, as before                                                                                                                       |
-| PIDs              | `resources.classes.<class>.pids`, only when set; otherwise "not estimated" and not checked                                                                   |
-| Runtime           | measured from completed runs of the workflow, else configured                                                                                                |
+| CI minutes        | billable minutes per tested commit of the project's repository over 30 days, "measured per commit (n commits)"; else `quota.ciMinutesPerItem.<class>` (5 / 15 / 30)                        |
+| CPU, memory, disk | `resources.classes.<class>`, as before                                                                                                                                                     |
+| PIDs              | `resources.classes.<class>.pids`, only when set; otherwise "not estimated" and not checked                                                                                                 |
+| Runtime           | measured from completed runs of the workflow, else configured                                                                                                                              |
 
 Job timings carry no item or branch, so CI minutes are a repository figure, labelled so. Public
 repositories on standard runners measure 0.
@@ -92,14 +106,14 @@ the item's demand and `avail = 100 − u − R`:
 
 1. **Exhausted** (every mode): the item waits until the reset.
 2. **Unknown** (every mode): only light items start; others wait for a fresh reading.
-3. **`conservative`**: only light items start (others: *downsize*), and only while
+3. **`conservative`**: only light items start (others: _downsize_), and only while
    `d ≤ avail − quota.strategy.conservativeReservePercent` (40); otherwise wait until the reset.
 4. **`balanced`**: spreads use evenly until the reset. With the window `L` hours long and `T` hours
    to its reset, the item starts while `u + R + d` stays below `100 × (1 − T/L)` plus
    `balancedSlackPercent` (10), and below `100 − maximizeReservePercent`; otherwise it waits until
    the pace line reaches it. Without a known reset the window counts as unknown.
 5. **`maximize-included-usage`**: uses included capacity before the reset. An item starts while
-   `d ≤ avail − maximizeReservePercent` (5); one that would fit as light is told to *downsize*,
+   `d ≤ avail − maximizeReservePercent` (5); one that would fit as light is told to _downsize_,
    others wait until the reset. When `avail` falls below `nearExhaustionPercent` (15) only light
    items start. If the next item would outlast the nearest reset (its runtime estimate) and a later
    admitted item would finish before it, the later one goes first.
@@ -109,7 +123,7 @@ owner): an item waits until the period ends when reported minutes plus its CI de
 the included minutes (in conservative mode, less a 20 % reserve) — no paid overage. While GitHub's
 figure for the period is unknown, an item with CI demand waits.
 
-*Downsize* is advice: the item is held, and only an operator changes its class (Backlog).
+_Downsize_ is advice: the item is held, and only an operator changes its class (Backlog).
 
 ## Precedence
 

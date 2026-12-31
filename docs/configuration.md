@@ -101,8 +101,14 @@ A quota window fed by manual entry, sized in requests (synthetic values):
 {
   "quota": {
     "windows": [
-      { "id": "gemini-daily", "label": "Gemini daily requests", "provider": "Google",
-        "unit": "units", "limit": 1500, "durationHours": 24 }
+      {
+        "id": "gemini-daily",
+        "label": "Gemini daily requests",
+        "provider": "Google",
+        "unit": "units",
+        "limit": 1500,
+        "durationHours": 24
+      }
     ],
     "githubActions": { "enforce": true }
   }
