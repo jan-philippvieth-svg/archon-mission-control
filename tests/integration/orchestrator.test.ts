@@ -1,8 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { computeMetrics } from "../../src/metrics/metrics.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
-import { beginIntent } from "../../src/orchestrator/intents.ts";
+import { beginIntent, openIntents } from "../../src/orchestrator/intents.ts";
 import { scoreLookup } from "../../src/orchestrator/planner.ts";
+import { recordRun } from "../../src/orchestrator/poller.ts";
 import { listReports } from "../../src/orchestrator/reports.ts";
 import {
   acquireLease,
@@ -346,6 +347,24 @@ describe("Draft governance", () => {
     );
   });
 
+  test("a refused Draft restore is escalated to the operator", async () => {
+    const h = harness({ writeToken: true, config: { actions: { enforceDraft: true } } });
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    github.convertToDraft = () => Promise.reject(new Error("synthetic 403"));
+    const report = await h.app.orchestrator.tick();
+    expect(report.notes.join()).toContain("restore-draft demo-org/demo-web#17 failed");
+    const open = listDecisions(h.app.db, { status: "open" }).filter(
+      (d) => d.title === "Could not restore Draft on demo-org/demo-web#17",
+    );
+    expect(open).toHaveLength(1);
+    expect(open[0]?.why).toContain("synthetic 403");
+    await h.app.orchestrator.tick();
+    expect(
+      listDecisions(h.app.db, { status: "open" }).filter((d) => d.category === "draft"),
+    ).toHaveLength(1);
+  });
+
   test("without a write token it escalates and writes nothing", async () => {
     const h = harness({ config: { actions: { enforceDraft: true } } });
     await h.app.orchestrator.tick();
@@ -353,5 +372,129 @@ describe("Draft governance", () => {
     expect(listDecisions(h.app.db, { status: "open" }).some((d) => d.category === "draft")).toBe(
       true,
     );
+  });
+});
+
+describe("duplicate launches", () => {
+  test("two concurrent starts of one item launch it once", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    const id = createItem(h, "Raced task", "cb-demo-docs", { taskClass: "light" });
+    const results = await Promise.allSettled([
+      h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator),
+      h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(
+      String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason),
+    ).toContain("already in progress");
+    expect(h.archonPosts().filter((p) => p.path.endsWith("/run"))).toHaveLength(1);
+  });
+
+  test("a launch intent stays open while Archon cannot be searched, so nothing relaunches", async () => {
+    const h = harness();
+    const id = createItem(h, "Unconfirmed task");
+    beginIntent(h.app.db, "launch", { itemId: id }, {}, ORCHESTRATOR, h.now());
+    h.advance(11 * 60_000);
+    const search = h.app.archon.dashboardRuns.bind(h.app.archon);
+    h.app.archon.dashboardRuns = (opts) =>
+      opts?.search ? Promise.reject(new Error("synthetic timeout")) : search(opts);
+    enable(h);
+    await h.app.orchestrator.tick();
+    expect(h.archonPosts()).toEqual([]);
+    expect(openIntents(h.app.db).map((i) => i.itemId)).toEqual([id]);
+    expect(listDecisions(h.app.db).some((d) => d.title.includes("was not confirmed"))).toBe(false);
+  });
+});
+
+describe("slots", () => {
+  test("a run paused at a gate keeps its slot", async () => {
+    const h = harness();
+    const ids = ["Gated", "Running", "Third"].map((t) => createItem(h, t, "cb-demo-api"));
+    for (const [n, id] of ids.slice(0, 2).entries()) {
+      h.app.queue.lifecycle(
+        { type: "started", itemId: id, runId: `run-slot-${n}`, conversationId: "c" },
+        ORCHESTRATOR,
+      );
+      const template = structuredClone(h.archon.runs[0]);
+      if (!template) throw new Error("fixture missing");
+      recordRun(
+        h.app.db,
+        {
+          ...template,
+          id: `run-slot-${n}`,
+          codebase_id: "cb-demo-api",
+          status: n === 0 ? "paused" : "running",
+          owner_observation: "reachable",
+          user_message: `x\n\nmission-control-item: ${id}`,
+        },
+        h.now(),
+        "autonomous",
+      );
+    }
+    const view = h.app.orchestrator.view(true);
+    expect(view.running.map((w) => w.id).sort()).toEqual(["run-slot-0", "run-slot-1"]);
+    const third = view.entries.find((e) => e.item.id === ids[2]);
+    expect(third?.admission?.reasons.join()).toContain("medium slots full (2/2)");
+  });
+});
+
+describe("queue blockers", () => {
+  test("a dependent item waits until its dependency is done", async () => {
+    const h = harness();
+    const a = createItem(h, "Prerequisite");
+    const b = createItem(h, "Dependent", "cb-demo-docs", { taskClass: "light", dependsOn: [a] });
+    enable(h, 600);
+    expect((await h.app.orchestrator.tick()).launched).toBe(a);
+    const blocked = h.app.orchestrator.view().entries.find((e) => e.item.id === b);
+    expect(blocked?.blockers.join()).toContain(`waits for ${a}`);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+
+    const runId = h.app.queue.item(a).currentRunId as string;
+    await h.archon.app.request(`/__mock/runs/${runId}/finish`, { method: "POST", body: "{}" });
+    expect((await h.app.orchestrator.tick()).launched).toBe(b);
+  });
+
+  test("paused, deferred and project-paused items are not launched; a passed deferral launches", async () => {
+    const h = harness();
+    const paused = createItem(h, "Paused", "cb-demo-docs", { taskClass: "light" });
+    h.app.queue.apply({ type: "pause", itemId: paused, paused: true }, operator);
+    const inPausedProject = createItem(h, "In paused project", "cb-demo-web", {
+      taskClass: "light",
+    });
+    h.app.queue.apply({ type: "pauseProject", projectId: "cb-demo-web", paused: true }, operator);
+    const deferred = createItem(h, "Deferred", "cb-demo-docs", { taskClass: "light" });
+    const until = new Date(h.now() + 60 * 60_000).toISOString();
+    h.app.queue.apply({ type: "defer", itemId: deferred, until }, operator);
+    enable(h, 600);
+
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const blockers = (id: string) =>
+      h.app.orchestrator
+        .view()
+        .entries.find((e) => e.item.id === id)
+        ?.blockers.join();
+    expect(blockers(paused)).toContain("paused by operator");
+    expect(blockers(inPausedProject)).toContain("project paused by operator");
+    expect(blockers(deferred)).toContain(`deferred until ${until}`);
+
+    h.advance(61 * 60_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(deferred);
+    expect(h.app.queue.item(paused).state).toBe("queued");
+    expect(h.app.queue.item(inPausedProject).state).toBe("queued");
+  });
+
+  test("a dependency that would close a cycle is refused", () => {
+    const h = harness();
+    const a = createItem(h, "A");
+    const b = createItem(h, "B");
+    h.app.queue.apply({ type: "addDependency", itemId: b, dependsOn: a }, operator);
+    expect(() =>
+      h.app.queue.apply({ type: "addDependency", itemId: a, dependsOn: b }, operator),
+    ).toThrow(/cycle/);
+    expect(() =>
+      h.app.queue.apply({ type: "addDependency", itemId: a, dependsOn: a }, operator),
+    ).toThrow();
+    expect(h.app.queue.item(a).dependsOn).toEqual([]);
   });
 });

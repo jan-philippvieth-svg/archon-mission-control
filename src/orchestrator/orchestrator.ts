@@ -76,6 +76,7 @@ const LAUNCH_LINK_TIMEOUT_MS = 10 * 60_000;
 export class Orchestrator {
   compat: CompatReport | null = null;
   private ticking = false;
+  private readonly launching = new Set<string>();
 
   constructor(private readonly d: OrchestratorDeps) {}
 
@@ -311,7 +312,19 @@ export class Orchestrator {
     return (await this.launch(next, actor)) ? next.item.id : null;
   }
 
+  /** Claimed synchronously, before the first await, so two concurrent starts cannot both launch. */
   private async launch(entry: QueueEntry, actor: Actor): Promise<boolean> {
+    const id = entry.item.id;
+    if (this.launching.has(id)) return false;
+    this.launching.add(id);
+    try {
+      return await this.launchClaimed(entry, actor);
+    } finally {
+      this.launching.delete(id);
+    }
+  }
+
+  private async launchClaimed(entry: QueueEntry, actor: Actor): Promise<boolean> {
     const { item, project } = entry;
     if (!project) return false;
     const existing = await this.findOpenRunFor(item);
@@ -446,7 +459,13 @@ export class Orchestrator {
       );
       return;
     }
-    const run = await this.findOpenRunFor(item).catch(() => null);
+    let run: ArchonRun | null;
+    try {
+      run = await this.findOpenRunFor(item);
+    } catch {
+      // Unanswered is not absent: the intent stays open and keeps the item from launching again.
+      return;
+    }
     if (run && Date.parse(run.started_at) >= Date.parse(intent.createdAt) - 60_000) {
       if (item.state !== "active" || item.currentRunId !== run.id) {
         this.linkRun(item, run, { name: intent.actor, kind: intent.actorKind as Actor["kind"] });
@@ -846,9 +865,25 @@ export class Orchestrator {
           );
           report.notes.push(`${a.kind} ${target}`);
         } catch (err) {
-          audit(this.d.db, ORCHESTRATOR, `github.${a.kind}`, target, "failed", {
-            error: (err as Error).message,
-          });
+          const error = (err as Error).message;
+          audit(this.d.db, ORCHESTRATOR, `github.${a.kind}`, target, "failed", { error });
+          raiseDecision(
+            this.d.db,
+            {
+              kind: "operator",
+              category: "draft",
+              projectId: project.codebaseId,
+              title:
+                a.kind === "restore-draft"
+                  ? `Could not restore Draft on ${target}`
+                  : `Could not rewrite closing keywords on ${target}`,
+              why: `GitHub refused the change (${error}). The pull request stays as it is until the write succeeds on a later tick or someone fixes it by hand.`,
+              evidence,
+              dedupeKey: `draft-failed:${target}:${a.kind}`,
+            },
+            this.now(),
+          );
+          report.notes.push(`${a.kind} ${target} failed: ${error}`);
         }
       }
     }
@@ -862,6 +897,8 @@ export class Orchestrator {
       case "start": {
         const entry = this.view(true).entries.find((e) => e.item.id === action.itemId);
         if (!entry) throw new ActionError("item is not queued");
+        if (this.launching.has(entry.item.id))
+          throw new ActionError("a launch of this item is already in progress");
         if (!entry.admission?.startable)
           throw new ActionError(
             `cannot start now: ${entry.admission?.reasons.join("; ") ?? "not admitted"}`,

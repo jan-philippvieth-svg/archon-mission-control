@@ -48,7 +48,8 @@ function pendingLaunches(db: Db): Set<string> {
 
 /**
  * Archon runs that hold capacity: running ones of any origin, except runs whose owner Archon
- * reports unreachable (no live process; they wait for recovery), plus items waiting on CI.
+ * reports unreachable (no live process; they wait for recovery), plus every other active item:
+ * one whose run is paused (at a gate or waiting on CI) keeps its worktree and resumes into its slot.
  */
 export function runningWork(db: Db, queue: Queue, config: Config): RunningWork[] {
   const items = queue.items({ states: ["active"] });
@@ -78,8 +79,11 @@ export function runningWork(db: Db, queue: Queue, config: Config): RunningWork[]
       item,
     };
   });
+  const listed = new Set(rows.map((r) => r.id));
   for (const item of items) {
-    if (item.phase === "waiting_external_ci" && !work.some((w) => w.item?.id === item.id)) {
+    if (work.some((w) => w.item?.id === item.id)) continue;
+    if (item.currentRunId && listed.has(item.currentRunId)) continue;
+    if (item.currentRunId || item.phase === "waiting_external_ci") {
       work.push({
         id: item.currentRunId ?? item.id,
         label: `${item.id} "${item.title}"`,
