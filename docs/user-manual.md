@@ -40,4 +40,8 @@ the Operator view and every action). You only ever see projects in your realms.
   PID 1, memory, CPU, disk and their history.
 - **Decisions** — what waits for an operator, what Mission Control decided by itself, and what was
   resolved recently.
-- **Activity** — every queue change, audited action and decision in time order.
+- **Activity** — every queue change, audited action and decision in time order. Reads by AI
+  assistants are listed on the AI integrations view instead.
+- **AI integrations** (operators) — connections that let ChatGPT, Claude and other MCP clients read
+  project state, how to connect each client, a connection test, and recent assistant calls; see
+  [AI integrations](ai-integrations.md).

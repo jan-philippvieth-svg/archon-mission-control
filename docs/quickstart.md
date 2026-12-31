@@ -88,5 +88,7 @@ docker compose exec mission-control amc validate
   a reviewed change: [enterprise installation](enterprise-installation.md#change-management-for-writes-and-autonomy).
 - Updates, backups and rollback: `deploy/update.sh`, `deploy/backup.sh`, `deploy/rollback.sh`
   ([backup-restore-update](backup-restore-update.md)).
+- Let ChatGPT, Claude or another MCP client read project state: [AI integrations](ai-integrations.md)
+  (read-only, per-connection projects, audited; local by default).
 - Remove it: `deploy/uninstall.sh` keeps your data; `--purge-data --yes` deletes it after a final
   backup.

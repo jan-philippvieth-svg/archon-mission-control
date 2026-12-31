@@ -19,6 +19,7 @@ schema is `src/config/schema.ts`; every file in `config/examples/` is validated 
 | `AMC_ARCHON_AUTH_VALUE[_FILE]`             | header value or cookie for Archon                                        |
 | `AMC_SESSION_SECRET[_FILE]`                | key for CSRF tokens in local and proxy mode (random per start otherwise) |
 | `AMC_DEBUG=1`                              | debug logging                                                            |
+| `AMC_MCP_TOKEN[_FILE]`                     | read by `amc mcp` only: the token of one stdio AI connection             |
 
 Compose also reads these from `.env` (they are not Mission Control settings):
 
@@ -76,16 +77,24 @@ Compose also reads these from `.env` (they are not Mission Control settings):
 | `ci.queuedOutageMinutes`                                           | `60`                                                             | a run or check queued longer than this counts as blocked by an outage                                                                                |
 | `ci.alertPercent`                                                  | `[75, 90, 100]`                                                  | percentages of the operator-entered limits that raise a `ci-budget` decision, once per period                                                        |
 | `ci.accounts.<owner>.includedMinutes` / `budgetUsd` / `resetDay`   | none / none / `1`                                                | operator-entered limits per GitHub owner, shown labelled as such; `resetDay` (1–28) starts the billing period                                        |
+| `ai.http.exposure`                                                 | `loopback`                                                       | `loopback`: the AI endpoints answer only requests addressed to `127.0.0.1`, `localhost` or `[::1]` and refuse proxied ones; `external` also answers `ai.http.publicUrl`'s host — see [AI security](ai-security.md) |
+| `ai.http.publicUrl`                                                |                                                                  | address assistants reach Mission Control at; enables OAuth for remote connections; must be `https` unless its host is loopback                     |
+| `ai.http.allowedOrigins`                                           | `[]`                                                             | browser origins allowed on the AI endpoints besides Mission Control's own; any other `Origin` is refused                                            |
+| `ai.maxConnectionDays`                                             | `90`                                                             | longest expiry of an AI connection (1–365)                                                                                                           |
+| `ai.rateLimitPerMinute`                                            | `60`                                                             | tool calls per AI connection and minute (1–600)                                                                                                      |
 
 ## Validation
 
 The server refuses to start, and `amc validate` exits 2, on a schema error or when: a
 `codebaseId` is configured twice, `orchestrator.timezone` is not an IANA time zone, an operating
-window starts when it ends, or `archon.auth` is `header` without `archon.authHeader`. Each message
+window starts when it ends, `archon.auth` is `header` without `archon.authHeader`,
+`ai.http.exposure` is `external` without an `https` `ai.http.publicUrl` or with `auth.mode`
+`local`, or `ai.http.publicUrl` is `http` on a non-loopback host. Each message
 names the key, for example `orchestrator.timezone: "Mars/Olympus" is not an IANA time zone`.
 Warnings are logged at start and listed by `amc validate`: a realm no operator covers, a user
 realm no project uses, the all-zero placeholder token hash, Archon auth without
-`AMC_ARCHON_AUTH_VALUE`, and GitHub write actions without a write token.
+`AMC_ARCHON_AUTH_VALUE`, GitHub write actions without a write token, and `ai.http.exposure`
+`external`.
 
 ## Commands
 
@@ -98,6 +107,7 @@ realm no project uses, the all-zero placeholder token hash, Archon auth without
 | `amc backup --stdout` / `--out FILE`          | consistent copy of the database                                                                                     |
 | `amc restore --stdin` / `--file FILE`         | replace the database (service stopped); the old one moves to `pre-restore/`                                         |
 | `amc audit-export [--since ISO] [--out FILE]` | audit log as JSON Lines                                                                                             |
+| `amc mcp`                                     | read-only MCP server on stdin/stdout for the AI connection whose token is in `AMC_MCP_TOKEN`; exit 2 when the token is missing, unknown, revoked, expired or not a stdio token ([AI integrations](ai-integrations.md)) |
 
 To create a token-mode user: generate a long random token (`openssl rand -base64 32`), give it to
 the user, and store only its hash: `printf %s "<token>" | sha256sum`.
