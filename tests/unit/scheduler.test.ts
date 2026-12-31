@@ -494,6 +494,45 @@ describe("quota strategy", () => {
     }
   });
 
+  test("balanced without a known reset names the missing reset, not a missing reading", () => {
+    const r = admit(
+      [medium(), light()],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("balanced", [win({ usedPercent: 10, resetAt: null })]),
+    );
+    expect(verdict(r, "m")).toMatchObject({
+      verdict: "wait",
+      limit: "5-hour window reset unknown",
+      reasons: [expect.stringContaining("until a reading with a reset time arrives")],
+    });
+    expect(r.next).toBe("l");
+  });
+
+  test("the same reason from several windows is listed once", () => {
+    const two = quota({
+      windows: [
+        { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+        { id: "weekly", label: "Weekly window", provider: "synthetic", durationHours: 168 },
+      ],
+    });
+    const r = admit(
+      [medium()],
+      [],
+      healthy,
+      [],
+      two,
+      ctx("conservative", [win(), win({ id: "weekly", label: "Weekly window" })], { config: two }),
+    );
+    expect(verdict(r, "m")).toMatchObject({
+      verdict: "downsize",
+      reasons: [expect.stringContaining("only light items start in conservative mode")],
+      limit: "conservative mode",
+    });
+  });
+
   test("conservative keeps a large reserve and starts only light items", () => {
     const r = admit(
       [medium(), light()],

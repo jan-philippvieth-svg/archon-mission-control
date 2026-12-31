@@ -117,7 +117,8 @@ the item's demand and `avail = 100 − u − R`:
 4. **`balanced`**: spreads use evenly until the reset. With the window `L` hours long and `T` hours
    to its reset, the item starts while `u + R + d` stays below `100 × (1 − T/L)` plus
    `balancedSlackPercent` (10), and below `100 − maximizeReservePercent`; otherwise it waits until
-   the pace line reaches it. Without a known reset the window counts as unknown.
+   the pace line reaches it. Without a known reset there is no pace line: only light items start
+   until a reading with a reset time arrives.
 5. **`maximize-included-usage`**: uses included capacity before the reset. An item starts while
    `d ≤ avail − maximizeReservePercent` (5); one that would fit as light is told to _downsize_,
    others wait until the reset. When `avail` falls below `nearExhaustionPercent` (15) only light
