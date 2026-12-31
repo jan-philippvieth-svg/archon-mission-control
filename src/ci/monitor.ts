@@ -58,6 +58,7 @@ type Outcome =
   | { kind: "passed" }
   | { kind: "failed" }
   | { kind: "running" }
+  | { kind: "not-run" }
   | { kind: "blocked"; reason: BlockReason; detail: string; pendingJobs: string[] };
 
 /** Stops the remaining reads of a tick once GitHub rate-limits them. */
@@ -86,6 +87,8 @@ export class CiMonitor {
     string,
     Map<number, { classifiedAt: string | null; observation: RunObservation }>
   >();
+  /** Runs whose jobs were read for timings, including runs without any job to record. */
+  private readonly timed = new Map<string, Set<number>>();
 
   constructor(
     private readonly db: Db,
@@ -134,7 +137,7 @@ export class CiMonitor {
       else await this.refreshPeriodic(report);
       for (const { repo, projectId } of this.repos()) {
         try {
-          await this.verify(repo, projectId, report);
+          await this.verify(repo, projectId, report, errors);
         } catch (err) {
           if (err instanceof RateLimited) throw err;
           errors.set(repo, (err as Error).message);
@@ -178,6 +181,7 @@ export class CiMonitor {
     repo: string,
     projectId: string,
     report: { notes: string[] },
+    errors: Map<string, string>,
   ): Promise<void> {
     const snapshot = getSnapshot<PullWithChecks[]>(this.db, `github:${repo}:pulls`);
     const pulls = snapshot?.data ?? [];
@@ -210,35 +214,53 @@ export class CiMonitor {
     }
     for (const e of listLedger(this.db, { statuses: ["unverified"], repo }))
       candidates.add(e.headSha);
-    for (const sha of candidates)
-      await this.isolated(report, `${repo} at ${sha.slice(0, 7)}`, async () => {
-        const { workflow_runs } = await this.read(() =>
-          this.github.workflowRuns(repo, { headSha: sha, perPage: 50 }),
+    // An unread run leaves the probe without evidence, so it reports unknown.
+    const unread = (message: string | null) => {
+      if (message && !errors.has(repo)) errors.set(repo, message);
+    };
+    for (const sha of candidates) {
+      const at = `${repo} at ${sha.slice(0, 7)}`;
+      let runs: WorkflowRun[] = [];
+      unread(
+        await this.isolated(report, at, async () => {
+          runs = (
+            await this.read(() => this.github.workflowRuns(repo, { headSha: sha, perPage: 50 }))
+          ).workflow_runs;
+        }),
+      );
+      const latest = new Map<string, WorkflowRun>();
+      for (const run of runs) {
+        const current = latest.get(run.path);
+        if (!current || run.created_at > current.created_at) latest.set(run.path, run);
+      }
+      const pull = pulls.find((p) => p.head.sha === sha) ?? null;
+      for (const run of latest.values())
+        unread(
+          await this.isolated(report, `${at}, run ${run.id}`, async () => {
+            const outcome = await this.classify(repo, run);
+            if (outcome) this.apply(repo, projectId, pull, run, outcome);
+          }),
         );
-        const latest = new Map<string, WorkflowRun>();
-        for (const run of workflow_runs) {
-          const current = latest.get(run.path);
-          if (!current || run.created_at > current.created_at) latest.set(run.path, run);
-        }
-        const pull = pulls.find((p) => p.head.sha === sha) ?? null;
-        for (const run of latest.values()) {
-          const outcome = await this.classify(repo, run);
-          if (outcome) this.apply(repo, projectId, pull, run, outcome);
-        }
-      });
+    }
   }
 
-  /** A failed read skips only its own pull request or SHA; a rate limit stops the tick. */
+  /**
+   * A failed read skips only its own pull request, SHA or run and returns its message;
+   * a rate limit stops the tick.
+   */
   private async isolated(
     report: { notes: string[] },
     what: string,
     fn: () => Promise<void>,
-  ): Promise<void> {
+  ): Promise<string | null> {
     try {
       await fn();
+      return null;
     } catch (err) {
       if (err instanceof RateLimited) throw err;
-      report.notes.push(`CI verification of ${what} failed: ${(err as Error).message}`);
+      const message = (err as Error).message;
+      report.notes.push(`CI verification of ${what} failed: ${message}`);
+      return message;
     }
   }
 
@@ -289,7 +311,7 @@ export class CiMonitor {
     }
     block ??= refusal;
     observe(started(jobs), block?.reason ?? null);
-    if (!block) return { kind: "failed" };
+    if (!block) return jobs.some(ran) ? { kind: "failed" } : { kind: "not-run" };
     return { ...block, kind: "blocked", pendingJobs: notPassed.map((j) => j.name) };
   }
 
@@ -320,6 +342,7 @@ export class CiMonitor {
         if (entry?.status === "unverified") markFailed(this.db, entry, run, now);
         return;
       case "running":
+      case "not-run":
         if (entry?.status === "unverified") touchEntry(this.db, entry, now);
         return;
       case "blocked": {
@@ -456,16 +479,22 @@ export class CiMonitor {
     return billingPeriod(this.clock(), this.config.ci.accounts[owner]?.resetDay ?? 1);
   }
 
-  /** Each completed run's jobs are read once, oldest first, a bounded number per refresh. */
+  /**
+   * Each completed run's jobs are read once, oldest first, a bounded number per refresh. A run
+   * without jobs leaves no row, so it is remembered in memory and read again only after a restart.
+   */
   private async recordTimings(repo: string, isPublic: boolean, runs: WorkflowRun[]): Promise<void> {
-    const known = new Set(
-      this.db
-        .query<{ run_id: number }, [string]>(
-          "SELECT DISTINCT run_id FROM ci_job_timings WHERE repo = ?",
-        )
-        .all(repo)
-        .map((r) => r.run_id),
-    );
+    const known =
+      this.timed.get(repo) ??
+      new Set(
+        this.db
+          .query<{ run_id: number }, [string]>(
+            "SELECT DISTINCT run_id FROM ci_job_timings WHERE repo = ?",
+          )
+          .all(repo)
+          .map((r) => r.run_id),
+      );
+    this.timed.set(repo, known);
     const todo = runs
       .filter((r) => r.status === "completed" && !known.has(r.id))
       .sort((a, b) => a.created_at.localeCompare(b.created_at))
@@ -509,6 +538,7 @@ export class CiMonitor {
           );
         }
       })();
+      known.add(run.id);
     }
   }
 

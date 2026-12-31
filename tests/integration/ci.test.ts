@@ -145,6 +145,19 @@ describe("blocked verification ledger", () => {
     });
   });
 
+  test("a re-run cancelled before any job ran keeps the entry unverified and its decision open", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    h.github.ci.rerun(onlyEntry(h).blockedRunId as number, [
+      { name: "lint", conclusion: "cancelled", started: false },
+      { name: "e2e", conclusion: "cancelled", started: false },
+    ]);
+    await h.app.orchestrator.tick();
+    expect(onlyEntry(h)).toMatchObject({ status: "unverified", reason: "billing" });
+    expect(openCi(h, "ci-blocked")).toHaveLength(1);
+  });
+
   test("a confirmation covers one blocked run: an entry that failed and is refused again needs a new one", async () => {
     const h = harness();
     await h.app.orchestrator.tick();
@@ -221,8 +234,28 @@ describe("blocked verification ledger", () => {
     expect(entry(41)?.status).toBe("unverified");
     expect(entry(43)?.status).toBe("verified");
     expect(report.notes.join()).toContain(
-      `CI verification of ${API} at ${pullSha(41).slice(0, 7)} failed`,
+      `CI verification of ${API} at ${pullSha(41).slice(0, 7)}, run ${run41} failed`,
     );
+    const probe = getSnapshot<Record<string, Probe>>(h.app.db, ciKeys.probe)?.data?.[API];
+    expect(probe?.state).toBe("unknown");
+  });
+
+  test("an unreadable run does not hide another workflow's refusal on the same SHA", async () => {
+    const h = harness();
+    const run41 = h.github.ci.runs.find((r) => r.head_sha === pullSha(41))?.id as number;
+    h.github.ci.addRun({
+      repo: API,
+      sha: pullSha(41),
+      branch: "archon/task-validate-headers",
+      path: ".github/workflows/e2e.yml",
+      ago: 120,
+      jobs: [{ name: "e2e", conclusion: "failure", annotations: [BILLING_REFUSAL] }],
+    });
+    h.github.failures.push({ path: new RegExp(`/actions/runs/${run41}/jobs$`), status: 500 });
+    await h.app.orchestrator.tick();
+    expect(listLedger(h.app.db).map((e) => [e.workflowPath, e.status])).toEqual([
+      [".github/workflows/e2e.yml", "unverified"],
+    ]);
   });
 
   test("an unreadable pull list supersedes nothing", async () => {
@@ -291,6 +324,36 @@ describe("usage and limits", () => {
       remaining: 0,
       resetAt: new Date(h.github.rateLimit.reset * 1000).toISOString(),
     });
+  });
+
+  test("completed runs without jobs do not stop the newer runs from being timed", async () => {
+    const h = harness();
+    for (let i = 0; i < 25; i++) {
+      const id = h.github.ci.addRun({
+        repo: API,
+        sha: `${i}`.padEnd(40, "c"),
+        branch: "main",
+        event: "push",
+        ago: 9 * 60 - i,
+        jobs: [],
+      });
+      const run = h.github.ci.runs.find((r) => r.id === id);
+      if (run) run.conclusion = "startup_failure";
+    }
+    const newest = h.github.ci.addRun({
+      repo: API,
+      sha: "d".repeat(40),
+      branch: "main",
+      jobs: green,
+    });
+    for (let tick = 0; tick < 3; tick++) {
+      await h.app.orchestrator.tick();
+      h.advance(REFRESH_MS);
+    }
+    const timed = h.app.db
+      .query<{ n: number }, [number]>("SELECT COUNT(*) AS n FROM ci_job_timings WHERE run_id = ?")
+      .get(newest);
+    expect(timed?.n).toBe(green.length);
   });
 
   test("a low remaining rate limit defers the periodic reads but keeps verifying", async () => {
