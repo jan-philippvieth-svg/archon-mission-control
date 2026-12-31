@@ -102,6 +102,13 @@ logged "exec -T mission-control amc backup --stdout"
 check $? "backup reads from the running service"
 
 reset_log
+before=$(listing)
+env_before=$(cksum <"$B/.env")
+STUB_RUNNING=1 script update --version 2.0.0 --dry-run >/dev/null
+[ "$(listing)" = "$before" ] && [ "$(cksum <"$B/.env")" = "$env_before" ] && ! mutating
+check $? "update --dry-run changes nothing"
+
+reset_log
 STUB_RUNNING=1 script update --version 2.0.0 >/dev/null
 grep -q "^AMC_VERSION=2.0.0$" "$B/.env"
 check $? "update switches AMC_VERSION"
@@ -128,6 +135,14 @@ script rollback --dry-run >/dev/null
 check $? "rollback --dry-run changes nothing"
 
 reset_log
+! err=$(STUB_RESTORE_FAIL=1 script rollback --yes 2>&1 >/dev/null)
+check $? "a failed rollback exits with an error"
+grep -q "^AMC_VERSION=2.0.0$" "$B/.env" && [ -f "$B/.amc-state/previous-version" ]
+check $? "a failed rollback restores AMC_VERSION and keeps the update record"
+printf "%s" "$err" | grep -q "rollback failed: AMC_VERSION is 2.0.0 again" && ! logged "up -d"
+check $? "a failed rollback says what state it left and starts nothing"
+
+reset_log
 script rollback --yes >/dev/null
 grep -q "^AMC_VERSION=1.2.3-test$" "$B/.env"
 check $? "rollback restores AMC_VERSION"
@@ -141,6 +156,9 @@ backup=$(find "$B/backups" -name '*drill*.db' | head -n 1)
 reset_log
 ! script restore "$backup" 2>/dev/null >/dev/null && ! mutating
 check $? "restore without --yes is refused"
+before=$(listing)
+script restore "$backup" --yes --dry-run >/dev/null && [ "$(listing)" = "$before" ] && ! mutating
+check $? "restore --dry-run changes nothing"
 printf 'x' >>"$backup"
 ! script restore "$backup" --yes 2>/dev/null >/dev/null && ! mutating
 check $? "restore refuses a backup that fails its checksum"
@@ -152,6 +170,11 @@ reset_log
 check $? "uninstall --purge-data without --yes is refused"
 [ ! -s "$STUB_LOG" ]
 check $? "a refused purge calls no docker command"
+before=$(listing)
+STUB_RUNNING=1 script uninstall --purge-data --yes --dry-run >/dev/null
+[ "$(listing)" = "$before" ] && ! mutating
+check $? "uninstall --purge-data --yes --dry-run changes nothing"
+reset_log
 script uninstall >/dev/null
 logged " down" && ! logged "down -v"
 check $? "uninstall removes the container but keeps the volume"
