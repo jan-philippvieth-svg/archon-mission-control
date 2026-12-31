@@ -1,0 +1,38 @@
+{
+  "name": "archon-mission-control",
+  "version": "0.1.0",
+  "description": "Cross-project dashboard and governed autonomous orchestration for Archon",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "bun": ">=1.4.2"
+  },
+  "scripts": {
+    "dev": "bun --watch src/main.ts",
+    "start": "bun src/main.ts",
+    "build": "bun build src/web/client/main.ts --outdir dist --target browser --minify && bun build src/main.ts --outdir dist/server --target bun",
+    "lint": "biome lint .",
+    "format": "biome format --write .",
+    "format:check": "biome format .",
+    "typecheck": "tsc --noEmit",
+    "test": "bun test tests/unit tests/integration",
+    "test:e2e": "playwright test",
+    "screenshots": "bun scripts/screenshots.ts",
+    "check:licenses": "bun scripts/check-licenses.ts --check",
+    "licenses:update": "bun scripts/check-licenses.ts",
+    "check:markers": "bun scripts/check-private-markers.ts",
+    "demo": "bun scripts/demo.ts",
+    "demo:mocks": "bun tests/mocks/serve.ts"
+  },
+  "dependencies": {
+    "hono": "4.12.18",
+    "zod": "4.4.3"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "@playwright/test": "1.66.1",
+    "@types/bun": "1.5.0",
+    "typescript": "5.9.3"
+  }
+}

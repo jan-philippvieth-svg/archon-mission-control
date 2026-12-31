@@ -1,0 +1,11 @@
+title = "archon-mission-control"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Synthetic fixtures and hashed denylist"
+paths = [
+  '''scripts/private-markers\.sha256''',
+  '''bun\.lock''',
+]

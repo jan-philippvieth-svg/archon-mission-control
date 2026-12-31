@@ -6,3 +6,8 @@ dist/
 *.log
 __pycache__/
 *.pyc
+data/
+test-results/
+playwright-report/
+screenshots-out/
+.amc-tmp/
