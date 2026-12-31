@@ -651,6 +651,11 @@ describe("AI integrations view", () => {
     const lastCall = async () =>
       (await (await ops.get("/ai")).text()).match(/<td><span class="muted">never<\/span><\/td>/);
     expect(await lastCall()).not.toBeNull();
+    const refused = await web.request(`${PUBLIC}/api/read/v1/tools/get_project_status`, {
+      headers: bearer(tokenOf(secret)),
+    });
+    expect(refused.status).toBe(400);
+    expect(await lastCall()).not.toBeNull();
     const own = await web.request(`${PUBLIC}/api/read/v1/tools/list_projects`, {
       headers: bearer(tokenOf(secret)),
     });
@@ -675,6 +680,10 @@ describe("AI integrations view", () => {
     expect(view).toContain("ai.tool.list_projects");
     expect(view).toContain("dashboard-test");
     expect(view).not.toContain(`ai:${connection.id}`);
+    expect(view).toContain(
+      `<a href="/ai/connections/${encodeURIComponent(connection.id)}">${connection.name}</a>`,
+    );
+    expect(view).not.toContain(`<td>${connection.id}</td>`);
     const revoked = await (await ops.get(`/ai/connections/${connection.id}`)).text();
     expect(revoked).not.toContain("Test connection");
     expect(revoked).toContain("this connection is revoked");

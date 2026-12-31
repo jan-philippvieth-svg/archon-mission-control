@@ -315,6 +315,8 @@ describe("authentication and roles", () => {
       "/\n/evil.example.com",
       "https://evil.example.com",
       "evil",
+      "//[",
+      "//:99999",
     ]) {
       expect(await target(next), JSON.stringify(next)).toBe("/");
     }

@@ -230,6 +230,15 @@ function who(e: AuditEntry, names: Map<string, string>): string {
   return name ?? e.actor;
 }
 
+/** Connection actions target the connection itself; show it the way the connection list does. */
+function Target(props: { e: AuditEntry; names: Map<string, string> }) {
+  const { target, action } = props.e;
+  if (target === null) return <></>;
+  const name = action.startsWith("ai.connection.") ? props.names.get(target) : undefined;
+  if (name === undefined) return <>{target}</>;
+  return <a href={`/ai/connections/${encodeURIComponent(target)}`}>{name}</a>;
+}
+
 function RecentCalls(props: { calls: AuditEntry[]; names: Map<string, string> }) {
   if (props.calls.length === 0) return <Empty text="no calls recorded yet" />;
   return (
@@ -258,7 +267,9 @@ function RecentCalls(props: { calls: AuditEntry[]; names: Map<string, string> })
                 <td>
                   <code>{e.action}</code>
                 </td>
-                <td>{e.target ?? ""}</td>
+                <td>
+                  <Target e={e} names={props.names} />
+                </td>
                 <td>
                   <Pill text={e.outcome} tone={e.outcome === "ok" ? "running" : "failed"} />
                   {typeof d.error === "string" ? ` ${d.error}` : ""}

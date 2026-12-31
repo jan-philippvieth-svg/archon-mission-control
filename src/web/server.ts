@@ -128,7 +128,12 @@ function safeBack(value: unknown): string {
   if (typeof value !== "string" || !value.startsWith("/")) return "/";
   // The WHATWG parser reads `/\host` and `/<tab>/host` as `//host`, as browsers do.
   const base = "http://same.invalid";
-  const url = new URL(value, base);
+  let url: URL;
+  try {
+    url = new URL(value, base);
+  } catch {
+    return "/";
+  }
   return url.origin === base ? `${url.pathname}${url.search}${url.hash}` : "/";
 }
 
