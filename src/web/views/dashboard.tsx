@@ -1013,7 +1013,10 @@ export function ReportPage(props: { ctx: PageContext; report: CompletionReport }
               <li>
                 <strong>{d.title}</strong> — {d.why}{" "}
                 {d.evidence.map((e) => (
-                  <Ext href={e.url}>{`[${e.label}]`}</Ext>
+                  <>
+                    <Ext href={e.url}>{`[${e.label}]`}</Ext>
+                    {e.detail ? ` ${e.detail} ` : ""}
+                  </>
                 ))}{" "}
                 <span class="muted">
                   <When at={d.at} />

@@ -22,8 +22,9 @@ LABEL org.opencontainers.image.title="Archon Mission Control" \
   org.opencontainers.image.licenses="MIT" \
   org.opencontainers.image.base.name="docker.io/oven/bun:1.4.2-slim" \
   org.opencontainers.image.base.digest="sha256:cb3bbbb08e13a4a2ff400f24c7a2a1d5efa83f6ef8544d52d95a519631e2fc61"
-# tini is PID 1 and reaps orphaned children. git is used only by the operator-confirmed patch
-# backup of uncommitted work (recovery runbook). Security updates arrive by bumping the snapshot.
+# tini is PID 1 and reaps orphaned children. git only reads a run's checkout, for the backup of
+# uncommitted work taken before every cancel and abandon and by the recovery runbook. Security
+# updates arrive by bumping the snapshot.
 RUN rm -f /etc/apt/sources.list /etc/apt/sources.list.d/* \
   && echo "deb [check-valid-until=no] https://snapshot.debian.org/archive/debian/${DEBIAN_SNAPSHOT} trixie main" \
     > /etc/apt/sources.list \
