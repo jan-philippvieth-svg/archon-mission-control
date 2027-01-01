@@ -187,10 +187,13 @@ migration 5). It needs neither Archon nor the tick: it lists open pull requests 
 (every page; a repository with more open pull requests than 20 pages hold fails the run), re-reads
 each pull request and renews its lease right before a write, backs off
 exponentially on failure (at most 15 minutes; a failed repository read backs off only that
-repository, the loop keeps its interval for the others), and raises a `draft` decision from the second
-consecutive failure or when no run succeeded within `actions.draftGuard.staleAfterMinutes`; both
-resolve on the next success. A failed read skips only its repository or pull request; the run
-still guards the others and then counts as failed. A run that outlives its lease TTL is treated as hung: the next run
+repository, with its next read time persisted in the state row (`repo_backoff`, migration 7), the
+loop keeps its interval for the others), and raises a `draft` decision from the second
+failure without a success in between or when no run succeeded within
+`actions.draftGuard.staleAfterMinutes`; both resolve on the next success. A failed read skips only
+its repository or pull request; the run still guards the others and then counts as failed. A run
+that only skipped backed-off repositories counts as neither failed nor succeeded while it read at
+least one other repository; with nothing read it counts as failed. A run that outlives its lease TTL is treated as hung: the next run
 takes a new lease token, and the hung run's renewal fails before a write, a decision or its
 final record, so it writes nothing more: no failure, no counts, no decision, no per-repository backoff.
 Under the emergency stop or `access.readOnly` it keeps reading and records how many governed pull
