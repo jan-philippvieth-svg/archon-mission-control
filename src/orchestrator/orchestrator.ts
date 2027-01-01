@@ -1176,6 +1176,20 @@ export class Orchestrator {
       }
     }
 
+    const lastResume = intents(this.d.db, { runId: run.id }).find((i) => i.kind === "resume");
+    const maybeContinuing =
+      run.status === "failed" &&
+      (lastResume?.outcome === "skipped" || lastResume?.outcome === "unknown");
+    if (maybeContinuing) {
+      evidence.push({
+        label: "last resume",
+        detail:
+          lastResume.outcome === "skipped"
+            ? "skipped: Archon answered that the run is already continuing in another process"
+            : "unanswered: Archon may have accepted it and be continuing the run",
+      });
+    }
+
     const outcome =
       run.status === "completed" ? "succeeded" : run.status === "failed" ? "failed" : "cancelled";
     let artifacts: { files: string[] } | { error: string };
@@ -1212,9 +1226,11 @@ export class Orchestrator {
                 workingPath: run.working_path ?? null,
                 branch: item.branch,
               })
-            : outcome === "failed"
-              ? "The failure policy does not cover this failure (or its automatic resumes are used up). Resume the run, requeue the item (the next launch adopts this run's worktree and branch), or drop it."
-              : "The run was cancelled without a Mission Control pause. Requeue the item to continue by adopting the run, or drop it.",
+            : maybeContinuing
+              ? "The last resume of this run was skipped because Archon reported it already continuing in another process, or it was never answered, and the item's automatic resumes are used up. Archon may still be writing to the run's branch, so do not requeue yet: the next launch would adopt that branch as a second writer. Check the run in Archon; once it shows no continuation, resume the run, requeue the item, or drop it."
+              : outcome === "failed"
+                ? "The failure policy does not cover this failure (or its automatic resumes are used up). Resume the run, requeue the item (the next launch adopts this run's worktree and branch), or drop it."
+                : "The run was cancelled without a Mission Control pause. Requeue the item to continue by adopting the run, or drop it.",
           evidence,
           dedupeKey: `failure:${run.id}:${endedAt(run)}`,
         },
@@ -2293,7 +2309,7 @@ export class Orchestrator {
           target,
           {},
           actor,
-          `${actor.name} abandoned the run after Mission Control backed it up. Its branch stays in Archon; requeue the item to adopt it.`,
+          `${actor.name} abandoned the run after Mission Control backed it up. Its branch stays in Archon; ${itemId ? "requeue the item to adopt it" : "no item owns the run, so nothing adopts it"}.`,
         );
         if (abandoned.ok)
           return `abandon sent for run ${action.runId}; backed up to ${abandoned.backup}`;
