@@ -91,12 +91,13 @@ autonomy stays off until an operator enables it in the Operator view.
 | [Operator manual](docs/operator-manual.md)                 | modes, backlog, decisions, capacity, CI budgets, blocked verification, emergency stop, runbook      |
 | [Importing a file-kept backlog](docs/import-legacy.md)     | `amc import-legacy`: manifest, dry run, what is created, idempotency                                |
 | [The only dispatcher](docs/dispatcher.md)                  | mandates, the `finish` gate, GitHub rate limits, watch.sh replacement, cutover from chat sessions   |
+| [Staged activation](docs/activation.md)                    | from read-only to continuous: stages, owner approvals, drills, acceptance checks, rollbacks, tests  |
 | [Resources](docs/resources.md)                             | admission control, enforced vs advisory limits                                                      |
 | [Capacity and strategy](docs/capacity.md)                  | quota windows and sources, demand, strategy modes, exhaustion and resume                            |
 | [Backup, restore, updates](docs/backup-restore-update.md)  | deploy scripts, rollback, what a backup contains                                                    |
 | [Security](docs/security.md)                               | security concept                                                                                    |
 | [AI integrations](docs/ai-integrations.md)                 | connecting Claude, ChatGPT and other MCP clients; tested and untested paths                         |
-| [Read API](docs/ai-read-api.md)                            | the twelve read-only tools, envelope, pagination, errors, versioning                                |
+| [Read API](docs/ai-read-api.md)                            | the thirteen read-only tools, envelope, pagination, errors, versioning                              |
 | [AI security](docs/ai-security.md)                         | threat model, prompt-injection hardening, remote exposure behind TLS                                |
 | [Go public over HTTPS](docs/https-exposure.md)             | optional Caddy overlay for hosted AI clients, `amc expose-check`, rollback                          |
 | [Troubleshooting](docs/troubleshooting.md)                 | zombies, `workflow` scope, `/tmp`, billing, quota resets, cookies behind a proxy, `expose-check`    |

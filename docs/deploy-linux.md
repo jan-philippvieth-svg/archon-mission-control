@@ -56,9 +56,9 @@ root at its own path. It sets no `pid:`, no `cgroup:`, no privileges and no Dock
    "archon": { "worktreesMount": "/srv/archon/workspaces", "worktreesPrefix": "/srv/archon/workspaces" }
    ```
 
-3. `deploy/update.sh` with the current version (or `docker compose -f compose.yaml -f
-   compose.host.yaml up -d`) recreates Mission Control only, then `docker compose exec
-   mission-control amc validate` reports `host.cgroup`.
+3. `docker compose -f compose.yaml -f compose.host.yaml up -d` recreates Mission Control only
+   (`deploy/update.sh` with the running version does nothing while it is healthy), then
+   `docker compose exec mission-control amc validate` reports `host.cgroup`.
 
 Each figure names whose it is, on the page and in `get_host_health` (`scope`):
 

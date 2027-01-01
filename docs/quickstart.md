@@ -85,7 +85,8 @@ docker compose exec mission-control amc validate
 ## Next
 
 - Keep it read-only until the dashboard matches what Archon shows. Enabling writes and autonomy is
-  a reviewed change: [enterprise installation](enterprise-installation.md#change-management-for-writes-and-autonomy).
+  a reviewed change: [enterprise installation](enterprise-installation.md#change-management-for-writes-and-autonomy),
+  taken stage by stage with the owner's approval: [staged activation](activation.md).
 - Updates, backups and rollback: `deploy/update.sh`, `deploy/backup.sh`, `deploy/rollback.sh`
   ([backup-restore-update](backup-restore-update.md)).
 - Let ChatGPT, Claude or another MCP client read project state: [AI integrations](ai-integrations.md)
