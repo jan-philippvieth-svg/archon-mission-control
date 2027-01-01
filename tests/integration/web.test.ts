@@ -183,10 +183,10 @@ describe("views", () => {
     );
     const b = new Browser(web);
     const overview = await (await b.get("/")).text();
-    expect(overview).toContain("<dt>items awaiting decision</dt>");
+    expect(overview).toContain("<dt>backlog items awaiting decision</dt>");
     const management = await (await b.get("/management")).text();
     expect(management).toContain("Synthetic open decision");
-    expect(management).toContain(">Items awaiting decision</th>");
+    expect(management).toContain(">Backlog items awaiting decision</th>");
     for (const page of [overview, management]) expect(page).not.toMatch(/>needs decision</i);
   });
 
