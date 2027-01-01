@@ -337,7 +337,9 @@ continuation ends with its process and leaves the run `failed`.
   and the item is not marked failed. An automatic resume that is skipped as in flight, or whose
   answer never came, leaves the item on its run, so no requeue can adopt a branch Archon may still
   be writing to. Each such attempt uses one of the item's automatic resumes; once they are used
-  up, the failure goes to an operator.
+  up, the failure goes to an operator. That decision names the last resume as skipped or
+  unanswered and says not to requeue yet: check the run in Archon first, because a requeue starts
+  an adopting launch on the run's branch.
 
 ### Backups before every intervention
 

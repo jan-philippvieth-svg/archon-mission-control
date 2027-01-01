@@ -721,11 +721,14 @@ describe("failure handling", () => {
       expect(resumes).toBe(2);
       expect(readdirSync(join(h.app.config.dataDir, "recovery", runId))).toHaveLength(1);
       expect(h.app.queue.item(id).state).toBe("needs_decision");
-      expect(
-        listDecisions(h.app.db, { status: "open" }).some(
-          (d) => d.category === "failure" && d.runId === runId,
-        ),
-      ).toBe(true);
+      const failure = listDecisions(h.app.db, { status: "open" }).find(
+        (d) => d.category === "failure" && d.runId === runId,
+      );
+      expect(failure?.evidence.find((e) => e.label === "last resume")?.detail).toStartWith(
+        status === 409 ? "skipped:" : "unanswered:",
+      );
+      expect(failure?.why).toContain("do not requeue yet");
+      expect(failure?.why).not.toContain("the next launch adopts");
     }
   });
 
