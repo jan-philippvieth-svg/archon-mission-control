@@ -168,6 +168,28 @@ describe("views", () => {
     }
   });
 
+  test("the per-project decision figure says it counts backlog items, not open decisions", async () => {
+    const { h, web } = setup();
+    raiseDecision(
+      h.app.db,
+      {
+        kind: "operator",
+        category: "draft",
+        projectId: "cb-demo-web",
+        title: "Synthetic open decision",
+        why: "Synthetic.",
+      },
+      h.now(),
+    );
+    const b = new Browser(web);
+    const overview = await (await b.get("/")).text();
+    expect(overview).toContain("<dt>items awaiting decision</dt>");
+    const management = await (await b.get("/management")).text();
+    expect(management).toContain("Synthetic open decision");
+    expect(management).toContain(">Items awaiting decision</th>");
+    for (const page of [overview, management]) expect(page).not.toMatch(/>needs decision</i);
+  });
+
   test("assistant reads do not push other entries out of the activity and CI feeds", async () => {
     const { h, web } = setup();
     audit(h.app.db, ORCHESTRATOR, "ci.ledger.blocked", "synthetic/feed", "refused");

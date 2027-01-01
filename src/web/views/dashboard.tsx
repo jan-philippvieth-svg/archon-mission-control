@@ -193,7 +193,7 @@ function ProjectCards(props: { model: ReadModel }) {
                 <dd>{mine.filter((i) => i.state === "active").length}</dd>
               </div>
               <div>
-                <dt>needs decision</dt>
+                <dt>items awaiting decision</dt>
                 <dd>{mine.filter((i) => i.state === "needs_decision").length}</dd>
               </div>
               <div>
@@ -549,7 +549,7 @@ export function ManagementPage(props: { ctx: PageContext }) {
                 <th scope="col">Project</th>
                 <th scope="col">Queued</th>
                 <th scope="col">Active</th>
-                <th scope="col">Needs decision</th>
+                <th scope="col">Items awaiting decision</th>
                 <th scope="col">Delivered</th>
               </tr>
             </thead>
