@@ -71,6 +71,8 @@ else
   TOKEN=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
   hash=$(printf '%s' "$TOKEN" | sha256_stdin)
   sed "s/0\{64\}/$hash/" "$ROOT/config/examples/quickstart.json" >"$CONFIG.tmp.$$"
+  # Readable by all: it holds only the token's SHA-256, and the container's user must read the
+  # bind mount whoever owns it on the host.
   chmod 644 "$CONFIG.tmp.$$"
   mv "$CONFIG.tmp.$$" "$CONFIG"
   say "created mission-control.config.json (read-only, one operator)"
