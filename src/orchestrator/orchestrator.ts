@@ -1179,7 +1179,8 @@ export class Orchestrator {
     const lastResume = intents(this.d.db, { runId: run.id }).find((i) => i.kind === "resume");
     const maybeContinuing =
       run.status === "failed" &&
-      (lastResume?.outcome === "skipped" || lastResume?.outcome === "unknown");
+      lastResume?.params.idempotencyKey === resumeKey(run) &&
+      (lastResume.outcome === "skipped" || lastResume.outcome === "unknown");
     if (maybeContinuing) {
       evidence.push({
         label: "last resume",
