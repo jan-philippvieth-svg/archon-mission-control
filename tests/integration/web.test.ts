@@ -917,6 +917,23 @@ describe("backlog without JavaScript", () => {
     expect(history).toContain("move");
   });
 
+  test("↑ past a neighbour of equal priority passes every item tied with it, the documented limit", async () => {
+    const { h, web } = setup();
+    await h.app.orchestrator.tick();
+    const b = new Browser(web);
+    const csrf = await b.csrf("/operator");
+    for (const title of ["Synthetic tied first", "Synthetic tied second", "Synthetic tied third"])
+      await b.post("/actions/request", { projectId: "cb-demo-docs", title, csrf });
+    const [first, second, third] = await queueIds(b);
+    await b.post("/actions/queue", {
+      type: "move",
+      itemId: third as string,
+      direction: "up",
+      csrf,
+    });
+    expect(await queueIds(b)).toEqual([third, first, second] as string[]);
+  });
+
   test("a dropped request is named in the change history and the activity feed", async () => {
     const { h, web } = setup();
     const b = new Browser(web);
