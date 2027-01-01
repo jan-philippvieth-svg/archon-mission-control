@@ -22,7 +22,8 @@ Keep changes of your own, such as an extra network, in `compose.override.yaml` (
 `compose.override.yml`) next to `compose.yaml`. The `deploy/` scripts pass it as the last
 compose file, after the overlays, so it overrides them as a plain `docker compose` would, and each
 script says which files it uses (`compose files: compose.yaml compose.override.yaml`).
-`AMC_COMPOSE_OVERRIDE=off` in `.env` leaves it out.
+`AMC_COMPOSE_OVERRIDE=off` in `.env` leaves it out of the scripts' calls; a plain
+`docker compose` without `-f` still loads it.
 
 What the image and `compose.yaml` set, and why:
 
