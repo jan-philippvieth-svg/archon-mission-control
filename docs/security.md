@@ -31,6 +31,9 @@ and `business`). Users see only their realms; all reads — pages, JSON, metrics
 are filtered on the server, and actions on items, runs or decisions of another realm are refused.
 Decisions that belong to no project are shown in every realm, so they name no repository, run or
 error; the page they link to shows that detail filtered by realm ([architecture D21](architecture.md)).
+Why an item waits names a dependency, conflicting work or another item of a realm the reader cannot
+see as "an item you cannot see", and a GitHub owner's Actions figures and budget alerts reach only a
+reader who sees every project of that owner ([architecture D22](architecture.md)).
 
 **AI assistant access.** ChatGPT, Claude and other MCP clients read through fourteen read-only
 tools, over stdio or `/mcp` and `/api/read/v1` on the same port. Each connection is created by an

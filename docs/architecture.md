@@ -288,6 +288,20 @@ of one instance-wide loop would become several decisions that all resolve on the
 and a run-level error belongs to no project); filtering a decision's text at render time (it is
 free text, so the filter would have to parse errors it did not write).
 
+**D22 — What spans realms is read per reader, from structure, not text.** A reason an item waits
+(`src/scheduler/reason.ts`) that names other work — a dependency, its external CI head, a
+conflicting running item, the item capacity is reserved for or maximize mode prefers — carries
+that work's project and a redacted text ("waits for an item you cannot see"); one that quotes a
+GitHub owner's Actions figures carries every project of that owner. `ReadModel.queueView`
+redacts per reader, so Backlog, the item page, Capacity, `/api/queue` and every read tool agree,
+and the item trace shows such a dependency in a queue command the same way. An operator's refused
+start and its override audit are read by everyone who sees the item, so they name only work of
+the item's project. The Actions budget alert is a decision of its owner (`owner`, migration 9),
+not of a project, and is shown only to a reader who sees every project of that owner, the rule
+`get_capacity` reports as `hidden`. Rejected: one budget alert per project (each would still carry
+the owner's figures); keeping cross-realm references out of reasons for everyone (a reader of
+both realms would lose what the item waits for); filtering reason text at render time (D21).
+
 **PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
 GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or
 every ten minutes); classification runs at read time for the view and `get_pr_hygiene`. The
