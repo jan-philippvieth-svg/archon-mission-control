@@ -85,6 +85,32 @@ export function logout(db: Db, token: string): void {
   db.query("DELETE FROM sessions WHERE token_sha256 = ?").run(sha256Hex(token));
 }
 
+export interface UserSessions {
+  user: string;
+  sessions: number;
+  nextExpiry: string;
+}
+
+/** Unexpired sessions per user, with the one that ends first. */
+export function listSessions(db: Db, now: number): UserSessions[] {
+  return db
+    .query<UserSessions, [string]>(
+      `SELECT user_name AS user, COUNT(*) AS sessions, MIN(expires_at) AS nextExpiry
+       FROM sessions WHERE expires_at > ? GROUP BY user_name ORDER BY user_name`,
+    )
+    .all(new Date(now).toISOString());
+}
+
+/**
+ * Ends every session, or every session of one user, at its next request. Rotating a sign-in token
+ * does not do this on its own: a session is bound to the user's name, not to the token's hash.
+ */
+export function revokeSessions(db: Db, scope: { user?: string }): number {
+  return scope.user === undefined
+    ? db.query("DELETE FROM sessions").run().changes
+    : db.query("DELETE FROM sessions WHERE user_name = ?").run(scope.user).changes;
+}
+
 export function sessionUser(
   db: Db,
   config: Config,

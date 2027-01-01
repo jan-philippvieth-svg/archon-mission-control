@@ -155,8 +155,38 @@ longer covers its projects; in proxy mode remove connections yourself when peopl
   mode 0600 (the installer does).
 - `amc validate` warns when the GitHub token is a classic token with write scopes.
 - Rotate by replacing the value and running `docker compose up -d --force-recreate`. For user
-  tokens, replace the hash; existing sessions end at `auth.sessionHours`.
+  sign-in tokens, replace the hash and revoke the sessions, as below.
 - Credentials are redacted from every log line, audit entry and validate report.
+
+### Rotating a sign-in token
+
+A session is bound to the user's name, not to the token it signed in with, so replacing
+`tokenSha256` alone keeps every open session alive until `auth.sessionHours` ends it.
+`amc sessions revoke` (0.2.0 and later) ends them at their next request; it is audited as
+`sessions.revoke` with the number of sessions. Run the steps as the user that owns the
+installation directory, with Mission Control stopped between the edit and the revoke, so nobody
+signs in with the old token in between:
+
+```sh
+cd /opt/archon-mission-control
+deploy/backup.sh --label pre-token-rotation
+TOKEN=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+printf '%s\n' "$TOKEN"            # put it in the password manager now; it is shown once
+NEW=$(printf '%s' "$TOKEN" | sha256sum | cut -d ' ' -f 1)
+OLD=$(grep -o '"tokenSha256": *"[0-9a-f]\{64\}"' mission-control.config.json | head -n 1 | grep -o '[0-9a-f]\{64\}')
+grep -c "$OLD" mission-control.config.json   # expect 1; with several users, set OLD to the one to rotate
+docker compose stop mission-control
+sed "s/$OLD/$NEW/" mission-control.config.json > mission-control.config.json.tmp
+chmod 644 mission-control.config.json.tmp && mv mission-control.config.json.tmp mission-control.config.json
+docker compose run --rm --no-deps -T mission-control amc sessions revoke --all
+docker compose up -d --wait mission-control
+```
+
+`--user NAME` instead of `--all` signs out one user only. Verify: a browser that was signed in
+lands on the sign-in page; the old token answers "Unknown token" (audit `login`, `refused`); the
+new token signs in; `docker compose exec mission-control amc sessions list` then shows one
+session. When `deploy/` scripts run with `AMC_HOST_OVERLAY=on` or `AMC_HTTPS_OVERLAY=on`, pass the
+same `-f` files to these `docker compose` calls.
 
 ## Operating hours and autonomy policy
 
@@ -209,7 +239,8 @@ Mission Control backup; copy them separately if you rely on them.
   archive, snapshots the database, records the previous version and snapshot, and waits until the
   new container is healthy. `./deploy/rollback.sh --yes` returns to the previous image **and** the
   pre-update snapshot. Database migrations run forward only, so a rollback always restores the
-  snapshot.
+  snapshot. An installation built from a source checkout follows
+  [its own runbook](backup-restore-update.md#updating-an-installation-built-from-a-source-checkout).
 - Images are not pushed to a registry by CI; publish them to your own registry if you prefer
   pulling ([releasing](releasing.md)), and set `AMC_IMAGE` to its path.
 
@@ -232,6 +263,9 @@ bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
 `amc connection`, identical but for the tool calls of a test, whose path is `dashboard-test` or
 `cli-test`.
 
+`amc sessions revoke` adds `sessions.revoke` (actor `amc sessions`; target the user, or none for
+`--all`; detail: scope and the number of sessions ended).
+
 ## Hardening checklist
 
 - [ ] Installed from a release archive whose `SHA256SUMS` verified (and its signature, if you sign
@@ -249,6 +283,8 @@ bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
       and set `health.cgroupPath` ([deploy-linux](deploy-linux.md#monitoring-archon-and-the-host))
       — never the Docker socket, and never a shared PID namespace.
 - [ ] Backups run, leave the host, and a restore drill has passed.
+- [ ] `.env` is 0600, `backups/` 0700 and its files 0600 ([security](security.md)); a rotated
+      sign-in token had its sessions revoked ([rotation](#rotating-a-sign-in-token)).
 - [ ] Audit export feeds your log retention.
 - [ ] `ai.http.exposure` stays `loopback` unless remote AI access was approved
       ([AI security](ai-security.md#remote-exposure)); unused AI connections are revoked and
