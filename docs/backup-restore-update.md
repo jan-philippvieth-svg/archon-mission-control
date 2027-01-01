@@ -37,8 +37,13 @@ Without Compose: `bun run src/cli.ts backup --out /srv/backups/mission-control.d
 
 It checks the file against its `.sha256`, stops the service, restores with `amc restore --stdin`,
 and starts it again. `amc restore` refuses a file that fails SQLite's integrity check or was
-written by a newer schema ("restore with the image that wrote it"), and moves the replaced
-database into `pre-restore/<time>/` inside the volume — it never deletes it.
+written by a newer schema ("restore with the image that wrote it"). It copies the backup next to
+the database, syncs the copy and checks it against the backup's SHA-256 and SQLite's integrity
+check; only then does it move the replaced database into `pre-restore/<time>/` inside the volume —
+it never deletes it — and rename the copy into place. A restore that fails removes the copy and
+leaves the database as it was, and the service is not started; the error says so. Should moving
+the replaced files back fail too, the error says the database is incomplete and names the
+`pre-restore/` directory to move back before starting the service.
 
 Restored state keeps its recorded mode; check the Operator view and set it to "disabled" first if
 you are unsure. Pending action intents are reconciled against Archon on the first tick and never
@@ -62,7 +67,15 @@ re-sent blindly.
    Database migrations run automatically at start inside a transaction.
 4. Verify with `docker compose exec mission-control amc validate` and the Overview.
 
-Running `update.sh` again with the version already running and healthy does nothing.
+Running `update.sh` again with the version already running and healthy does nothing; with that
+version not healthy, for example after a failed update, it starts it again and keeps the record.
+
+The record in `.amc-state/` stays until it is resolved, so a later update never overwrites the
+version and snapshot a rollback returns to. It is resolved by `rollback.sh`, or by confirming the
+running version once it is healthy: `update.sh --version <next> --confirm` moves the record to
+`.amc-state/confirmed-<time>/` and then records its own. Without `--confirm`, an update to another
+version while a record exists is refused and names both ways; `--confirm` is refused while the
+running version is not healthy.
 
 ## Rollback
 
@@ -74,7 +87,8 @@ Returns to the previous image tag **and** the pre-update backup recorded by the 
 nothing written by the newer version stays behind (migrations only run forward). The replaced
 database is kept under `pre-restore/`. Without `--yes` it says what it would do and exits with an
 error; `--dry-run` previews without one. If the restore fails, `AMC_VERSION` is set back, the
-service stays stopped and the update record is kept, so the rollback can be retried.
+database is unchanged (see [Restore](#restore)), the service is not started and the update record
+is kept, so the rollback can be retried.
 
 ## Updating an installation built from a source checkout
 
@@ -160,7 +174,9 @@ docker inspect -f '{{json .NetworkSettings.Networks}}' "$(docker compose ps -q m
 ```
 
 The dry run's first line lists the compose files; with an override it ends in
-`compose.override.yaml`. The last command shows the container's networks: every network the
+`compose.override.yaml`. Should `.amc-state/` still hold an earlier update's record, the dry run
+refuses and names `rollback.sh` and `--confirm`; add `--confirm` to both commands to keep the
+running version ([Updates](#updates)). The last command shows the container's networks: every network the
 override attaches is still there.
 
 `update.sh` takes its own `pre-update-local` backup and records `local` and that backup in

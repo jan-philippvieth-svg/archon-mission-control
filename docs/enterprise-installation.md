@@ -240,8 +240,9 @@ Mission Control backup; copy them separately if you rely on them.
   archive, snapshots the database, records the previous version and snapshot, and waits until the
   new container is healthy. `./deploy/rollback.sh --yes` returns to the previous image **and** the
   pre-update snapshot. Database migrations run forward only, so a rollback always restores the
-  snapshot. An installation built from a source checkout follows
-  [its own runbook](backup-restore-update.md#updating-an-installation-built-from-a-source-checkout).
+  snapshot. The next update to another version keeps that record until a rollback or `--confirm`
+  resolves it; `--confirm` is refused while the running version is not healthy. An installation
+  built from a source checkout follows [its own runbook](backup-restore-update.md#updating-an-installation-built-from-a-source-checkout).
 - Images are not pushed to a registry by CI; publish them to your own registry if you prefer
   pulling ([releasing](releasing.md)), and set `AMC_IMAGE` to its path.
 

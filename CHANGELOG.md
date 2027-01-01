@@ -108,6 +108,18 @@ Updating from 0.1.0 (commit `94cde01`):
 - Documentation: the read-tool count, what `update.sh` does with a healthy current version, and
   bare `docker compose up -d --force-recreate` commands that dropped the host overlay ([#17],
   [#18]).
+- Release review findings R1–R4 ([#24]):
+  - R1: `amc restore` copies the backup next to the database, syncs and verifies it (SHA-256 and
+    SQLite's integrity check) and renames it into place only then. A restore that fails, for
+    example on a full disk, leaves the database byte-identical and removes the copy; before, a
+    partial copy could stay as the database. `restore.sh` and `rollback.sh` now say the database
+    is unchanged instead of pointing at `pre-restore/`.
+  - R2: `update.sh` keeps the rollback target an earlier update recorded until `rollback.sh` or
+    `--confirm` on a healthy version resolves it; before, an update after a failed one could
+    overwrite it with the failed version.
+  - R3: PR hygiene no longer lists a check GitHub never ran (billing or budget) as failing too.
+  - R4: the Overview and Management figure "needs decision" is now "items awaiting decision": it
+    counts backlog items, not open operator decisions.
 
 ### Security
 
@@ -214,3 +226,4 @@ may have installed it from a source checkout at commit `94cde01`, where `package
 [#21]: https://github.com/jan-philippvieth-svg/archon-mission-control/pull/21
 [#22]: https://github.com/jan-philippvieth-svg/archon-mission-control/pull/22
 [#23]: https://github.com/jan-philippvieth-svg/archon-mission-control/pull/23
+[#24]: https://github.com/jan-philippvieth-svg/archon-mission-control/pull/24
