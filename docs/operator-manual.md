@@ -49,6 +49,8 @@ there is none.
   [Backups before cancel and abandon](#backups-before-cancel-and-abandon)).
 - Project priorities and project pause live in the Operator view.
 - Every change is stored in an append-only history with who and when.
+- `amc import-legacy --manifest FILE` brings a backlog that chat sessions kept in plain files
+  into the queue, every item paused; see [Importing a file-kept backlog](import-legacy.md).
 
 ## Decisions
 

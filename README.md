@@ -89,6 +89,7 @@ autonomy stays off until an operator enables it in the Operator view.
 | [Configuration](docs/configuration.md)                     | every setting and environment variable                                                              |
 | [User manual](docs/user-manual.md)                         | reading the views                                                                                   |
 | [Operator manual](docs/operator-manual.md)                 | modes, backlog, decisions, capacity, CI budgets, blocked verification, emergency stop, runbook      |
+| [Importing a file-kept backlog](docs/import-legacy.md)     | `amc import-legacy`: manifest, dry run, what is created, idempotency                                |
 | [Resources](docs/resources.md)                             | admission control, enforced vs advisory limits                                                      |
 | [Capacity and strategy](docs/capacity.md)                  | quota windows and sources, demand, strategy modes, exhaustion and resume                            |
 | [Backup, restore, updates](docs/backup-restore-update.md)  | deploy scripts, rollback, what a backup contains                                                    |
