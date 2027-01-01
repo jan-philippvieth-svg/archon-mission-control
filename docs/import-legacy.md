@@ -67,7 +67,8 @@ recommended priority.
 decision" or "Operator decisions" and contains a date `YYYY-MM-DD` holds decisions the operator
 already took. Each top-level list item in it, or the whole section when it has no list, becomes a
 resolved operator decision dated that day, its text kept verbatim. A decision from a work order
-is linked to that work order's item. A heading without a date, such as "Operator decisions
+is linked to that work order's item. A decision quoted again, in the same file or another file
+of the same project, is recorded once. A heading without a date, such as "Operator decisions
 pending", is not a decision.
 
 **Mandate boundaries.** Each item carries its project's `rules`: they are listed in the dry run
@@ -77,9 +78,13 @@ The import stores and shows them; it does not enforce them.
 **Pending CI.** Each `pending-ci/1` item with a full 40-character head SHA becomes an
 **UNVERIFIED** entry in [blocked verification](operator-manual.md#ci-budgets-and-blocked-verification),
 whatever status the file gives it. The file names checks, not workflow files, so no run verifies
-such an entry: it stays unverified until the pull request's head moves or it closes. An
-abbreviated SHA cannot be matched against GitHub, so it becomes an open operator decision
-instead; resolve it once CI ran on that head.
+such an entry: it stays unverified until the pull request's head moves or it closes. Meanwhile
+the CI monitor lists it with the reason `unrecognised` and keeps that reason's `ci-blocked`
+decision open, although there is no cause to fix; its replay step has no rerun command and links
+the pull request. The decision closes once the entry is superseded and no other unrecognised entry
+of that repository remains. An entry listed in two files is recorded once. An abbreviated SHA
+cannot be matched against GitHub, so it becomes an open operator decision instead; resolve it
+once CI ran on that head.
 
 Each imported file is recorded in the audit log (`import.legacy`), and each item's creation and
 pause in the Backlog's change history.

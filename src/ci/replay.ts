@@ -3,7 +3,7 @@
 // cancels a run; the plan holds commands for the operator to run.
 import type { PullRequest } from "../github/client.ts";
 import type { BlockReason, RunnerClass } from "./detect.ts";
-import type { DispatchInput, LedgerEntry } from "./ledger.ts";
+import { type DispatchInput, IMPORTED_WORKFLOW_PATH, type LedgerEntry } from "./ledger.ts";
 
 /** What Mission Control saw of one run's jobs. */
 export interface RunObservation {
@@ -141,6 +141,14 @@ function stackOrder(pulls: readonly Pull[]): Map<number, { position: number; top
   return new Map(ranked.map((x, i) => [x.pull.number, { position: i, top: x.top }]));
 }
 
+/** An imported entry names no workflow file, so its pull request is where its checks show. */
+function replayLink(githubWebUrl: string, e: LedgerEntry): string {
+  const repo = `${githubWebUrl.replace(/\/$/, "")}/${e.repo}`;
+  return e.workflowPath === IMPORTED_WORKFLOW_PATH && e.prNumber !== null
+    ? `${repo}/pull/${e.prNumber}`
+    : `${repo}/actions/workflows/${e.workflowPath.split("/").pop()}`;
+}
+
 export function planReplay(input: {
   repo: string;
   probe: Probe;
@@ -218,9 +226,7 @@ export function planReplay(input: {
         blockedRun && (!(costly || manual) || e.confirmedAt)
           ? `gh run rerun ${blockedRun} --failed --repo ${e.repo}`
           : null,
-      link:
-        e.blockedRunUrl ??
-        `${input.githubWebUrl.replace(/\/$/, "")}/${e.repo}/actions/workflows/${e.workflowPath.split("/").pop()}`,
+      link: e.blockedRunUrl ?? replayLink(input.githubWebUrl, e),
     };
   });
 

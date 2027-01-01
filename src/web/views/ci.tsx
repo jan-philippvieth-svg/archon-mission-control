@@ -1,5 +1,5 @@
 import { FORECAST_FORMULA, isCalendarMonth } from "../../ci/budget.ts";
-import { type LedgerEntry, ledgerTarget } from "../../ci/ledger.ts";
+import { IMPORTED_WORKFLOW_PATH, type LedgerEntry, ledgerTarget } from "../../ci/ledger.ts";
 import type { ReplayPlan, ReplayStep } from "../../ci/replay.ts";
 import { atLeast } from "../auth.ts";
 import type { CiAccount, CiRepo } from "../data.ts";
@@ -18,6 +18,8 @@ import {
 } from "./ui.tsx";
 
 const sha7 = (sha: string) => sha.slice(0, 7);
+const workflowLabel = (path: string) =>
+  path === IMPORTED_WORKFLOW_PATH ? "imported (no workflow file)" : path;
 
 const STATUS_TONE: Record<LedgerEntry["status"], string> = {
   unverified: "blocked",
@@ -228,7 +230,7 @@ function Ledger(props: { entries: LedgerEntry[] }) {
             </dd>
             <dt>pending</dt>
             <dd>
-              {e.event} · {e.workflowPath} · jobs {e.pendingJobs.join(", ") || "—"}
+              {e.event} · {workflowLabel(e.workflowPath)} · jobs {e.pendingJobs.join(", ") || "—"}
               {e.dispatchInputs &&
                 ` · inputs ${Object.entries(e.dispatchInputs)
                   .map(([k, v]) => `${k}=${v.default ?? ""}`)
@@ -318,7 +320,7 @@ function Replay(props: { ctx: PageContext; plans: ReplayPlan[] }) {
             <ul class="list">
               {p.skipped.map((s) => (
                 <li class="muted">
-                  skipped <code>{sha7(s.sha)}</code> {s.workflowPath}: {s.why}
+                  skipped <code>{sha7(s.sha)}</code> {workflowLabel(s.workflowPath)}: {s.why}
                 </li>
               ))}
             </ul>
