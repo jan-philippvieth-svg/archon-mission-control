@@ -245,6 +245,26 @@ describe("read-only instance", () => {
     expect(await (await ops.get("/operator")).text()).toContain("inactive: read-only, failing");
   });
 
+  test("the Draft guard card marks a repository the last run could not read as stale", async () => {
+    const { h, web } = setup({
+      ...tokenAuth,
+      access: { readOnly: true },
+      actions: { enforceDraft: true },
+    });
+    await h.app.guard?.runOnce();
+    h.github.failures.push({ path: /demo-web\/pulls$/, status: 503 });
+    h.advance(60_000);
+    await h.app.guard?.runOnce();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const page = await (await ops.get("/operator")).text();
+    const row = (repo: string) =>
+      page.split("<li>").find((li) => li.includes(`${repo}: `) && li.includes("not Draft"));
+    expect(row("demo-org/demo-web")).toContain(">stale<");
+    expect(row("demo-org/demo-web")).toContain("not read by the last run");
+    expect(row("demo-org/demo-api")).not.toContain(">stale<");
+  });
+
   test("every page says why nothing is written, and the operator view offers no activation", async () => {
     const { h, web } = setup({ ...tokenAuth, access: { readOnly: true } });
     await h.app.orchestrator.tick();
