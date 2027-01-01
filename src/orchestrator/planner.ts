@@ -5,6 +5,7 @@ import type { ArchonRun, AttentionItem } from "../archon/types.ts";
 import { TERMINAL_STATUSES } from "../archon/types.ts";
 import { unverifiedForBranch } from "../ci/ledger.ts";
 import type { Config, TaskClass } from "../config/schema.ts";
+import { includedUsageGaps } from "../config/semantics.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import { computePriority, type Priority, queueBlockers } from "../queue/priority.ts";
 import type { Project, Queue, WorkItem } from "../queue/queue.ts";
@@ -77,6 +78,20 @@ export interface OutsideLaunches {
 
 /** Prefix of the reason a foreign launcher adds; it holds autonomous starts, not an operator's. */
 export const FOREIGN_LAUNCH_PREFIX = "another launcher (";
+
+/** Prefix of the reason unconfigured included usage adds; it holds autonomous starts, not an operator's. */
+export const UNCONFIGURED_QUOTA_PREFIX = "included usage not configured (";
+
+/** Autonomous starts wait rather than guess whether a start would be paid. */
+function unconfiguredQuotaBlockers(config: Config): string[] {
+  if (!config.quota.holdUntilConfigured) return [];
+  const gaps = includedUsageGaps(config);
+  return gaps.length === 0
+    ? []
+    : [
+        `${UNCONFIGURED_QUOTA_PREFIX}no paid overage): ${gaps.join("; ")}; autonomous launches wait until it is configured`,
+      ];
+}
 
 /**
  * Runs without an item marker in a configured project that are still open or started within
@@ -162,6 +177,7 @@ export function runningWork(db: Db, queue: Queue, config: Config): RunningWork[]
       taskClass,
       phase: item?.phase ?? null,
       item,
+      projectId: item?.projectId ?? project?.codebaseId ?? null,
     };
   });
   const listed = new Set(rows.map((r) => r.id));
@@ -175,6 +191,7 @@ export function runningWork(db: Db, queue: Queue, config: Config): RunningWork[]
         taskClass: item.taskClass,
         phase: item.phase,
         item,
+        projectId: item.projectId,
       });
     }
   }
@@ -235,6 +252,7 @@ export function buildQueueView(
   }
   const launching = pendingLaunches(db);
   const outside = outsideLaunches(db, config, now);
+  const unconfigured = unconfiguredQuotaBlockers(config);
   const entryFor = (item: WorkItem): QueueEntry => {
     const project = projects.get(item.projectId);
     const blockers = queueBlockers(item, project, byId, now);
@@ -243,6 +261,7 @@ export function buildQueueView(
     blockers.push(
       ...outsideBlockers(outside.get(item.projectId), config.orchestrator.competingLookbackHours),
     );
+    blockers.push(...unconfigured);
     const workflow = item.workflow ?? project?.workflow ?? "";
     return {
       item,

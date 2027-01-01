@@ -12,7 +12,7 @@ import type { WorkItem } from "../../src/queue/queue.ts";
 import { admit, type Candidate, type RunningWork } from "../../src/scheduler/admission.ts";
 import type { WindowState } from "../../src/scheduler/capacity.ts";
 import { conflicts, globsOverlap } from "../../src/scheduler/conflicts.ts";
-import { estimate } from "../../src/scheduler/estimate.ts";
+import { type CiHistory, estimate } from "../../src/scheduler/estimate.ts";
 import { aiDemand, type StrategyContext } from "../../src/scheduler/strategy.ts";
 import { checkCounts } from "../../src/web/views/dashboard.tsx";
 import { simulatedSample } from "../fixtures/harness.ts";
@@ -76,6 +76,7 @@ const running = (
   taskClass,
   phase: null,
   item: null,
+  projectId: null,
   ...extra,
 });
 
@@ -331,7 +332,11 @@ describe("quota strategy", () => {
     now: NOW,
     ...extra,
   });
-  const qcandidate = (i: WorkItem, cfg = qconfig, ci = { repo: false, history: null }) => ({
+  const qcandidate = (
+    i: WorkItem,
+    cfg = qconfig,
+    ci: { repo: boolean; history: CiHistory | null } = { repo: false, history: null },
+  ) => ({
     item: i,
     estimate: estimate(i.taskClass, noHistory, cfg, ci),
     blockers: [],
@@ -664,5 +669,132 @@ describe("quota strategy", () => {
     const r = admit([qcandidate(item("m"), cfg)], [], healthy, [], cfg);
     expect(r.decisions[0]?.reasons).toContain("PIDs: headroom 7892, required 1639, needs 7000");
     expect(admit([medium()], [], healthy, [], config).decisions[0]?.reasons).toEqual([]);
+  });
+
+  describe("maximize-included-usage: no paid overage", () => {
+    const cfg = quota({ githubActions: { enforce: true } });
+    const period = { start: minutes(-1000), end: minutes(1000), elapsedDays: 10, totalDays: 30 };
+    const actions = (reportedMinutes: number | null) => ({
+      owner: "demo-org",
+      includedMinutes: 100,
+      period,
+      figures: { reportedMinutes, reportedNetUsd: 0, forecastMinutes: null },
+      enforced: true,
+    });
+    const owners = new Map([
+      ["p1", "demo-org"],
+      ["p2", "other-org"],
+    ]);
+    const ci = (largerRunners = false) => ({
+      repo: true,
+      history: { minutesPerCommit: 15, commits: 4, largerRunners },
+    });
+    const judged = (
+      c: Candidate,
+      reported: number | null,
+      opts: { running?: RunningWork[]; mode?: StrategyMode } = {},
+    ) =>
+      verdict(
+        admit(
+          [c],
+          opts.running ?? [],
+          healthy,
+          [],
+          cfg,
+          ctx(opts.mode ?? "maximize-included-usage", [], {
+            config: cfg,
+            actions: [actions(reported)],
+            owners,
+          }),
+        ),
+        c.item.id,
+      );
+
+    test("an item that reaches the included limit exactly starts; one minute more waits", () => {
+      const c = qcandidate(item("m"), cfg, ci());
+      expect(judged(c, 85)?.verdict).toBe("start");
+      expect(judged(c, 86)).toMatchObject({
+        verdict: "wait",
+        until: period.end,
+        limit: "GitHub Actions minutes (demo-org)",
+        reasons: [
+          "GitHub Actions demo-org: 86 of 100 included minutes used, 0 reserved for running work, needs 15 (measured per commit (4 commits, last 30 days)); no paid overage",
+        ],
+      });
+    });
+
+    test("two items that each fit but not together: the second waits", () => {
+      const first = qcandidate(item("m1"), cfg, ci());
+      const second = qcandidate(item("m2"), cfg, ci());
+      expect(judged(first, 71)?.verdict).toBe("start");
+      expect(judged(second, 71)?.verdict).toBe("start");
+      const inFlight = running("m1", "medium", { projectId: "p1" });
+      expect(judged(second, 71, { running: [inFlight] })).toMatchObject({
+        verdict: "wait",
+        reasons: [expect.stringContaining("71 of 100 included minutes used, 15 reserved")],
+      });
+      const waitingOnCi = running("m1", "medium", {
+        projectId: "p1",
+        phase: "waiting_external_ci",
+      });
+      expect(judged(second, 71, { running: [waitingOnCi] })?.verdict).toBe("wait");
+      const otherOwner = running("x", "heavy", { projectId: "p2" });
+      const unmanaged = running("y", "heavy");
+      expect(judged(second, 71, { running: [otherOwner, unmanaged] })?.verdict).toBe("start");
+    });
+
+    test("larger-runner repository held", () => {
+      expect(judged(qcandidate(item("m"), cfg, ci(true)), 0)).toMatchObject({
+        verdict: "wait",
+        until: null,
+        limit: "GitHub Actions minutes (demo-org): larger runners",
+        reasons: [
+          "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage",
+        ],
+      });
+    });
+
+    test("reported usage unknown holds", () => {
+      expect(judged(qcandidate(item("l", { taskClass: "light" }), cfg, ci()), null)).toMatchObject({
+        verdict: "wait",
+        until: null,
+        reasons: [expect.stringContaining("GitHub Actions usage for demo-org is unknown")],
+      });
+    });
+
+    test("maximize: an item needing more than what remains minus the reserve waits until the reset; light downsize advice", () => {
+      const run = (usedPercent: number) =>
+        verdict(
+          admit(
+            [medium()],
+            [],
+            healthy,
+            [],
+            qconfig,
+            ctx("maximize-included-usage", [win({ usedPercent })]),
+          ),
+          "m",
+        );
+      expect(run(88)).toMatchObject({
+        verdict: "downsize",
+        until: null,
+        reasons: [expect.stringContaining("it would fit as a light item")],
+      });
+      expect(run(94)).toMatchObject({
+        verdict: "wait",
+        until: minutes(240),
+        limit: "5-hour window remaining",
+        reasons: [expect.stringContaining("keeps a 5% reserve")],
+      });
+    });
+
+    test("conservative keeps 20 % Actions margin", () => {
+      const c = qcandidate(item("l", { taskClass: "light" }), cfg, { repo: true, history: null });
+      expect(judged(c, 76)?.verdict).toBe("start");
+      expect(judged(c, 76, { mode: "conservative" })).toMatchObject({
+        verdict: "wait",
+        reasons: [expect.stringContaining("keeps a 20% reserve; no paid overage")],
+      });
+    });
   });
 });

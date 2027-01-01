@@ -210,13 +210,21 @@ function judgeWindow(
   }
 }
 
-function judgeActions(c: Candidate, ctx: StrategyContext): Outcome | null {
+function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext): Outcome | null {
   const owner = ctx.owners.get(c.item.projectId);
   const state = ctx.actions.find((a) => a.owner === owner && a.enforced);
   const need = c.estimate.ciMinutes;
   if (!state || state.includedMinutes === null || !need) return null;
-  const reported = state.figures.reportedMinutes;
   const limit = `GitHub Actions minutes (${state.owner})`;
+  if (c.estimate.ciLargerRunners)
+    return {
+      verdict: "wait",
+      reason:
+        "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage",
+      limit: `${limit}: larger runners`,
+      until: null,
+    };
+  const reported = state.figures.reportedMinutes;
   if (reported === null)
     return need.value === 0
       ? null
@@ -226,11 +234,14 @@ function judgeActions(c: Candidate, ctx: StrategyContext): Outcome | null {
           limit,
           until: null,
         };
+  const reserved = running
+    .filter((r) => r.projectId !== null && ctx.owners.get(r.projectId) === state.owner)
+    .reduce((sum, r) => sum + ctx.config.quota.ciMinutesPerItem[r.taskClass], 0);
   const margin = ctx.mode === "conservative" ? 0.2 * state.includedMinutes : 0;
-  if (reported + need.value <= state.includedMinutes - margin) return null;
+  if (reported + reserved + need.value <= state.includedMinutes - margin) return null;
   return {
     verdict: "wait",
-    reason: `GitHub Actions ${state.owner}: ${reported} of ${state.includedMinutes} included minutes used, needs ${need.value} (${need.basis})${margin ? ", keeps a 20% reserve" : ""}; no paid overage`,
+    reason: `GitHub Actions ${state.owner}: ${reported} of ${state.includedMinutes} included minutes used, ${reserved} reserved for running work, needs ${need.value} (${need.basis})${margin ? ", keeps a 20% reserve" : ""}; no paid overage`,
     limit,
     until: state.period.end,
   };
@@ -240,7 +251,7 @@ function judgeActions(c: Candidate, ctx: StrategyContext): Outcome | null {
 export function judge(c: Candidate, running: RunningWork[], ctx: StrategyContext): StrategyVerdict {
   const outcomes = [
     ...ctx.windows.map((w) => judgeWindow(c, w, running, ctx)),
-    judgeActions(c, ctx),
+    judgeActions(c, running, ctx),
   ].filter((o): o is Outcome => o !== null);
   if (outcomes.length === 0) return { verdict: "start", reasons: [], limit: null, until: null };
   const waits = outcomes.filter((o) => o.verdict === "wait");

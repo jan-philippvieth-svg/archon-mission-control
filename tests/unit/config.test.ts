@@ -164,6 +164,7 @@ describe("semantic validation", () => {
       'auth.users.0.realms: no project uses realm "unused"',
       'projects: no operator in auth.users covers realm "business"',
       'auth.users.0.tokenSha256: still the all-zero placeholder, so "operator-user" cannot sign in',
+      "quota: autonomous launches hold until included usage is configured: quota.windows is empty, so no AI subscription window is measured",
       'archon.auth: "cookie" is configured but AMC_ARCHON_AUTH_VALUE is not set',
       "actions: GitHub write actions are enabled but AMC_GITHUB_WRITE_TOKEN is not set",
     ]);
@@ -178,6 +179,39 @@ describe("semantic validation", () => {
     expect(issues("/archon-worktrees")).toEqual([
       expect.stringMatching(/^archon\.worktreesMount: "\/archon-worktrees" must equal/),
     ]);
+  });
+
+  test("included usage that is not fully configured is a warning only where autonomy can launch", () => {
+    const window = {
+      id: "five-hour",
+      label: "5-hour window",
+      provider: "claude",
+      durationHours: 5,
+    };
+    const issues = (raw: Record<string, unknown>) =>
+      configIssues(
+        parseConfig({
+          access: { readOnly: false },
+          projects: [{ ...project("cb-a"), repo: "demo-org/demo-api" }],
+          ...raw,
+        }),
+      ).warnings;
+    expect(issues({ quota: { windows: [window] } })).toEqual([
+      "quota: autonomous launches hold until included usage is configured: quota.githubActions.enforce is off, so GitHub Actions minutes are not checked",
+    ]);
+    expect(issues({ quota: { windows: [window], githubActions: { enforce: true } } })).toEqual([
+      "quota: autonomous launches hold until included usage is configured: ci.accounts.demo-org.includedMinutes is not set",
+    ]);
+    expect(issues({ quota: { holdUntilConfigured: false } })).toEqual([
+      expect.stringMatching(/^quota: nothing holds autonomous work back at the included limit: /),
+    ]);
+    const configured = {
+      quota: { windows: [window], githubActions: { enforce: true } },
+      ci: { accounts: { "demo-org": { includedMinutes: 3000 } } },
+    };
+    expect(issues(configured)).toEqual([]);
+    expect(issues({ access: { readOnly: true } })).toEqual([]);
+    expect(issues({ autonomy: { allowedModes: [] } })).toEqual([]);
   });
 
   test("the defaults raise no issue", () => {

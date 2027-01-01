@@ -23,6 +23,31 @@ function validTimezone(timezone: string): boolean {
   }
 }
 
+/** Whether autonomous work could launch at all once an operator switches autonomy on. */
+export function autonomyPossible(config: Config): boolean {
+  return !config.access.readOnly && config.autonomy.allowedModes.length > 0;
+}
+
+/**
+ * What keeps Mission Control from holding autonomous work at every included limit; empty when
+ * nothing does. Actions minutes matter only for owners of a configured repository.
+ */
+export function includedUsageGaps(config: Config): string[] {
+  const gaps: string[] = [];
+  if (config.quota.windows.length === 0)
+    gaps.push("quota.windows is empty, so no AI subscription window is measured");
+  const owners = [
+    ...new Set(config.projects.flatMap((p) => (p.repo ? [p.repo.split("/")[0] as string] : []))),
+  ];
+  if (owners.length > 0 && !config.quota.githubActions.enforce)
+    gaps.push("quota.githubActions.enforce is off, so GitHub Actions minutes are not checked");
+  else
+    for (const owner of owners)
+      if (config.ci.accounts[owner]?.includedMinutes === undefined)
+        gaps.push(`ci.accounts.${owner}.includedMinutes is not set`);
+  return gaps;
+}
+
 /** Checks the schema cannot express. Secret-dependent warnings run only when `secrets` is given. */
 export function configIssues(config: Config, secrets?: Secrets): ConfigIssues {
   const errors: string[] = [];
@@ -104,6 +129,16 @@ export function configIssues(config: Config, secrets?: Secrets): ConfigIssues {
   if (worktreesMount && (!worktreesPrefix || resolve(worktreesMount) !== resolve(worktreesPrefix)))
     warnings.push(
       `archon.worktreesMount: "${worktreesMount}" must equal archon.worktreesPrefix ("${worktreesPrefix ?? "not set"}"); Archon's worktrees are linked worktrees whose .git file names an absolute path, so git cannot read them under another path, recovery backups fail and Mission Control refuses to abandon`,
+    );
+
+  const gaps = includedUsageGaps(config);
+  if (autonomyPossible(config) && gaps.length > 0)
+    warnings.push(
+      `quota: ${
+        config.quota.holdUntilConfigured
+          ? "autonomous launches hold until included usage is configured"
+          : "nothing holds autonomous work back at the included limit"
+      }: ${gaps.join("; ")}`,
     );
 
   if (secrets) {

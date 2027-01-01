@@ -16,6 +16,8 @@ export interface RunningWork {
   taskClass: TaskClass;
   phase: Phase | null;
   item: WorkItem | null;
+  /** Null for an Archon run in a codebase no project governs. */
+  projectId: string | null;
 }
 
 export interface Candidate {

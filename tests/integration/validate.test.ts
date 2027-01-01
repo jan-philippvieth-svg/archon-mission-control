@@ -133,6 +133,39 @@ describe("validate", () => {
     );
   });
 
+  test("included usage that autonomy could exceed, or a missing official source, is a warning", async () => {
+    const window = {
+      id: "five-hour",
+      label: "5-hour window",
+      provider: "claude",
+      durationHours: 5,
+    };
+    const quota = async (config: Record<string, unknown>) =>
+      (await validate({ config })).checks.find((c) => c.id === "quota.strategy");
+    expect(await quota({})).toMatchObject({ status: "pass" });
+    expect(await quota({ access: { readOnly: false } })).toMatchObject({
+      status: "warn",
+      summary: "autonomous launches hold until included usage is configured",
+      details: [
+        "quota.windows is empty, so no AI subscription window is measured",
+        "quota.githubActions.enforce is off, so GitHub Actions minutes are not checked",
+      ],
+    });
+    const official = {
+      ...window,
+      official: {
+        kind: "claude-code-statusline",
+        file: "/nonexistent/status.json",
+        window: "five_hour",
+      },
+    };
+    expect(await quota({ quota: { windows: [official] } })).toMatchObject({
+      status: "warn",
+      summary: "an official quota source is missing",
+      details: [expect.stringContaining("/nonexistent/status.json does not exist")],
+    });
+  });
+
   test("an untested version is reported read-only; a missing action is named", async () => {
     const untested = await validate({ version: "0.99.0" });
     const version = untested.checks.find((c) => c.id === "archon.version");
