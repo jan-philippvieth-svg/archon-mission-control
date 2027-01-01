@@ -635,6 +635,17 @@ describe("capacity & strategy", () => {
     expect(forecast).toContain('<td><span class="muted">reset unknown</span></td>');
   });
 
+  test("a usage-limit report without a reset says a reading does not lift its hold", async () => {
+    const { h, web } = setup(quota);
+    h.archon.usageLimits = [{ runId: "run-limit-a", workflow: "synthetic" }];
+    await h.app.orchestrator.tick();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    expect(await (await ops.get("/capacity")).text()).toContain(
+      "Archon run run-limit-a hit a usage limit; held until Archon no longer lists the report, a reading does not lift it",
+    );
+  });
+
   test("without quota windows the panel says the mode holds no AI work", async () => {
     const { web } = setup(tokenAuth);
     const ops = new Browser(web);

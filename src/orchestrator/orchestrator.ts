@@ -923,7 +923,9 @@ export class Orchestrator {
           } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. ${inFlight} item(s) in flight continue. ${
             w.resetAt
               ? "After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives."
-              : "Its reset time is unknown, so Mission Control cannot see it reset: record a fresh reading on Capacity & strategy once the provider has reset. Launches then resume only while autonomy is active."
+              : w.limitReached
+                ? `Its reset time is unknown: the report holds every window exhausted until Archon no longer lists it (once run ${w.limitReached.runId} is resumed or ends in Archon); a reading recorded here does not lift it. Launches then resume only while autonomy is active.`
+                : "Its reset time is unknown, so Mission Control cannot see it reset: record a fresh reading on Capacity & strategy once the provider has reset. Launches then resume only while autonomy is active."
           }`,
           evidence: w.limitReached
             ? [

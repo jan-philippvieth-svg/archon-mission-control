@@ -952,6 +952,17 @@ describe("capacity strategy", () => {
     expect(capacity()).toEqual([expect.objectContaining({ id: first?.id, status: "open" })]);
   });
 
+  test("a usage-limit report without a reset says what lifts its hold, not a reading", async () => {
+    const h = harness({ config: quota });
+    h.archon.usageLimits = [{ runId: "run-limit-a", workflow: "synthetic" }];
+    await h.app.orchestrator.tick();
+    const [decision] = listDecisions(h.app.db).filter((d) => d.category === "capacity");
+    expect(decision?.why).toContain(
+      "the report holds every window exhausted until Archon no longer lists it (once run run-limit-a is resumed or ends in Archon); a reading recorded here does not lift it.",
+    );
+    expect(decision?.why).not.toContain("record a fresh reading");
+  });
+
   test("a dismissed usage-limit exhaustion stays dismissed while readings arrive", async () => {
     const h = harness({ config: quota });
     const capacity = () => listDecisions(h.app.db).filter((d) => d.category === "capacity");
