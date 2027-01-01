@@ -262,6 +262,67 @@ describe("amc import-legacy", () => {
     app.db.close();
   });
 
+  test("a decision or CI entry quoted in two files is planned and recorded once", async () => {
+    const { amc, open, files } = instance();
+    const api = join(files, "demo-api/operator-prompts");
+    const decision =
+      "## Operator decision (2026-12-28)\n\nThe health endpoint answers without authentication and reveals no version.\n";
+    writeFileSync(
+      join(api, "ws-b.md"),
+      `# Demo API – Workstream B: synthetic logging\n\n${decision}`,
+    );
+    writeFileSync(
+      join(api, "ws-d.md"),
+      `# Demo API – Workstream D: synthetic metrics\n\n${decision}`,
+    );
+    const ci = JSON.parse(readFileSync(join(api, "pending-ci.json"), "utf8"));
+    writeFileSync(join(api, "pending-ci-2.json"), JSON.stringify({ ...ci, items: ci.items }));
+    const twice = join(files, "twice.json");
+    writeFileSync(
+      twice,
+      JSON.stringify({
+        schema: "amc-import-manifest/1",
+        files: [
+          { path: "demo-api/operator-prompts/ws-b.md", project: "demo-api", kind: "work-order" },
+          { path: "demo-api/operator-prompts/ws-d.md", project: "demo-api", kind: "work-order" },
+          {
+            path: "demo-api/operator-prompts/pending-ci.json",
+            project: "demo-api",
+            kind: "pending-ci",
+          },
+          {
+            path: "demo-api/operator-prompts/pending-ci-2.json",
+            project: "demo-api",
+            kind: "pending-ci",
+          },
+        ],
+      }),
+    );
+
+    const dry = await amc("import-legacy", "--manifest", twice, "--dry-run");
+    expect(dry.stderr).toBe(
+      "dry run, nothing written; would create 2 paused item(s), 1 operator decision(s), 2 unverified CI record(s)\n",
+    );
+    expect(dry.stdout).toContain(
+      "! the operator decision of 2026-12-28 repeats one planned earlier in this import; recorded once",
+    );
+    expect(dry.stdout).toContain(
+      "! demo-org/demo-api#7 at 0123456789abcdef0123456789abcdef01234567 repeats an entry planned earlier in this import; recorded once",
+    );
+    const real = await amc("import-legacy", "--manifest", twice);
+    expect(real.code).toBe(0);
+    expect(real.stdout).toBe(dry.stdout);
+    expect(real.stderr).toBe(
+      "created 2 paused item(s), 1 operator decision(s), 2 unverified CI record(s)\n",
+    );
+    const app = open();
+    expect(listLedger(app.db)).toHaveLength(1);
+    expect(
+      listDecisions(app.db, { kind: "operator" }).filter((d) => d.title.includes("#8")),
+    ).toHaveLength(1);
+    app.db.close();
+  });
+
   test("instruction-like text inside a work order is stored as data, never executed or followed", async () => {
     const { amc, open, manifest } = instance();
     const out = await amc("import-legacy", "--manifest", manifest);
