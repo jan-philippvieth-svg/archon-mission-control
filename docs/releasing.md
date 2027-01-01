@@ -25,14 +25,33 @@ The version comes from `package.json`. On a commit tagged `v<version>` the relea
 ## Cutting a release
 
 1. Bump `version` in `package.json` (semantic versioning; see the
-   [upgrade policy](enterprise-installation.md#upgrade-policy)) and update
-   [compatibility](compatibility.md) if the tested Archon versions changed.
-2. Merge, tag the merge commit `v<version>` and push the tag.
-3. Run CI on the tag (or `scripts/release.sh` locally with Docker Buildx and a
-   `docker-container` builder) and download the `release` artifact.
-4. Verify: `sha256sum -c --ignore-missing SHA256SUMS`, and
-   `scripts/release.sh --bundle-only --out /tmp/check` must produce a byte-identical bundle.
-5. Create the GitHub release by hand and attach the five files.
+   [upgrade policy](enterprise-installation.md#upgrade-policy)), add the release's section to
+   [CHANGELOG.md](../CHANGELOG.md), and update [compatibility](compatibility.md) if the tested
+   Archon versions changed.
+2. Merge the release pull request into `main` with a merge commit, then tag that merge commit and
+   push the tag:
+
+   ```sh
+   git fetch origin main
+   git log -1 --format='%H %s' origin/main   # the merge commit of the release pull request
+   git tag -a v<version> -m "Archon Mission Control <version>" origin/main
+   git push origin v<version>
+   ```
+
+3. Pushing a tag starts no CI run (CI runs on pull requests, pushes to `main` and by hand), and
+   the run of the merge on `main` built `<version>-dev.<short sha>` because the tag did not exist
+   yet. Start CI on the tag by hand: Actions → CI → Run workflow, with the tag `v<version>` as
+   the ref (or `gh workflow run ci.yml --ref v<version>`). Its `package` job builds `<version>`
+   and keeps the five files as the `release` artifact. Alternatively run `scripts/release.sh`
+   locally on a checkout of the tag, with Docker Buildx and a `docker-container` builder.
+4. Verify: `sha256sum -c --ignore-missing SHA256SUMS` over the downloaded files, and on a clean
+   checkout of the tag `scripts/release.sh --bundle-only --out /tmp/check` must produce a
+   byte-identical `archon-mission-control-<version>.tar.gz`.
+5. Create the GitHub release for the tag by hand, use the version's CHANGELOG section as its
+   notes, and attach the five files.
+
+For 0.2.0, `package.json` already says `0.2.0` and CHANGELOG.md has its section, so the owner
+starts at step 2 after merging the release pull request.
 
 ## Reproducibility
 
