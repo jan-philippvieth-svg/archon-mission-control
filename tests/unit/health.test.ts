@@ -92,6 +92,65 @@ describe("health reader", () => {
     expect(s.tasks.source).toContain("pid_max");
   });
 
+  test("health.cgroupPath reads Archon's scope directly and labels it as Archon's", () => {
+    const tree = buildHost({
+      processes: [{ pid: 1, comm: "systemd" }],
+      cgroups: { "system.slice/docker-abc123.scope": { pidsCurrent: 700, pidsMax: 2048 } },
+      nsPids: [4242, 7],
+    });
+    const s = readHostSample({
+      ...tree,
+      cgroupPath: "system.slice/docker-abc123.scope",
+      diskPaths: [],
+    });
+    expect(s.tasks).toEqual({
+      current: 700,
+      max: 2048,
+      source: `cgroup ${join(tree.cgroupRoot, "system.slice/docker-abc123.scope")}`,
+      scope: "archon-cgroup",
+    });
+    expect(s.processes.scope).toBe("host");
+  });
+
+  test("a slice without its own PID limit is judged by its child with the least headroom", () => {
+    const tree = buildHost({
+      processes: [{ pid: 1, comm: "systemd" }],
+      cgroups: {
+        "archon.slice": { pidsCurrent: 1500, pidsMax: "max" },
+        "archon.slice/docker-archon.scope": { pidsCurrent: 1000, pidsMax: 4096 },
+        "archon.slice/docker-postgres.scope": { pidsCurrent: 450, pidsMax: 512 },
+      },
+    });
+    const s = readHostSample({ ...tree, cgroupPath: "archon.slice", diskPaths: [] });
+    expect(s.tasks).toMatchObject({ current: 450, max: 512, scope: "archon-cgroup" });
+    expect(s.tasks.source).toContain("docker-postgres.scope (least PID headroom under");
+  });
+
+  test("a cgroupPath that no longer exists reports the error and refuses admission", () => {
+    const tree = buildHost({ processes: [{ pid: 1, comm: "tini" }] });
+    const s = readHostSample({
+      ...tree,
+      cgroupPath: "system.slice/docker-gone.scope",
+      diskPaths: [],
+    });
+    expect(s.errors.join()).toContain("pids.current unreadable");
+    const alert = assess(s, [], health).alerts.find((a) => a.rule === "tasks-unreadable");
+    expect(alert?.blocksAdmission).toBe(true);
+  });
+
+  test("without cgroupPath the figures are Mission Control's own; host threads are always the host's", () => {
+    const tree = buildHost({ processes: [{ pid: 1, comm: "tini" }], load1: 0.5 });
+    mkdirSync(join(tree.procRoot, "sys/kernel"), { recursive: true });
+    writeFileSync(join(tree.procRoot, "sys/kernel/pid_max"), "4194304\n");
+    writeFileSync(join(tree.procRoot, "sys/kernel/threads-max"), "94388\n");
+    const s = readHostSample({ ...tree, diskPaths: [] });
+    expect(s.tasks.scope).toBe("mission-control");
+    expect(s.processes.scope).toBe("mission-control");
+    expect(s.memory.scope).toBe("mission-control");
+    expect(s.cpu).toMatchObject({ cores: 4, coresScope: "host" });
+    expect(s.hostTasks).toMatchObject({ current: 100, max: 94388 });
+  });
+
   test("unreadable cgroup refuses admission instead of guessing", () => {
     const s = sample({ processes: [{ pid: 1, comm: "tini" }], pidsCurrent: null, pidsMax: null });
     const alert = assess(s, [], health).alerts.find((a) => a.rule === "tasks-unreadable");
@@ -118,6 +177,16 @@ describe("health reader", () => {
       1,
     );
     expect(latestSample(db)?.at).toBe(new Date((BTIME + 49 * 3600) * 1000).toISOString());
+  });
+
+  test("a stored sample from before source labels counts as no sample", () => {
+    const db = openMemoryDatabase();
+    const { hostTasks: _, ...legacy } = sample({ processes: [{ pid: 1, comm: "tini" }] });
+    db.query("INSERT INTO health_samples (at, data) VALUES (?, ?)").run(
+      legacy.at,
+      JSON.stringify(legacy),
+    );
+    expect(latestSample(db)).toBeNull();
   });
 });
 

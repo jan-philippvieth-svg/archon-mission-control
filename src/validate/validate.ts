@@ -2,7 +2,7 @@
 // only GET/HEAD requests, opens the database read-only, and reports credentials by presence.
 import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ArchonClient } from "../archon/client.ts";
 import { type CompatReport, probeCompatibility, REQUIRED_OPERATIONS } from "../archon/compat.ts";
 import type { Secrets } from "../config/load.ts";
@@ -10,7 +10,12 @@ import type { Config } from "../config/schema.ts";
 import { configIssues } from "../config/semantics.ts";
 import { GitHubClient, GitHubError } from "../github/client.ts";
 import { assess } from "../health/monitor.ts";
-import { type HostSample, readHostSample } from "../health/reader.ts";
+import {
+  type HostSample,
+  monitoredCgroup,
+  readHostSample,
+  SCOPE_LABELS,
+} from "../health/reader.ts";
 import { redactValue, registerSecret } from "../log.ts";
 import { DB_FILE } from "../store/db.ts";
 
@@ -91,6 +96,44 @@ const WRITE_SCOPES = /^(repo|workflow|admin:.*|write:.*|delete_repo)$/;
 
 function check(id: string, status: CheckStatus, summary: string, details: string[] = []): Check {
   return { id, status, summary, details };
+}
+
+/**
+ * A systemd slice such as `archon.slice` (Archon's compose: `cgroup_parent: archon.slice`) keeps
+ * its path when Archon's container is recreated; the container's own `docker-<id>.scope`, or the
+ * cgroupfs driver's `docker/<id>`, gets a new one each time.
+ */
+function cgroupCheck(health: Config["health"]): Check {
+  const { procRoot, cgroupRoot, cgroupPath } = health;
+  const cgroup = monitoredCgroup(procRoot, cgroupRoot, cgroupPath);
+  if (cgroupPath === undefined)
+    return check(
+      "host.cgroup",
+      "pass",
+      `health.cgroupPath unset: PID, memory and CPU limits are Mission Control's own (${cgroup.source}), not Archon's`,
+    );
+  const guide = "see docs/deploy-linux.md, 'Monitoring Archon and the host'";
+  if (!existsSync(join(cgroup.dir, "pids.current")))
+    return check(
+      "host.cgroup",
+      "fail",
+      `Archon cgroup ${cgroupPath} unreadable under ${cgroupRoot}: no pids.current, so admission refuses new starts`,
+      [`Set health.cgroupPath to Archon's current cgroup; ${guide}`],
+    );
+  if (basename(cgroupPath).endsWith(".slice"))
+    return check(
+      "host.cgroup",
+      "pass",
+      `Archon cgroup ${cgroupPath} is a slice and keeps its path when Archon is recreated (${cgroup.source})`,
+    );
+  return check(
+    "host.cgroup",
+    "warn",
+    `Archon cgroup ${cgroupPath} is fragile: it changes when Archon's container is recreated, and admission then refuses new starts (${cgroup.source})`,
+    [
+      `Recommended, with the owner's approval: cgroup_parent: archon.slice in Archon's compose; ${guide}`,
+    ],
+  );
 }
 
 function worst(statuses: CheckStatus[]): CheckStatus {
@@ -388,6 +431,7 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateReport
         readHostSample({
           procRoot: config.health.procRoot,
           cgroupRoot: config.health.cgroupRoot,
+          cgroupPath: config.health.cgroupPath,
           diskPaths: config.resources.diskPaths,
           now,
         }))
@@ -396,7 +440,7 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateReport
     const failing = alerts.filter(
       (a) => a.severity === "critical" && a.rule !== "tasks-unreadable",
     );
-    const tasks = `tasks ${sample.tasks.current ?? "?"}/${sample.tasks.max ?? "?"}, PID 1 ${sample.pid1.comm ?? "?"}, ${sample.processes.zombies} zombie(s)`;
+    const tasks = `tasks ${sample.tasks.current ?? "?"}/${sample.tasks.max ?? "?"} (${SCOPE_LABELS[sample.tasks.scope]}), PID 1 ${sample.pid1.comm ?? "?"}, ${sample.processes.zombies} zombie(s)`;
     checks.push(
       check(
         "host.health",
@@ -408,6 +452,7 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateReport
   } catch (err) {
     checks.push(check("host.health", "warn", `host health unreadable: ${message(err)}`));
   }
+  checks.push(cgroupCheck(config.health));
   checks.push(state.note);
 
   const configured = new Set(config.projects.map((p) => p.codebaseId));

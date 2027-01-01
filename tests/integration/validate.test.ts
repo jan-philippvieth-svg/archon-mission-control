@@ -13,6 +13,7 @@ import {
   runValidate,
 } from "../../src/validate/validate.ts";
 import { SYNTHETIC_PROJECTS, simulatedSample } from "../fixtures/harness.ts";
+import { buildHost } from "../fixtures/proc-tree.ts";
 
 const SECRETS = {
   githubReadToken: "synthetic-validate-read-token",
@@ -66,6 +67,41 @@ describe("validate", () => {
     expect(report.archon.runCounts?.failed).toBeGreaterThan(0);
     expect(formatHuman(report)).toContain("[PASS] archon.version: Archon 0.13.2 is tested");
     expect(existsSync(DATA_DIR)).toBe(false);
+  });
+
+  test("the Archon cgroup is reported stable as a slice, fragile as a container scope, failing when gone", async () => {
+    const tree = buildHost({
+      processes: [{ pid: 1, comm: "systemd" }],
+      cgroups: {
+        "archon.slice": { pidsCurrent: 900, pidsMax: "max" },
+        "archon.slice/docker-a1.scope": { pidsCurrent: 900, pidsMax: 4096 },
+        "system.slice/docker-b2.scope": { pidsCurrent: 300, pidsMax: 2048 },
+      },
+    });
+    const cgroupCheck = async (cgroupPath?: string) =>
+      (await validate({ config: { health: { ...tree, cgroupPath } } })).checks.find(
+        (c) => c.id === "host.cgroup",
+      );
+
+    const unset = await cgroupCheck();
+    expect(unset?.status).toBe("pass");
+    expect(unset?.summary).toContain("Mission Control's own");
+
+    const slice = await cgroupCheck("archon.slice");
+    expect(slice?.status).toBe("pass");
+    expect(slice?.summary).toContain("is a slice and keeps its path");
+    expect(slice?.summary).toContain("archon.slice/docker-a1.scope");
+
+    const scope = await cgroupCheck("system.slice/docker-b2.scope");
+    expect(scope?.status).toBe("warn");
+    expect(scope?.summary).toContain("is fragile");
+    expect(scope?.details.join()).toContain("cgroup_parent: archon.slice");
+
+    const gone = await validate({
+      config: { health: { ...tree, cgroupPath: "system.slice/docker-gone.scope" } },
+    });
+    expect(statusOf(gone, "host.cgroup")).toBe("fail");
+    expect(exitCodeFor(gone)).toBe(1);
   });
 
   test("an untested version is reported read-only; a missing action is named", async () => {

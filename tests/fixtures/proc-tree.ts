@@ -22,6 +22,10 @@ export interface SyntheticHost {
   cpuMax?: string;
   cores?: number;
   load1?: number;
+  /** Cgroups below the root, by path relative to it, with their PID counters. */
+  cgroups?: Record<string, { pidsCurrent: number; pidsMax: number | "max" }>;
+  /** This process's PID in each namespace from the /proc's own down; more than one means a host /proc. */
+  nsPids?: number[];
 }
 
 export function buildHost(host: SyntheticHost): { procRoot: string; cgroupRoot: string } {
@@ -65,5 +69,15 @@ export function buildHost(host: SyntheticHost): { procRoot: string; cgroupRoot: 
     `${host.memoryMax === undefined ? 8192 * 1048576 : host.memoryMax}\n`,
   );
   writeFileSync(join(cgroupRoot, "cpu.max"), `${host.cpuMax ?? "max 100000"}\n`);
+  for (const [path, c] of Object.entries(host.cgroups ?? {})) {
+    const dir = join(cgroupRoot, path);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "pids.current"), `${c.pidsCurrent}\n`);
+    writeFileSync(join(dir, "pids.max"), `${c.pidsMax}\n`);
+  }
+  writeFileSync(
+    join(procRoot, "self/status"),
+    `Name:\tbun\nNSpid:\t${(host.nsPids ?? [7]).join("\t")}\n`,
+  );
   return { procRoot, cgroupRoot };
 }

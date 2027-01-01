@@ -10,11 +10,18 @@ import { openMemoryDatabase } from "../../src/store/db.ts";
 export function simulatedSample(at: number, overrides: Partial<HostSample> = {}): HostSample {
   return {
     at: new Date(at).toISOString(),
-    tasks: { current: 300, max: 8192, source: "simulated" },
-    processes: { total: 120, zombies: 0, zombieGroups: [], zombieParentIsPid1: 0 },
+    tasks: { current: 300, max: 8192, source: "simulated", scope: "archon-cgroup" },
+    hostTasks: { current: 900, max: 4_194_304, source: "simulated" },
+    processes: { scope: "host", total: 120, zombies: 0, zombieGroups: [], zombieParentIsPid1: 0 },
     pid1: { comm: "tini", knownInit: true },
-    memory: { usedMiB: 4096, limitMiB: 16384, availableMiB: 12288, source: "simulated" },
-    cpu: { cores: 8, load1: 1 },
+    memory: {
+      usedMiB: 4096,
+      limitMiB: 16384,
+      availableMiB: 12288,
+      source: "simulated",
+      scope: "host",
+    },
+    cpu: { cores: 8, coresScope: "host", load1: 1 },
     disks: [{ path: "/data", freeMiB: 50_000, totalMiB: 100_000 }],
     errors: [],
     ...overrides,

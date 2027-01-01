@@ -97,6 +97,7 @@ export function createApp(opts: AppOptions): App {
       readHostSample({
         procRoot: config.health.procRoot,
         cgroupRoot: config.health.cgroupRoot,
+        cgroupPath: config.health.cgroupPath,
         diskPaths: config.resources.diskPaths,
         now: clock,
       }));

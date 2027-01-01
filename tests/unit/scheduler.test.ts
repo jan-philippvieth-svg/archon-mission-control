@@ -131,7 +131,9 @@ describe("slot caps", () => {
 describe("measured capacity", () => {
   test("PID headroom below the threshold refuses every start", () => {
     const low = assess(
-      simulatedSample(NOW, { tasks: { current: 8000, max: 8192, source: "simulated" } }),
+      simulatedSample(NOW, {
+        tasks: { current: 8000, max: 8192, source: "simulated", scope: "archon-cgroup" },
+      }),
       [],
       config.health,
     );
@@ -144,6 +146,7 @@ describe("measured capacity", () => {
     const zombies = assess(
       simulatedSample(NOW, {
         processes: {
+          scope: "host",
           total: 200,
           zombies: 40,
           zombieGroups: [{ comm: "git", count: 40, oldestAgeSeconds: 900, parents: [55] }],
@@ -161,7 +164,13 @@ describe("measured capacity", () => {
   test("memory reserve for the OS and services is respected", () => {
     const tight = assess(
       simulatedSample(NOW, {
-        memory: { usedMiB: 14000, limitMiB: 16384, availableMiB: 2384, source: "simulated" },
+        memory: {
+          usedMiB: 14000,
+          limitMiB: 16384,
+          availableMiB: 2384,
+          source: "simulated",
+          scope: "host",
+        },
       }),
       [],
       config.health,
@@ -575,7 +584,9 @@ describe("quota strategy", () => {
   test("security, operator and host refusals stand whatever the strategy says", () => {
     const ample = ctx("maximize-included-usage", [win({ usedPercent: 0 })]);
     const crowded = assess(
-      simulatedSample(NOW, { tasks: { current: 8000, max: 8192, source: "simulated" } }),
+      simulatedSample(NOW, {
+        tasks: { current: 8000, max: 8192, source: "simulated", scope: "archon-cgroup" },
+      }),
       [],
       config.health,
     );
