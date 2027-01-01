@@ -204,7 +204,8 @@ deploy/restore.sh backups/<the pre-rehearsal file>.db --yes
 ```
 
 `COMPOSE_PROJECT_NAME` takes precedence over `name:` in `compose.yaml`. Then run the update and
-the rollback above in `/opt/amc-rehearsal` (its `/healthz` is on port 4311). Before the update,
+the rollback above with `/opt/amc-rehearsal` in place of `/opt/archon-mission-control` and port
+4311 in place of 4310. Before the update,
 after it and after the rollback, compare `/healthz`, `amc validate` and the item counts on the
 Backlog page. Keep `readOnly: true` in the copy: it reads the live Archon and GitHub, which is
 harmless, though it spends GitHub requests of the same token. Remove it with
