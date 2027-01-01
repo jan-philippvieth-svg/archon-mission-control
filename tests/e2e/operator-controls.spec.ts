@@ -137,3 +137,24 @@ for (const width of [1280, 700, 390])
         expect(apart, "labels overlap or run together").toBe(true);
       }
   });
+
+test("the Manual quota entry fields sit apart, one label per line", async ({ page }, testInfo) => {
+  await signIn(page);
+  await page.goto("/capacity");
+  const fieldset = page.locator("fieldset", {
+    has: page.locator("legend", { hasText: "Manual quota entry" }),
+  });
+  await testInfo.attach("manual-quota-entry", {
+    body: await fieldset.screenshot(),
+    contentType: "image/png",
+  });
+  const boxes = await fieldset.locator("label").evaluateAll((labels) =>
+    labels.map((label) => {
+      const { top, bottom } = label.getBoundingClientRect();
+      return { top, bottom };
+    }),
+  );
+  expect(boxes).toHaveLength(5);
+  for (const [i, b] of boxes.slice(1).entries())
+    expect(b.top, "labels run together on one line").toBeGreaterThan(boxes[i]?.bottom ?? 0);
+});
