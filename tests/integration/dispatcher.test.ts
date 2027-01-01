@@ -3,6 +3,7 @@
 import { describe, expect, test } from "bun:test";
 import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
+import { ArchonError } from "../../src/archon/client.ts";
 import { GitHubClient, type GitHubError } from "../../src/github/client.ts";
 import { listDecisions, openByKeyPrefix, raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { intents } from "../../src/orchestrator/intents.ts";
@@ -518,6 +519,15 @@ describe("GitHub rate limit", () => {
     expect((await h.app.orchestrator.tick()).launched).toBe(id);
   });
 
+  test("a limit no higher than github.apiReserve, as without a read token, does not hold launches", async () => {
+    const h = dispatcher();
+    const id = createItem(h, "Reads GitHub without a token");
+    continuous(h);
+    h.github.rateLimit.limit = 60;
+    h.github.rateLimit.remaining = 12;
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+  });
+
   test("a run that fails on the rate limit is resumed after a backoff, never a failed item", async () => {
     const h = dispatcher();
     const id = createItem(h, "Publishes into a rate limit");
@@ -587,6 +597,36 @@ describe("GitHub rate limit", () => {
       expect(open(h, "failure:")).toHaveLength(1);
       expect(open(h, "github-rate-limit-run:")).toHaveLength(0);
     }
+  });
+
+  test("a rate-limit resume Archon refuses counts against the automatic resumes", async () => {
+    const h = dispatcher({ orchestrator: { failurePolicy: { maxAutoResumes: 2 } } });
+    const id = createItem(h, "Cannot be resumed");
+    continuous(h);
+    await h.app.orchestrator.tick();
+    const run = runOf(h, id);
+    await finish(h, run.id, {
+      node: "review__publish",
+      error: "gh: HTTP 403: API rate limit exceeded for user",
+    });
+    h.app.archon.resume = () =>
+      Promise.reject(new ArchonError("run is not resumable", 400, `/runs/${run.id}/resume`));
+
+    h.advance(70_000);
+    await h.app.orchestrator.tick();
+    h.advance(3 * 60_000);
+    await h.app.orchestrator.tick();
+    const attempts = intents(h.app.db, { runId: run.id }).filter((i) => i.kind === "resume");
+    expect(attempts.map((i) => i.outcome)).toEqual(["failed", "failed"]);
+    h.advance(10_000);
+    await h.app.orchestrator.tick();
+    expect(h.app.queue.item(id)).toMatchObject({ state: "needs_decision", autoResumes: 0 });
+    expect(open(h, "failure:")).toHaveLength(1);
+    expect(open(h, "github-rate-limit-run:")).toHaveLength(0);
+
+    h.advance(70 * 60_000);
+    await h.app.orchestrator.tick();
+    expect(intents(h.app.db, { runId: run.id }).filter((i) => i.kind === "resume")).toHaveLength(2);
   });
 });
 
