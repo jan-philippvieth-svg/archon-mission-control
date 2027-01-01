@@ -90,48 +90,50 @@ test("emergency stop, continuous mode, a time box and pausing an item send nothi
   await expect(row()).toHaveCount(0);
 });
 
-test("the Strategy mode choices sit beside their labels, one choice per label", async ({
-  page,
-}, testInfo) => {
-  await signIn(page);
-  await page.goto("/capacity");
-  const fieldset = page.locator("fieldset", {
-    has: page.locator("legend", { hasText: "Strategy mode" }),
-  });
-  await testInfo.attach("strategy-mode", {
-    body: await fieldset.screenshot(),
-    contentType: "image/png",
-  });
-  const boxes = await fieldset.locator("label").evaluateAll((labels) =>
-    labels.map((label) => {
-      const radio = label.querySelector("input[type=radio]") as HTMLInputElement;
-      const range = document.createRange();
-      range.setStartAfter(radio);
-      range.setEndAfter(label.lastChild as Node);
-      const text = range.getBoundingClientRect();
-      const r = radio.getBoundingClientRect();
-      const l = label.getBoundingClientRect();
-      return {
-        radio: { left: r.left, right: r.right, middle: (r.top + r.bottom) / 2 },
-        text: { left: text.left, top: text.top, bottom: text.bottom },
-        label: { left: l.left, right: l.right, top: l.top, bottom: l.bottom },
-      };
-    }),
-  );
-  expect(boxes).toHaveLength(3);
-  for (const b of boxes) {
-    expect(b.radio.right).toBeLessThanOrEqual(b.text.left);
-    expect(b.text.left - b.radio.right).toBeLessThan(16);
-    expect(b.radio.middle).toBeGreaterThan(b.text.top);
-    expect(b.radio.middle).toBeLessThan(b.text.bottom);
-  }
-  for (const [i, a] of boxes.entries())
-    for (const b of boxes.slice(i + 1)) {
-      const apart =
-        a.label.right + 8 <= b.label.left ||
-        b.label.right + 8 <= a.label.left ||
-        a.label.bottom <= b.label.top ||
-        b.label.bottom <= a.label.top;
-      expect(apart, "labels overlap or run together").toBe(true);
+for (const width of [1280, 700, 390])
+  test(`the Strategy mode choices sit beside their labels at ${width} px`, async ({
+    page,
+  }, testInfo) => {
+    await page.setViewportSize({ width, height: 900 });
+    await signIn(page);
+    await page.goto("/capacity");
+    const fieldset = page.locator("fieldset", {
+      has: page.locator("legend", { hasText: "Strategy mode" }),
+    });
+    await testInfo.attach(`strategy-mode-${width}`, {
+      body: await fieldset.screenshot(),
+      contentType: "image/png",
+    });
+    const boxes = await fieldset.locator("label").evaluateAll((labels) =>
+      labels.map((label) => {
+        const radio = label.querySelector("input[type=radio]") as HTMLInputElement;
+        const range = document.createRange();
+        range.setStartAfter(radio);
+        range.setEndAfter(label.lastChild as Node);
+        const text = range.getBoundingClientRect();
+        const r = radio.getBoundingClientRect();
+        const l = label.getBoundingClientRect();
+        return {
+          radio: { left: r.left, right: r.right, middle: (r.top + r.bottom) / 2 },
+          text: { left: text.left, top: text.top, bottom: text.bottom },
+          label: { left: l.left, right: l.right, top: l.top, bottom: l.bottom },
+        };
+      }),
+    );
+    expect(boxes).toHaveLength(3);
+    for (const b of boxes) {
+      expect(b.radio.right).toBeLessThanOrEqual(b.text.left);
+      expect(b.text.left - b.radio.right).toBeLessThan(16);
+      expect(b.radio.middle).toBeGreaterThan(b.text.top);
+      expect(b.radio.middle).toBeLessThan(b.text.bottom);
     }
-});
+    for (const [i, a] of boxes.entries())
+      for (const b of boxes.slice(i + 1)) {
+        const apart =
+          a.label.right + 8 <= b.label.left ||
+          b.label.right + 8 <= a.label.left ||
+          a.label.bottom <= b.label.top ||
+          b.label.bottom <= a.label.top;
+        expect(apart, "labels overlap or run together").toBe(true);
+      }
+  });
