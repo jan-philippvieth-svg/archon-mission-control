@@ -286,7 +286,7 @@ function Controls(props: { ctx: PageContext; c: Capacity }) {
       </Form>
       {windows.length > 0 && (
         <Form ctx={ctx} action="/actions/quota" class="stack">
-          <fieldset>
+          <fieldset class="stack">
             <legend>Manual quota entry</legend>
             <label>
               Window{" "}
