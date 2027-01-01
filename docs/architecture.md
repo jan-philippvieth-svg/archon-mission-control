@@ -48,9 +48,13 @@ read-only SQLite connection.
 
 **D2 — Archon's own lifecycle.** Invoke = create a conversation and launch a workflow with a marker
 line `mission-control-item: <id>`. Resume = Archon's resume of a failed run. Respond = approve,
-reject or answer, only by an operator. Abandon = Archon's abandon, sent only after a backup of the
-run's uncommitted work (patch, untracked files, manifest) was written to `dataDir/recovery/`; a
-cancel tries the same backup and goes ahead without one, so the emergency path is never blocked.
+reject or answer, only by an operator. Abandon = Archon's abandon, sent only after a complete
+backup of the run (uncommitted patch, untracked files, a bundle of unpushed commits, its artifacts
+and run record, with a SHA-256 manifest) was written to `dataDir/recovery/`; Recover needs the same
+backup before it resumes or adopts, and a cancel tries it and goes ahead without one, so the
+emergency path is never blocked. Runs are classified from Archon's facts only (active, waiting,
+silent-but-alive, orphaned, unknown); only an orphaned one is ever recovered, and every resume,
+abandon and adopt carries an idempotency key claimed with its intent.
 Git only reads the worktree, at Archon's own path (a linked worktree's `.git` file holds an
 absolute path); nothing runs `reset`, `clean`, `checkout` or `stash`, because `git stash create`
 would write into Archon's repository. Adopt = the next launch of the item carries `adopt_run_id`,

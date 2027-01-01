@@ -10,7 +10,7 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
   block names its source and fetch time; stale or unavailable data is marked, and numbers that were
   never measured read "no data".
 - **Views** for management (status, delivered work, cost trend, risks, metrics), developers (runs,
-  errors, CI, artifacts, recovery history, PR hygiene: which open PRs are integrated, superseded,
+  errors, CI, artifacts, run classes and the recovery log, PR hygiene: which open PRs are integrated, superseded,
   duplicates or stack bases, with evidence and commands it never runs itself) and operators (mode, limits, priorities, permissions,
   emergency stop, audit history).
 - **One backlog** shared by the UI and the orchestrator: ↑/↓ buttons and keyboard drag-and-drop,

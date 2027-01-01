@@ -3,7 +3,7 @@
 Run Mission Control directly on the machine that runs Archon. This is the simplest setup: the
 host-health panel sees Archon's processes without any extra configuration.
 
-1. Install [Bun](https://bun.sh) 1.4.2 or newer and `git` (used only by the recovery patch backup).
+1. Install [Bun](https://bun.sh) 1.4.2 or newer and `git` (used only by the recovery backup).
 2. Get the code and dependencies:
 
    ```sh

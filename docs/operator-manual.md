@@ -27,7 +27,7 @@ the mode that becomes active once you clear it; an operator's Approve, Reject, A
 through. The Draft guard keeps reading and shows what it would restore. It does not stop runs
 that are already in Archon; "Cancel launched runs" is a separate, confirmed step that cancels the runs
 Mission Control started (their worktrees and branches stay, and the items are paused so the next
-launch adopts their work). Each cancel first tries a backup of the run's uncommitted work and goes
+launch adopts their work). Each cancel first tries a complete backup of the run and goes
 ahead without one, so the emergency path is never blocked; the result names the backup or why
 there is none.
 
@@ -48,9 +48,9 @@ there is none.
 - **New request** adds an item to a project; with `actions.createIssues` and a write token you
   can also open a GitHub issue for it.
 - Reordering never touches a running item. **Pause running item** cancels its Archon run only
-  after you confirm; the worktree and branch stay and the next launch adopts them. Its
-  uncommitted work is backed up first when the worktree is readable (see
-  [Backups before cancel and abandon](#backups-before-cancel-and-abandon)).
+  after you confirm; the worktree and branch stay and the next launch adopts them. The run is
+  backed up first when the worktree is readable (see
+  [Backups before every intervention](#backups-before-every-intervention)).
 - Project priorities and project pause live in the Operator view.
 - Every change is stored in an append-only history with who and when.
 - `amc import-legacy --manifest FILE` brings a backlog that chat sessions kept in plain files
@@ -98,7 +98,7 @@ Mission Control escalates only what its policy cannot decide:
 | work order outside a project's mandate (`mandate`)                                               | a refused item is never launched: drop it, or correct `projects[].mandate` if a keyword is wrong; dismissing does not lift it. An item waiting for confirmation launches once you dismiss its decision ([dispatcher](dispatcher.md#mandate-boundaries))                                                                                                                                                                    |
 | GitHub rate limit (`capacity`; a run stopped by it is `auto-resume`)                             | usually nothing: Mission Control sends no GitHub request and launches nothing until the hold ends, then resumes a stopped run on its own while autonomy is active, until the item's automatic resumes or cost budget are used up; the failure then goes to you (next row). Resume goes earlier ([dispatcher](dispatcher.md#githubs-request-limit))                                                                         |
 | failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve. A push refused for GitHub's `workflow` scope is never resumed on its own: follow the steps in the decision ([dispatcher](dispatcher.md#a-push-refused-for-the-workflow-scope))                                                                                                                                                                       |
-| owner died / stale run                                                                           | abandon (Mission Control backs up uncommitted work first and refuses without a backup), then requeue to adopt; with `orchestrator.recovery.autoAdopt` this happens on its own                                                                                                                                                                                                                                              |
+| owner died / stale run                                                                           | Recover (Mission Control reads Archon again, backs the run up completely and refuses without a backup, abandons it and releases the item to adopt it); with `orchestrator.recovery.autoAdopt` this happens on its own. A stale run whose owner is alive is a warning only                                                                                                                                                  |
 | unused conversation (`unused-conversation`)                                                      | two launches of one item raced and the loser's Archon conversation stays empty; delete it in Archon if you like, then dismiss                                                                                                                                                                                                                                                                                              |
 | launch cannot be confirmed (Archon's search keeps failing)                                       | open the linked Archon run (found through the item's conversation; the evidence says when Archon lists none); the decision closes once the search answers, and the item stays reserved until then                                                                                                                                                                                                                          |
 | GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage, unrecognised)   | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                                                                                                                                                                                                                                           |
@@ -261,36 +261,121 @@ to the audit history. Mission Control never restarts or reconfigures anything.
 1. **Online backup** of Archon's SQLite database through a read-only connection (`VACUUM INTO`
    into `dataDir/backups/`), followed by `PRAGMA integrity_check` on the copy. For PostgreSQL the
    page shows a `pg_dump` command instead.
-2. **Checkout inventory** of unfinished runs. With the read-only worktree mount, "Save patch backup"
-   writes a backup (below) to `dataDir/recovery/<run>/<UTC stamp>/`; otherwise the page shows the
-   commands to run on the Archon host.
+2. **Checkout inventory** of unfinished runs. With the read-only worktree mount, "Save backup"
+   writes a complete backup (below) to `dataDir/recovery/<run>/<UTC stamp>/`; otherwise the page
+   shows the commands to run on the Archon host, including the bundle of unpushed commits.
 3. **Controlled restart** — the commands to run yourself (Compose with `init: true`, or systemd).
 4. **Verification** — Archon answers, PID 1 is an init, zombies and headroom are within limits, no
-   running run without an owner. Then abandon orphaned runs and requeue their items to adopt the
-   work, each as a separate confirmed action.
+   running run without an owner. Then recover orphaned runs on the **Recovery** page, one
+   confirmed action each.
 
-### Backups before cancel and abandon
+### Run classes
 
-Before Mission Control cancels or abandons a run it backs up the run's uncommitted work into a
-new `dataDir/recovery/<run>/<UTC stamp>/` directory in the data volume: `uncommitted.patch`,
-copies of untracked files under `untracked/` (up to 50 MiB; symlinks and the rest are listed as
-skipped) and `manifest.json`. An earlier backup is never overwritten. Git only reads, the
-worktree is left exactly as found, and Mission Control never runs `reset`, `clean`, `checkout` or
-`stash`. This needs the worktree mount at Archon's own path
+Every Archon run has one class, decided from Archon's facts only and shown with its evidence on
+the Recovery, Developer and run pages and in `list_active_runs`:
+
+| Class              | When                                                                                          | What Mission Control does                                        |
+| ------------------ | --------------------------------------------------------------------------------------------- | ---------------------------------------------------------------- |
+| `active`           | Archon reports the owner reachable and activity within `orchestrator.staleRunAfterMinutes`    | nothing                                                          |
+| `waiting`          | the run is paused, or Archon lists an attention item for it (approval, question, usage limit) | never treats it as orphaned and never recovers it                |
+| `silent-but-alive` | the owner is reachable but there was no activity beyond `staleRunAfterMinutes`                | a warning decision only, as for a multi-hour test suite          |
+| `orphaned`         | Archon's `owner_observation` is `unreachable`                                                 | an `owner-died` decision; recovery as below                      |
+| `unknown`          | Archon did not observe the owner, or its attention list could not be read                     | nothing; a long silence raises a decision, never an action       |
+| `ended`            | completed, failed or cancelled                                                                | a failed or cancelled run an item waits on gets the resume check |
+
+Archon never ends a run whose owner died on its own: its status stays `running`. Only the class
+tells an orphaned run from one that waits or works quietly.
+
+### Recover: the resume check
+
+The Recovery page shows, for each orphaned run and each failed or cancelled run an item waits on,
+what a continuation can do and why:
+
+- **`resumable`** — the run failed, its worktree is present and its branch intact, and Archon's
+  node states are known: Archon's resume skips the completed nodes (they are listed). This is
+  the case of a foreground `respond` or `resume` that was killed: the run is `failed`, its
+  worktree untouched.
+- **`adopt`** — the branch is kept but the run cannot be resumed: the worktree is gone, the run was
+  cancelled, or it is an orphaned `running` run (Archon resumes only failed runs, and its abandon
+  removes the worktree while keeping the branch). A new run adopts the branch.
+- **`manual`** — neither: Mission Control cannot read the checkout, or the branch is missing or
+  unknown. Inspect it on the Archon host.
+
+**Recover** (Recovery page, or the `owner-died` and failure decisions) reads the run and Archon's
+attention list again first and refuses a run that is waiting, alive, of unknown owner or
+completed, or that has an intent without an outcome. It then writes the complete backup and
+refuses to go on without it. A `resumable` run is resumed; an orphaned run is abandoned and its
+item released, so the item's next launch adopts the branch; for a failed or cancelled run the item
+is requeued to adopt it. Uncommitted work an abandon removed is in the backup: apply
+`uncommitted.patch` and copy `untracked/` into the adopting run's worktree if you need it.
+
+Mission Control continues runs only through Archon's HTTP API, so Archon runs every continuation
+itself, detached from Mission Control; nothing is ever sent with `--force`. Do the same from a
+shell: `archon workflow resume --detach` and `respond --detach`, because a foreground
+continuation ends with its process and leaves the run `failed`.
+
+### No second continuation
+
+- Every resume carries the idempotency key `resume:<run>:<when the run last ended>`, every abandon
+  `abandon:<run>`, every adopting launch `adopt:<run>`. The key is claimed in the same database
+  transaction that records the intent, so a retried tick, a second instance or an operator acting
+  at the same moment gets "already in flight" or "already done" and sends nothing. A key is free
+  again only when Archon refused the action or it never reached Archon.
+- When Archon answers that a run is **already continuing in another process**, the intent is
+  recorded as `skipped` and the result says "skipped, in flight"; nothing is started a second time
+  and the item is not marked failed.
+
+### Backups before every intervention
+
+Before Mission Control abandons, cancels, recovers (resume or adopt) a run it writes a complete
+backup into a new `dataDir/recovery/<run>/<UTC stamp>/` directory in the data volume (directory
+`0700`, files `0600`). An earlier backup is never overwritten:
+
+| File                | Content                                                                                                        |
+| ------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `uncommitted.patch` | `git diff --binary HEAD` of the worktree                                                                       |
+| `untracked/`        | copies of untracked, not ignored files (with the artifacts up to 50 MiB; symlinks and the rest listed skipped) |
+| `unpushed.bundle`   | `git bundle create … HEAD --not --remotes`: every commit on no remote; absent when there is none               |
+| `artifacts/`        | the run's artifacts directory (`<project>/artifacts/runs/<run>/`, with `review/report.md`, `pr-body.md`, …)    |
+| `run.json`          | the run as Archon reports it at that moment: status, node states, owner observation                            |
+| `manifest.json`     | HEAD, branch, the repository's git directory, and path, size and SHA-256 of every file above                   |
+
+The SHA-256 of `manifest.json` itself is in the result, the intent, the audit entry and the
+recovery log. Git only reads, the worktree is left exactly as found, and Mission Control never
+runs `reset`, `clean`, `checkout` or `stash`. This needs the worktree mount at Archon's own path
 ([configuration](configuration.md#worktree-mount-for-recovery-backups)). Each git read stops after
 30 s: a hung mount or a locked checkout fails the backup with `git <command> timed out after 30 s`,
-writes nothing, and the abandon is refused or the cancel goes ahead as below.
+writes nothing, and the intervention is refused or the cancel goes ahead as below.
 
-- **Abandon** is refused when no backup can be written; the error says why. Back up by hand on the
-  Archon host and abandon in Archon's UI if you accept the loss. A successful abandon records the
-  backup directory in the intent, the audit entry and a `recovery` decision, and shows it in the
-  result.
+- **Abandon and Recover** are refused when no backup can be written; the error says why. Back up by
+  hand on the Archon host and act in Archon's UI if you accept the loss. A worktree that is gone
+  fails the backup before an abandon; before an adopt it is recorded as absent, and the branch is
+  bundled from the repository an earlier backup recorded.
 - **Cancel** (Pause running item, Cancel launched runs) tries the backup and always goes ahead;
   the intent and the audit entry record the directory or `no backup: <reason>`, and the result
   says `backed up to <dir>` or `not backed up: <reason>`.
-- A backup that skipped untracked files (cap, symlinks, files gone meanwhile) says how many in the
-  result and the decision, and records the count as `backupSkipped` in the intent and audit
-  entry; `manifest.json` lists each one with its reason.
+- A backup that skipped files (cap, symlinks, files gone meanwhile) says how many in the result and
+  the decision, and records the count as `backupSkipped`; `manifest.json` lists each with its
+  reason.
+
+To restore into a fresh clone of the repository:
+
+```sh
+git fetch <backup>/unpushed.bundle HEAD:refs/heads/recovered   # unpushed commits
+git checkout recovered
+git apply --binary <backup>/uncommitted.patch                   # uncommitted changes
+cp -a <backup>/untracked/. .                                    # untracked files
+```
+
+A backup taken after the worktree was gone bundles `refs/heads/<branch>` instead of `HEAD`.
+
+### Recovery log
+
+The Recovery page lists every recovery action, newest first: time, run, the run's class and its
+evidence, action (`recover`, `abandon`, `cancel`, `resume`, `adopt`), outcome and reason, backup
+directory and manifest SHA-256, and whether an operator or Mission Control acted. Each entry is an
+audit entry `recovery.<action>` on the run, so it is as append-only as every other audit entry and
+shown only to users who see the run's project. Assistants read it with `get_recovery_log`.
 
 ### Resuming after restarts
 
@@ -298,12 +383,12 @@ Every Archon action is an intent in the database before it is sent, so after a r
 Control, Archon or the host nothing is sent twice: a launch whose outcome was not recorded is
 linked to the run carrying its marker, running items are re-read from Archon, and a time box that
 expired meanwhile turns autonomy off on the first tick. A run whose owner died during the restart
-raises an `owner-died` decision. With `orchestrator.recovery.autoAdopt` (off by default) and
-autonomy active, Mission Control recovers an item's run itself once that decision has been open
-for `ownerDeadMinutes`: backup (required), abandon, release; the next launch adopts the run's
-worktree and branch. If the backup or the abandon fails, it adds "automatic recovery skipped" with
-the reason to the decision once and leaves the run to you. Dismissing the `owner-died` decision
-also leaves it to you.
+is `orphaned` and raises an `owner-died` decision; a run that waits is never one. With
+`orchestrator.recovery.autoAdopt` (off by default) and autonomy active, Mission Control recovers an
+item's orphaned run itself once that decision has been open for `ownerDeadMinutes`: complete
+backup (required), abandon, release; the next launch adopts the run's branch. If the backup or the
+abandon fails, it adds "automatic recovery skipped" with the reason to the decision once and
+leaves the run to you. Dismissing the `owner-died` decision also leaves it to you.
 
 ## Draft guard
 

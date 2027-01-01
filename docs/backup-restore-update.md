@@ -2,7 +2,7 @@
 
 All Mission Control state is one SQLite database, `mission-control.db` (WAL mode) in `dataDir`
 (the `amc-data` volume in Compose). Credentials are not in it. The runbook also writes Archon
-database copies and patch backups under `<dataDir>/backups/` and `<dataDir>/recovery/`; those are
+database copies and run backups under `<dataDir>/backups/` and `<dataDir>/recovery/`; those are
 not part of a Mission Control backup — copy them separately if you rely on them.
 
 With Compose, the scripts in `deploy/` do everything below. Each has `--help` and `--dry-run`, and
