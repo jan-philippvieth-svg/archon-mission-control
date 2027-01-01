@@ -27,6 +27,7 @@ import type { StrategyContext, StrategyVerdict } from "../scheduler/strategy.ts"
 import type { Db } from "../store/db.ts";
 import { json } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
+import { mandateVerdict } from "./mandate.ts";
 
 export interface QueueEntry {
   item: WorkItem;
@@ -285,6 +286,8 @@ export function buildQueueView(
       ...outsideBlockers(outside.get(item.projectId), config.orchestrator.competingLookbackHours),
     );
     blockers.push(...unconfigured);
+    const mandate = mandateVerdict(db, config, item);
+    if (mandate.status !== "clear") blockers.push(mandate.reason);
     const workflow = item.workflow ?? project?.workflow ?? "";
     return {
       item,

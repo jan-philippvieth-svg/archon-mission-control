@@ -22,7 +22,8 @@ export type DecisionCategory =
   | "ci-blocked"
   | "ci-budget"
   | "capacity"
-  | "import";
+  | "import"
+  | "mandate";
 
 export interface Decision {
   id: string;
@@ -154,6 +155,24 @@ export function hasDecision(db: Db, dedupeKey: string): boolean {
 export function decisionByKey(db: Db, dedupeKey: string): Decision | null {
   const r = db.query<Row, [string]>("SELECT * FROM decisions WHERE dedupe_key = ?").get(dedupeKey);
   return r ? toDecision(r) : null;
+}
+
+/** The newest decision whose key starts with `prefix`, whatever its status. */
+export function latestByKeyPrefix(db: Db, prefix: string): Decision | null {
+  const r = db
+    .query<Row, [string]>(
+      "SELECT * FROM decisions WHERE dedupe_key LIKE ? ORDER BY at DESC, rowid DESC LIMIT 1",
+    )
+    .get(`${prefix}%`);
+  return r ? toDecision(r) : null;
+}
+
+export function countByKeyPrefix(db: Db, prefix: string): number {
+  return (
+    db
+      .query<{ n: number }, [string]>("SELECT COUNT(*) AS n FROM decisions WHERE dedupe_key LIKE ?")
+      .get(`${prefix}%`)?.n ?? 0
+  );
 }
 
 export function openDecisionByKey(db: Db, dedupeKey: string): Decision | null {

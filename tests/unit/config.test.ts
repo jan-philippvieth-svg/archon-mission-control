@@ -19,6 +19,7 @@ describe("configuration", () => {
       enforceDraft: false,
       rewriteClosingKeywords: false,
       createIssues: false,
+      statusReports: false,
       draftGuard: { intervalSeconds: 60, staleAfterMinutes: 10 },
     });
     expect(config.resources.slots).toEqual({ heavy: 1, medium: 2, light: 2 });

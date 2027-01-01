@@ -25,8 +25,10 @@ import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
 import {
   appendEvidence,
+  countByKeyPrefix,
   type Evidence,
   hasDecision,
+  latestByKeyPrefix,
   type NewDecision,
   openByKeyPrefix,
   openDecisionByKey,
@@ -62,7 +64,16 @@ import {
   type PullWithChecks,
   recordRun,
 } from "./poller.ts";
-import { writeCompletionReport } from "./reports.ts";
+import {
+  DRAFT_EXIT_FINISH,
+  isDraftExitGate,
+  isRateLimitFailure,
+  isWorkflowScopeFailure,
+  statusReportBody,
+  workflowScopeRecovery,
+} from "./dispatch.ts";
+import { mandateVerdict } from "./mandate.ts";
+import { type CompletionReport, writeCompletionReport } from "./reports.ts";
 import { acquireLease, autonomyActive, READ_ONLY_REASON, readState } from "./state.ts";
 
 export interface OrchestratorDeps {
@@ -127,6 +138,12 @@ const LEASE_HELD = "another instance holds the orchestrator lease";
 
 const AUTO_RECOVERY_SKIPPED = "automatic recovery skipped";
 
+/** Names the resumes of runs that failed on GitHub's rate limit, which back off between attempts. */
+const RATE_LIMIT_RESUME = "GitHub rate limit";
+const RATE_LIMIT_RESUME_BASE_MS = 60_000;
+const RATE_LIMIT_RESUME_MAX_MS = 60 * 60_000;
+const RATE_LIMITED_RUN = "github-rate-limit-run:";
+
 /** A launched run must show up in Archon within this time, or the launch is reported as lost. */
 const LAUNCH_LINK_TIMEOUT_MS = 10 * 60_000;
 
@@ -174,7 +191,28 @@ export class Orchestrator {
       if (!a.ok) reasons.push(a.reason);
     }
     reasons.push(...this.budgetBlockers());
+    const github = this.githubBudget();
+    if (github) reasons.push(github);
     return [...new Set(reasons)];
+  }
+
+  /**
+   * GitHub's request budget is shared by everything that uses the same identity, runs included:
+   * launches wait during a rate-limit hold and while fewer core requests than `github.apiReserve`
+   * remain before the reset.
+   */
+  private githubBudget(): string | null {
+    const github = this.d.github;
+    if (!github) return null;
+    const hold = github.rateLimitHold();
+    if (hold) return `GitHub API budget: rate-limit hold until ${hold}`;
+    const rl = github.lastRateLimit;
+    const reserve = this.d.config.github.apiReserve;
+    if (!rl || rl.remaining === null || (rl.resource !== null && rl.resource !== "core"))
+      return null;
+    if (rl.remaining >= reserve || (rl.resetAt && Date.parse(rl.resetAt) <= this.now()))
+      return null;
+    return `GitHub API budget low: ${rl.remaining} of ${rl.limit ?? "?"} core requests left until ${rl.resetAt ?? "the reset"} (github.apiReserve ${reserve})`;
   }
 
   private dayStart(): string {
@@ -274,14 +312,16 @@ export class Orchestrator {
       }
       await this.d.poller.refreshGitHub();
       await this.d.ci?.refresh(report);
+      this.syncGitHubHold();
       const runs = new Map(archon.runs.map((r) => [r.id, r]));
       await this.reconcileIntents(runs, report);
       await this.syncItems(runs, archon.runsRead, report);
-      this.syncGates(archon.attention);
+      await this.syncGates(archon.attention, report.autonomy.active, report);
       this.syncCapacity(report.autonomy.active);
       if (archon.runsRead) this.syncRunHealth(archon.runs);
       if (report.autonomy.active) await this.recoverOwnerDiedRuns(runs, report);
       this.syncOutsideLaunches(report.autonomy.active);
+      this.syncMandates();
       if (report.autonomy.active) {
         if (!archon.runsRead)
           report.notes.push(
@@ -855,6 +895,7 @@ export class Orchestrator {
     report: TickReport,
   ): Promise<void> {
     this.linkMarkedRuns(runs, runsRead);
+    const rateLimited = new Set<string>();
     for (const item of this.d.queue.items({ states: ["active"] })) {
       if (!item.currentRunId) continue;
       let run = runs.get(item.currentRunId);
@@ -865,6 +906,8 @@ export class Orchestrator {
           run = detail.run;
         } catch (err) {
           report.notes.push(`run ${item.currentRunId} unreadable: ${(err as Error).message}`);
+          for (const d of openByKeyPrefix(this.d.db, `${RATE_LIMITED_RUN}${item.currentRunId}:`))
+            rateLimited.add(d.dedupe_key);
           continue;
         }
       }
@@ -873,8 +916,16 @@ export class Orchestrator {
         this.checkRuntime(item, run);
         continue;
       }
-      await this.handleTerminal(item, run, detail, report);
+      const held = await this.handleTerminal(item, run, detail, report);
+      if (held) rateLimited.add(held);
     }
+    resolveByKeyPrefix(
+      this.d.db,
+      RATE_LIMITED_RUN,
+      rateLimited,
+      "the run was resumed or has ended",
+      this.now(),
+    );
   }
 
   private updatePhase(item: WorkItem, run: ArchonRun): void {
@@ -916,12 +967,13 @@ export class Orchestrator {
     );
   }
 
+  /** Returns the decision key of a run held at GitHub's rate limit, which keeps its item active. */
   private async handleTerminal(
     item: WorkItem,
     run: ArchonRun,
     detail: Awaited<ReturnType<ArchonClient["runDetail"]>> | null,
     report: TickReport,
-  ): Promise<void> {
+  ): Promise<string | undefined> {
     const nodes = detail?.run.nodes ?? [];
     const failingNode =
       detail?.run.terminal_record?.first_failed_node ??
@@ -956,7 +1008,10 @@ export class Orchestrator {
       }
     }
 
-    if (run.status === "failed") {
+    if (run.status === "failed" && isRateLimitFailure(error))
+      return this.resumeAfterRateLimit(item, run, evidence, report);
+    const workflowScope = run.status === "failed" && isWorkflowScopeFailure(error);
+    if (run.status === "failed" && !workflowScope) {
       const policy = this.d.config.orchestrator.failurePolicy;
       const autonomy = autonomyActive(this.d.db, this.d.config, this.now());
       const maxCost = this.d.config.orchestrator.budgets.perItemMaxCostUsd;
@@ -1009,7 +1064,7 @@ export class Orchestrator {
     } catch (err) {
       artifacts = { error: (err as Error).message };
     }
-    writeCompletionReport(
+    const completion = writeCompletionReport(
       this.d.db,
       { item, run, outcome, nodes, failingNode, error, artifacts },
       this.now(),
@@ -1018,6 +1073,7 @@ export class Orchestrator {
       { type: "finished", itemId: item.id, runId: run.id, outcome },
       ORCHESTRATOR,
     );
+    await this.postStatusReport(item, completion);
     if (outcome !== "succeeded") {
       raiseDecision(
         this.d.db,
@@ -1027,9 +1083,16 @@ export class Orchestrator {
           itemId: item.id,
           runId: run.id,
           projectId: item.projectId,
-          title: `"${item.title}" ${outcome === "failed" ? `failed${failingNode ? ` at ${failingNode}` : ""}` : "was cancelled outside Mission Control"}`,
-          why:
-            outcome === "failed"
+          title: workflowScope
+            ? `"${item.title}" could not push: the credential lacks GitHub's workflow scope`
+            : `"${item.title}" ${outcome === "failed" ? `failed${failingNode ? ` at ${failingNode}` : ""}` : "was cancelled outside Mission Control"}`,
+          why: workflowScope
+            ? workflowScopeRecovery({
+                id: run.id,
+                workingPath: run.working_path ?? null,
+                branch: item.branch,
+              })
+            : outcome === "failed"
               ? "The failure policy does not cover this failure (or its automatic resumes are used up). Resume the run, requeue the item (the next launch adopts this run's worktree and branch), or drop it."
               : "The run was cancelled without a Mission Control pause. Requeue the item to continue by adopting the run, or drop it.",
           evidence,
@@ -1038,18 +1101,134 @@ export class Orchestrator {
         this.now(),
       );
     }
+    return undefined;
   }
 
-  private syncGates(attention: AttentionItem[]): void {
+  /**
+   * A run that failed on GitHub's rate limit does not fail its item: the item keeps its run and
+   * slot, an open decision shows the hold, and while autonomy is active the run is resumed once
+   * this process holds no rate-limit hold and the backoff since the failure or the last attempt
+   * has passed (one minute, doubling per attempt, at most an hour). Returns the decision key.
+   */
+  private async resumeAfterRateLimit(
+    item: WorkItem,
+    run: ArchonRun,
+    evidence: Evidence[],
+    report: TickReport,
+  ): Promise<string> {
+    const failedAt = run.completed_at ?? run.last_activity_at ?? run.started_at;
+    const key = `${RATE_LIMITED_RUN}${run.id}:${failedAt}`;
+    const attempts = intents(this.d.db, { runId: run.id }).filter(
+      (i) => i.kind === "resume" && i.params.reason === RATE_LIMIT_RESUME,
+    );
+    const since = Math.max(Date.parse(failedAt), ...attempts.map((i) => Date.parse(i.createdAt)));
+    const wait = Math.min(
+      RATE_LIMIT_RESUME_BASE_MS * 2 ** attempts.length,
+      RATE_LIMIT_RESUME_MAX_MS,
+    );
+    const due = new Date(since + wait).toISOString();
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "operator",
+        category: "auto-resume",
+        itemId: item.id,
+        runId: run.id,
+        projectId: item.projectId,
+        title: `Run ${run.id} of "${item.title}" stopped at GitHub's rate limit; it is resumed, not failed`,
+        why: `A node failed on GitHub's rate limit, a budget everything using the same GitHub identity shares. The item keeps its run and its slot. While autonomy is active, Mission Control resumes the run once it holds no rate-limit hold itself, at ${due} at the earliest; each further attempt waits twice as long, up to an hour. Resume it here to go earlier.`,
+        evidence,
+        dedupeKey: key,
+      },
+      this.now(),
+    );
+    const autonomy = autonomyActive(this.d.db, this.d.config, this.now());
+    const hold = this.d.github?.rateLimitHold() ?? null;
+    const waitReason = !autonomy.active
+      ? autonomy.reason
+      : hold
+        ? `rate-limit hold until ${hold}`
+        : this.now() < Date.parse(due)
+          ? `resume due ${due}`
+          : null;
+    if (waitReason) {
+      report.notes.push(`run ${run.id} waits after GitHub's rate limit: ${waitReason}`);
+      return key;
+    }
+    const resumed = await this.act(
+      "resume",
+      "resume",
+      { itemId: item.id, runId: run.id },
+      { reason: RATE_LIMIT_RESUME, attempt: attempts.length + 1 },
+      ORCHESTRATOR,
+      () => this.d.archon.resume(run.id),
+    );
+    report.notes.push(
+      resumed.ok
+        ? `resumed ${run.id} after GitHub's rate limit`
+        : `resuming ${run.id} after GitHub's rate limit failed: ${resumed.error}`,
+    );
+    return key;
+  }
+
+  /** Opt-in (`actions.statusReports`): one audited comment per completion report on the project's `statusIssue`. */
+  private async postStatusReport(item: WorkItem, completion: CompletionReport): Promise<void> {
+    const project = this.d.config.projects.find((p) => p.codebaseId === item.projectId);
+    const github = this.d.github;
+    if (!this.d.config.actions.statusReports || !project?.repo || !project.statusIssue) return;
+    const target = `${project.repo}#${project.statusIssue}`;
+    const refusal = this.d.config.access.readOnly
+      ? READ_ONLY_REASON
+      : readState(this.d.db).emergencyStop
+        ? "emergency stop engaged"
+        : !github?.canWrite
+          ? "no GitHub write token configured"
+          : null;
+    const detail = { reportId: completion.id, itemId: item.id };
+    if (refusal || !github) {
+      audit(this.d.db, ORCHESTRATOR, "github.status-report", target, "refused", {
+        ...detail,
+        reason: refusal,
+      });
+      return;
+    }
+    try {
+      await github.commentOnIssue(project.repo, project.statusIssue, statusReportBody(completion));
+      audit(this.d.db, ORCHESTRATOR, "github.status-report", target, "ok", detail);
+    } catch (err) {
+      audit(this.d.db, ORCHESTRATOR, "github.status-report", target, "failed", {
+        ...detail,
+        error: (err as Error).message,
+      });
+    }
+  }
+
+  /**
+   * Every gate becomes an operator decision listing its options, except one: on a run Mission
+   * Control launched, while autonomy is active, the gate that would take the pull request out of
+   * Draft is answered `finish`, so the pull request stays Draft. No other answer is ever sent.
+   */
+  private async syncGates(
+    attention: AttentionItem[],
+    autonomy: boolean,
+    report: TickReport,
+  ): Promise<void> {
     const keep = new Set<string>();
     for (const a of attention) {
       if (a.kind === "usage_limit") continue;
       const key = `gate:${a.runId}:${a.occurrence ?? a.kind}`;
-      keep.add(key);
       const itemId =
         this.d.db
           .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
           .get(a.runId)?.item_id ?? null;
+      const evidence: Evidence[] = [{ label: `Archon run ${a.runId}`, url: this.runUrl(a.runId) }];
+      if (a.options?.length) evidence.push({ label: "Options", detail: a.options.join(", ") });
+      if (itemId && isDraftExitGate(a)) {
+        const answer = await this.answerDraftExitGate(a, itemId, autonomy, report);
+        if (answer === null) continue;
+        evidence.push({ label: `Automatic "${DRAFT_EXIT_FINISH}"`, detail: answer });
+      }
+      keep.add(key);
       raiseDecision(
         this.d.db,
         {
@@ -1064,14 +1243,132 @@ export class Orchestrator {
           why:
             a.message ??
             a.detail ??
-            "Archon reports this run needs a human answer. Mission Control never answers gates on its own.",
-          evidence: [{ label: `Archon run ${a.runId}`, url: this.runUrl(a.runId) }],
+            `Archon reports this run needs a human answer. Mission Control answers no gate on its own except "${DRAFT_EXIT_FINISH}" where a gate would take a pull request out of Draft.`,
+          evidence,
           dedupeKey: key,
         },
         this.now(),
       );
     }
     resolveByKeyPrefix(this.d.db, "gate:", keep, "no longer waiting in Archon", this.now());
+  }
+
+  /**
+   * Answers the Draft exit gate with `finish`, once per occurrence. Returns null once it is
+   * answered, else why it was not, for the operator decision.
+   */
+  private async answerDraftExitGate(
+    a: AttentionItem & { occurrence: string },
+    itemId: string,
+    autonomy: boolean,
+    report: TickReport,
+  ): Promise<string | null> {
+    const key = `gate-finish:${a.runId}:${a.occurrence}`;
+    // Archon may still list a gate it has accepted an answer for; it is never answered twice.
+    if (hasDecision(this.d.db, key)) return null;
+    if (!autonomy)
+      return "sent only while autonomy is active and the emergency stop is clear; answer it yourself meanwhile";
+    const r = await this.act(
+      "answer",
+      "answer",
+      { itemId, runId: a.runId },
+      { occurrence: a.occurrence, choose: [DRAFT_EXIT_FINISH] },
+      ORCHESTRATOR,
+      () => this.d.archon.answer(a.runId, a.occurrence, undefined, [DRAFT_EXIT_FINISH]),
+    );
+    if (!r.ok) return `not sent: ${r.error}`;
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "autonomous",
+        category: "gate",
+        itemId,
+        runId: a.runId,
+        title: `Answered "${DRAFT_EXIT_FINISH}" at ${a.node ?? "the Draft gate"} of run ${a.runId}; its pull request stays Draft`,
+        why: `The gate offers ${a.options?.join(", ")}. Mission Control answers this gate on its own and only ever with "${DRAFT_EXIT_FINISH}", which keeps the pull request Draft; taking it out of Draft, merging and every other gate stay with an operator.`,
+        evidence: [{ label: `Archon run ${a.runId}`, url: this.runUrl(a.runId) }],
+        dedupeKey: key,
+      },
+      this.now(),
+    );
+    report.notes.push(`answered ${DRAFT_EXIT_FINISH} at the Draft gate of ${a.runId}`);
+    return null;
+  }
+
+  /**
+   * One open decision per rate-limit hold of this process's GitHub client; it resolves when the
+   * hold ends. The hold lives in memory: after a restart the first refused request sets it again.
+   */
+  private syncGitHubHold(): void {
+    const hold = this.d.github?.rateLimitHold() ?? null;
+    const keep = new Set<string>();
+    if (hold) {
+      const open = openByKeyPrefix(this.d.db, "github-rate-limit:")[0]?.dedupe_key;
+      const key = open ?? `github-rate-limit:${new Date(this.now()).toISOString()}`;
+      keep.add(key);
+      raiseDecision(
+        this.d.db,
+        {
+          kind: "operator",
+          category: "capacity",
+          title: `GitHub rate limit: Mission Control sends no GitHub request until ${hold}`,
+          why: "GitHub answered with a rate limit (core or secondary). Every GitHub read and write of Mission Control shares one client, so all of them wait, and launches wait with them; runs that fail on the limit are resumed afterwards, not failed. It resolves on its own. If it recurs, reduce the other users of the same GitHub identity, such as chat sessions and watch scripts.",
+          evidence: [{ label: "Hold ends", detail: hold }],
+          dedupeKey: key,
+        },
+        this.now(),
+      );
+    }
+    resolveByKeyPrefix(this.d.db, "github-rate-limit:", keep, "the hold has ended", this.now());
+  }
+
+  /**
+   * One decision per queued item the mandate refuses or asks to confirm. An operator confirms by
+   * resolving the `mandate-confirm:` decision; dismissing a refusal does not lift it. Decisions of
+   * items that are clear, paused or no longer queued resolve, and the item asks again when it
+   * returns unconfirmed.
+   */
+  private syncMandates(): void {
+    const keep = new Set<string>();
+    for (const item of this.d.queue.items({ states: ["queued"] })) {
+      if (item.paused) continue;
+      const verdict = mandateVerdict(this.d.db, this.d.config, item);
+      if (verdict.status === "clear") continue;
+      const open = openByKeyPrefix(this.d.db, verdict.keyPrefix)[0]?.dedupe_key;
+      if (open) {
+        keep.add(open);
+        continue;
+      }
+      const latest = latestByKeyPrefix(this.d.db, verdict.keyPrefix);
+      if (latest && latest.resolvedBy !== ORCHESTRATOR.name) continue;
+      const key = `${verdict.keyPrefix}${countByKeyPrefix(this.d.db, verdict.keyPrefix) + 1}`;
+      keep.add(key);
+      const project =
+        this.d.config.projects.find((p) => p.codebaseId === item.projectId)?.name ?? item.projectId;
+      raiseDecision(
+        this.d.db,
+        {
+          kind: "operator",
+          category: "mandate",
+          itemId: item.id,
+          projectId: item.projectId,
+          title:
+            verdict.status === "refused"
+              ? `"${item.title}" is outside ${project}'s mandate and is never launched`
+              : `Confirm that "${item.title}" is inside ${project}'s mandate`,
+          why:
+            verdict.status === "refused"
+              ? `${verdict.reason}. Drop the item, or correct projects[].mandate if a keyword is wrong; dismissing this decision does not lift the refusal.`
+              : `${verdict.reason}. Dismissing this decision confirms it, and the item then launches like any other.`,
+          evidence: verdict.evidence,
+          dedupeKey: key,
+        },
+        this.now(),
+      );
+    }
+    const gone = "the item is clear, paused or no longer queued";
+    resolveByKeyPrefix(this.d.db, "mandate-refused:", keep, gone, this.now());
+    resolveByKeyPrefix(this.d.db, "mandate-confirm:", keep, gone, this.now());
   }
 
   /**

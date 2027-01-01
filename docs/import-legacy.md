@@ -73,7 +73,9 @@ pending", is not a decision.
 
 **Mandate boundaries.** Each item carries its project's `rules`: they are listed in the dry run
 and in the item's import decision ("Project rule (mandate boundary)"), which its trace shows.
-The import stores and shows them; it does not enforce them.
+The import stores and shows them; the dispatcher enforces them at launch with the project's
+configured keywords, and holds every item of a project with rules but no restricted keywords for
+an operator's confirmation ([dispatcher](dispatcher.md#mandate-boundaries)).
 
 **Pending CI.** Each `pending-ci/1` item with a full 40-character head SHA becomes an
 **UNVERIFIED** entry in [blocked verification](operator-manual.md#ci-budgets-and-blocked-verification),

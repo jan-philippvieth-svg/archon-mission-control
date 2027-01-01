@@ -52,7 +52,8 @@ built only from PR numbers, commit SHAs and the configured repository name.
 actions; a write allowlist without merge, ready-for-review, releases, deployments, workflow
 dispatch, re-runs or run cancellation ([github-auth](github-auth.md)).
 
-**Never:** merge, mark a PR ready, publish, deploy, answer a gate, bypass a check, or restart or
+**Never:** merge, mark a PR ready, publish, deploy, answer a gate (except `finish` at the gate that
+would take its own run's PR out of Draft, which keeps it Draft), bypass a check, push, or restart or
 reconfigure a host. Draft rules keep governed PRs as Drafts and rewrite closing keywords to
 "Refs" when enabled. A PR is governed only with provenance evidence in Mission Control's database
 (a launched work item records its branch, or a launched run's worktree is named after it); a PR
