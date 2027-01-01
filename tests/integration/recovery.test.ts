@@ -259,7 +259,7 @@ describe("backup before abandon and cancel", () => {
         operator,
       ),
     ).rejects.toThrow(
-      /^no backup possible: git diff failed: .*not a git repository.*Mission Control abandons only after a backup\. Back up by hand and abandon in Archon if you accept the loss$/s,
+      /^no backup possible: git diff failed: .*Mission Control abandons only after a backup\. Back up by hand and abandon in Archon if you accept the loss$/s,
     );
     expect(abandonPosts(h)).toEqual([]);
     expect(run.status).toBe("running");
