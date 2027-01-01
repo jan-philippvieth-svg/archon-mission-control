@@ -383,7 +383,11 @@ async function run(command: string | undefined, rest: string[], io: CliIo): Prom
         if (input) writeFileSync(file, input);
         return restoreFrom(dataDir, input ? file : (v.file as string), new Date());
       });
-      io.stderr(`database restored; the previous files are kept in ${keep}\n`);
+      io.stderr(
+        keep
+          ? `database restored; the previous files are kept in ${keep}\n`
+          : "database restored\n",
+      );
       return 0;
     }
     case "audit-export": {

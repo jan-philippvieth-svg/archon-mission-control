@@ -1,11 +1,13 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
 import {
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
   readFileSync,
+  renameSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -63,9 +65,10 @@ describe("backup and restore", () => {
 
     const kept = restoreFrom(dir, backup, new Date("2026-06-01T10:00:00.000Z"));
     expect(auditCount(dir)).toBe(2);
-    expect(kept).toBe(join(dir, "pre-restore", "2026-06-01T10-00-00-000Z"));
-    expect(readdirSync(kept)).toContain("mission-control.db");
-    expect(auditCount(kept)).toBe(3);
+    const keep = join(dir, "pre-restore", "2026-06-01T10-00-00-000Z");
+    expect(kept).toBe(keep);
+    expect(readdirSync(keep)).toContain("mission-control.db");
+    expect(auditCount(keep)).toBe(3);
   });
 
   test("a backup refuses to overwrite an existing file", () => {
@@ -94,17 +97,17 @@ describe("backup and restore", () => {
         code: "ENOSPC",
       });
     };
-    expect(() => restoreFrom(dir, backup, new Date(), noSpace)).toThrow(
-      /restore failed; the database is unchanged: ENOSPC/,
-    );
+    expect(() =>
+      restoreFrom(dir, backup, new Date(), { copy: noSpace, rename: renameSync }),
+    ).toThrow(/restore failed; the database is unchanged: ENOSPC/);
     unchanged();
   });
 
   test("a copy that comes out short is refused before anything is moved", () => {
     const { dir, backup, unchanged } = restoreSetup();
-    expect(() => restoreFrom(dir, backup, new Date(), halfCopy)).toThrow(
-      /the database is unchanged: the copy of .* differs from the backup/,
-    );
+    expect(() =>
+      restoreFrom(dir, backup, new Date(), { copy: halfCopy, rename: renameSync }),
+    ).toThrow(/the database is unchanged: the copy of .* differs from the backup/);
     unchanged();
   });
 
@@ -141,6 +144,39 @@ describe("backup and restore", () => {
       "mission-control.db-wal",
       "pre-restore",
     ]);
+  });
+
+  test("a restore that cannot move the replaced files back says the database is incomplete", () => {
+    const { dir, backup } = restoreSetup();
+    writeFileSync(join(dir, "mission-control.db-wal"), "synthetic wal bytes");
+    const ioError = () => Object.assign(new Error("EIO: i/o error, rename"), { code: "EIO" });
+    const rename = (from: string, to: string) => {
+      if (to.endsWith("-wal") || from.includes("pre-restore")) throw ioError();
+      renameSync(from, to);
+    };
+    const now = new Date("2026-06-01T10:00:00.000Z");
+    let message = "";
+    try {
+      restoreFrom(dir, backup, now, { copy: copyFileSync, rename });
+    } catch (err) {
+      message = (err as Error).message;
+    }
+    expect(message).toMatch(
+      /the database is incomplete: move every file in .*pre-restore.* back into/,
+    );
+    expect(message).not.toMatch(/is unchanged/);
+    expect(readdirSync(dir).sort()).toEqual(["mission-control.db-wal", "pre-restore"]);
+    expect(readdirSync(join(dir, "pre-restore", "2026-06-01T10-00-00-000Z"))).toEqual([
+      "mission-control.db",
+    ]);
+  });
+
+  test("a restore onto an empty data directory keeps nothing and says so", () => {
+    const { backup } = restoreSetup();
+    const dir = dataDir();
+    expect(restoreFrom(dir, backup, new Date())).toBeNull();
+    expect(readdirSync(dir)).toEqual(["mission-control.db"]);
+    expect(auditCount(dir)).toBe(1);
   });
 
   test("a restore leaves no copy behind", () => {

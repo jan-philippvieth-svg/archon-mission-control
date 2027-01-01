@@ -57,18 +57,25 @@ function checkBackup(file: string): void {
   }
 }
 
+/** The file operations a restore performs, replaceable so tests can make them fail. */
+export interface RestoreFs {
+  copy: (from: string, to: string) => void;
+  rename: (from: string, to: string) => void;
+}
+
 /**
  * Replaces the database with a checked backup. The backup is first copied next to the database,
  * synced and verified; only then do the current files move to `pre-restore/<timestamp>/` (never
  * deleted) and the copy is renamed into place. A restore that fails leaves the database as it
- * was. The service must be stopped.
+ * was. Returns the `pre-restore/` directory, or null when there was no database to keep. The
+ * service must be stopped.
  */
 export function restoreFrom(
   dataDir: string,
   file: string,
   now: Date,
-  copy: (from: string, to: string) => void = copyFileSync,
-): string {
+  { copy, rename }: RestoreFs = { copy: copyFileSync, rename: renameSync },
+): string | null {
   checkBackup(file);
   mkdirSync(dataDir, { recursive: true });
   const target = join(dataDir, DB_FILE);
@@ -89,15 +96,14 @@ export function restoreFrom(
     const current = DB_FILES.filter((f) => existsSync(join(dataDir, f)));
     if (current.length > 0) mkdirSync(keep, { recursive: true });
     for (const f of current) {
-      renameSync(join(dataDir, f), join(keep, f));
+      rename(join(dataDir, f), join(keep, f));
       moved.push(f);
     }
-    renameSync(staged, target);
-    fsync(dataDir, "r");
+    rename(staged, target);
   } catch (err) {
     removeStaged(staged);
     try {
-      for (const f of moved) renameSync(join(keep, f), join(dataDir, f));
+      for (const f of moved) rename(join(keep, f), join(dataDir, f));
     } catch (undo) {
       throw new BackupError(
         `restore failed (${(err as Error).message}) and the replaced files could not be moved back (${(undo as Error).message}); the database is incomplete: move every file in ${keep} back into ${dataDir} before starting the service`,
@@ -105,7 +111,8 @@ export function restoreFrom(
     }
     throw new BackupError(`restore failed; the database is unchanged: ${(err as Error).message}`);
   }
-  return keep;
+  fsync(dataDir, "r");
+  return moved.length > 0 ? keep : null;
 }
 
 function fsync(path: string, flags: "r" | "r+"): void {
@@ -121,8 +128,11 @@ function sha256(file: string): string {
   return createHash("sha256").update(readFileSync(file)).digest("hex");
 }
 
+/** Best effort: a copy left behind is never opened as the database, and the next restore overwrites it. */
 function removeStaged(staged: string): void {
-  for (const f of [staged, `${staged}-wal`, `${staged}-shm`]) rmSync(f, { force: true });
+  try {
+    for (const f of [staged, `${staged}-wal`, `${staged}-shm`]) rmSync(f, { force: true });
+  } catch {}
 }
 
 /** The audit log as JSON Lines, oldest first. */
