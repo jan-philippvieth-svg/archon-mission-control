@@ -43,6 +43,18 @@ export function configIssues(config: Config, secrets?: Secrets): ConfigIssues {
         `orchestrator.operatingHours.${i}: start and end are both ${w.start}, so the window is empty`,
       );
   });
+  const { competingWorkflows, mergeWorkflows } = config.orchestrator;
+  config.projects.forEach((p, i) => {
+    const list = competingWorkflows.includes(p.workflow)
+      ? "competingWorkflows"
+      : mergeWorkflows.includes(p.workflow)
+        ? "mergeWorkflows"
+        : null;
+    if (list)
+      errors.push(
+        `projects.${i}.workflow: "${p.workflow}" is listed in orchestrator.${list}; Mission Control never launches a competing or merging workflow`,
+      );
+  });
   if (config.archon.auth === "header" && !config.archon.authHeader)
     errors.push('archon.authHeader: archon.auth "header" needs the header name Archon trusts');
 

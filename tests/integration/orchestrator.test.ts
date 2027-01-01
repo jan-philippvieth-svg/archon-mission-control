@@ -1,9 +1,11 @@
 import { describe, expect, test } from "bun:test";
+import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { pullSha } from "../../mocks/github.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
 import { computeMetrics } from "../../src/metrics/metrics.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { beginIntent, openIntents } from "../../src/orchestrator/intents.ts";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { scoreLookup } from "../../src/orchestrator/planner.ts";
 import { recordRun } from "../../src/orchestrator/poller.ts";
 import { listReports } from "../../src/orchestrator/reports.ts";
@@ -216,12 +218,291 @@ describe("launching", () => {
   });
 });
 
+/** A second process on the same database: the same Archon and queue, its own instance id. */
+function secondInstance(h: ReturnType<typeof harness>): Orchestrator {
+  return new Orchestrator({
+    db: h.app.db,
+    config: h.app.config,
+    archon: h.app.archon,
+    github: h.app.github,
+    ci: h.app.ci,
+    queue: h.app.queue,
+    poller: h.app.poller,
+    health: h.app.health,
+    measure: h.app.sampleHealth,
+    clock: h.now,
+    instanceId: "instance-b",
+  });
+}
+
+/** Archon's first search for an item marker hangs until `release` is called. */
+function hangSearch(h: ReturnType<typeof harness>) {
+  let release = () => {};
+  let searching = false;
+  const search = h.app.archon.dashboardRuns.bind(h.app.archon);
+  h.app.archon.dashboardRuns = (opts) => {
+    if (!opts?.search || searching) return search(opts);
+    searching = true;
+    return new Promise<void>((resolve) => {
+      release = resolve;
+    }).then(() => search(opts));
+  };
+  return {
+    release: () => release(),
+    searching: () => searching,
+  };
+}
+
+async function until(condition: () => boolean) {
+  for (let i = 0; i < 100 && !condition(); i++) await Bun.sleep(1);
+  if (!condition()) throw new Error("condition never held");
+}
+
+function pushRun(
+  h: ReturnType<typeof harness>,
+  run: { id: string; codebase_id: string; workflow_name?: string; user_message?: string },
+) {
+  const [template] = syntheticRuns(h.now());
+  if (!template) throw new Error("fixture missing");
+  h.archon.runs.push({
+    ...template,
+    workflow_name: "demo-implement",
+    status: "running",
+    owner_observation: "reachable",
+    started_at: new Date(h.now() - 5 * 60_000).toISOString(),
+    completed_at: null,
+    user_message: "started outside Mission Control",
+    ...run,
+  });
+}
+
+const runPosts = (h: ReturnType<typeof harness>) =>
+  h.archonPosts().filter((p) => p.path.endsWith("/run"));
+
+const openKeys = (h: ReturnType<typeof harness>, prefix: string) =>
+  h.app.db
+    .query<{ dedupe_key: string }, [string]>(
+      "SELECT dedupe_key FROM decisions WHERE status = 'open' AND dedupe_key LIKE ?",
+    )
+    .all(`${prefix}%`)
+    .map((r) => r.dedupe_key);
+
 describe("single orchestrator", () => {
   test("a second instance does not act while the lease is held", () => {
     const h = harness();
     expect(acquireLease(h.app.db, "instance-a", 90_000, h.now())).toBe(true);
     expect(acquireLease(h.app.db, "instance-b", 90_000, h.now())).toBe(false);
     expect(acquireLease(h.app.db, "instance-b", 90_000, h.now() + 91_000)).toBe(true);
+  });
+
+  test("two processes on one database launch an item once", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    createItem(h, "Contested task", "cb-demo-docs", { taskClass: "light" });
+    const launched = await Promise.all([
+      h.app.orchestrator.launchNext(ORCHESTRATOR),
+      secondInstance(h).launchNext(ORCHESTRATOR),
+    ]);
+    expect(launched.filter(Boolean)).toHaveLength(1);
+    expect(runPosts(h)).toHaveLength(1);
+    expect(
+      recentAudit(h.app.db).find(
+        (e) =>
+          e.outcome === "refused" &&
+          e.detail.includes("another instance holds the orchestrator lease"),
+      ),
+    ).toBeDefined();
+    expect(listDecisions(h.app.db, { status: "open" }).map((d) => d.category)).not.toContain(
+      "launch",
+    );
+  });
+
+  test("a tick that lost its lease sends nothing", async () => {
+    const h = harness();
+    createItem(h, "Task behind a hung search", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
+    const hung = hangSearch(h);
+    const tick = h.app.orchestrator.tick();
+    await until(hung.searching);
+    h.advance(91_000);
+    expect(acquireLease(h.app.db, "instance-b", 90_000, h.now())).toBe(true);
+    hung.release();
+    const report = await tick;
+    expect(report.launched).toBeNull();
+    expect(h.archonPosts()).toEqual([]);
+    expect(readState(h.app.db).leaseOwner).toBe("instance-b");
+  });
+
+  test("a hung tick raises a visible decision and resolves when it finishes", async () => {
+    const h = harness();
+    createItem(h, "Task behind a hung search", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
+    const hung = hangSearch(h);
+    const tick = h.app.orchestrator.tick();
+    await until(hung.searching);
+    h.advance(30_000);
+    await h.app.orchestrator.tick();
+    expect(openKeys(h, "orchestrator-hung:")).toEqual([]);
+    h.advance(61_000);
+    const skipped = await h.app.orchestrator.tick();
+    expect(skipped.notes).toEqual(["previous tick still running"]);
+    const [hungDecision] = listDecisions(h.app.db, { status: "open" }).filter((d) =>
+      d.title.startsWith("An orchestrator tick has been running since"),
+    );
+    expect(hungDecision?.category).toBe("recovery");
+    expect(openKeys(h, "orchestrator-hung:")).toEqual([
+      "orchestrator-hung:2026-06-01T10:00:00.000Z",
+    ]);
+    hung.release();
+    await tick;
+    expect(openKeys(h, "orchestrator-hung:")).toEqual([]);
+  });
+
+  test("a run with an unknown item marker holds autonomous launches until dismissed", async () => {
+    const h = harness();
+    pushRun(h, {
+      id: "run-other-instance",
+      codebase_id: "cb-demo-web",
+      user_message: "x\n\nmission-control-item: wi-unknown-1",
+    });
+    const id = createItem(h, "Held task", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
+    const held = await h.app.orchestrator.tick();
+    expect(held.launched).toBeNull();
+    expect(held.notes.join()).toContain("autonomous launches held");
+    expect(runPosts(h)).toEqual([]);
+    const [decision] = listDecisions(h.app.db, { status: "open" }).filter((d) =>
+      d.title.includes("wi-unknown-1"),
+    );
+    expect(decision?.evidence[0]?.url).toEndWith("/workflows/runs/run-other-instance");
+    await h.app.orchestrator.tick();
+    expect(openKeys(h, "foreign-item:")).toEqual(["foreign-item:run-other-instance"]);
+
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: decision?.id ?? "", note: "our staging instance" },
+      operator,
+    );
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+  });
+
+  test("an archon-build-queue run in a project blocks its items; another project still launches", async () => {
+    const h = harness();
+    pushRun(h, {
+      id: "run-build-queue",
+      codebase_id: "cb-demo-api",
+      workflow_name: "archon-build-queue",
+    });
+    const api = createItem(h, "Blocked task", "cb-demo-api", { taskClass: "light" });
+    const docs = createItem(h, "Free task", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(docs);
+    await h.app.orchestrator.tick();
+    const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === api);
+    expect(entry?.blockers.join()).toContain(
+      "archon-build-queue active on this project: run run-build-queue",
+    );
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "start", itemId: api }, operator),
+    ).rejects.toThrow(/archon-build-queue active on this project/);
+    expect(openKeys(h, "competing:")).toEqual([
+      "competing:cb-demo-api:archon-build-queue:run-build-queue",
+    ]);
+    expect(runPosts(h)).toHaveLength(1);
+
+    const run = h.archon.runs.find((r) => r.id === "run-build-queue");
+    if (!run) throw new Error("run missing");
+    run.status = "completed";
+    run.completed_at = new Date(h.now()).toISOString();
+    await h.app.orchestrator.tick();
+    expect(openKeys(h, "competing:")).toHaveLength(1);
+    h.advance(25 * 3_600_000);
+    await h.app.orchestrator.tick();
+    expect(openKeys(h, "competing:")).toEqual([]);
+  });
+
+  test("an archon-merge-queue run raises one visible decision", async () => {
+    const h = harness();
+    pushRun(h, {
+      id: "run-merge-queue",
+      codebase_id: "cb-demo-api",
+      workflow_name: "archon-merge-queue",
+    });
+    const api = createItem(h, "Unaffected task", "cb-demo-api", { taskClass: "light" });
+    await h.app.orchestrator.tick();
+    await h.app.orchestrator.tick();
+    const merges = listDecisions(h.app.db, { status: "open" }).filter((d) =>
+      d.title.startsWith("Merges happen in demo-api outside Mission Control"),
+    );
+    expect(merges).toHaveLength(1);
+    expect(merges[0]?.why).toContain("never triggers archon-merge-queue");
+    enable(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(api);
+    expect(h.archonPosts().some((p) => p.path.includes("archon-merge-queue"))).toBe(false);
+  });
+});
+
+describe("foreign launchers", () => {
+  /** Only the runs a test adds exist in Archon, and unmarked ones hold launches. */
+  function governed() {
+    const h = harness({ config: { orchestrator: { holdForeignLaunches: true } } });
+    h.archon.runs.length = 0;
+    return h;
+  }
+
+  test("a run without a marker in a governed project holds autonomous launches there only", async () => {
+    const h = governed();
+    pushRun(h, { id: "run-chat-launched", codebase_id: "cb-demo-api" });
+    const api = createItem(h, "Held task", "cb-demo-api", { taskClass: "light" });
+    const docs = createItem(h, "Free task", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(docs);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    expect(runPosts(h)).toHaveLength(1);
+    const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === api);
+    expect(entry?.admission?.reasons.join()).toContain(
+      "another launcher (no Mission Control marker): run run-chat-launched of demo-implement",
+    );
+    const decisions = listDecisions(h.app.db, { status: "open" }).filter((d) =>
+      d.title.includes("was not launched by Mission Control"),
+    );
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject({ projectId: "cb-demo-api", runId: "run-chat-launched" });
+    expect(decisions[0]?.title).toBe(
+      "Run run-chat-launched (demo-implement, started 2026-06-01T09:55:00.000Z) in demo-api was not launched by Mission Control",
+    );
+    expect(decisions[0]?.evidence[0]?.url).toEndWith("/workflows/runs/run-chat-launched");
+    expect(openKeys(h, "foreign-launcher:")).toEqual([
+      "foreign-launcher:cb-demo-api:run-chat-launched",
+    ]);
+
+    expect(await h.app.orchestrator.operatorAction({ type: "start", itemId: api }, operator)).toBe(
+      `launched ${api}`,
+    );
+  });
+
+  test("while autonomy is off it is only shown; the decision resolves after the lookback", async () => {
+    const h = governed();
+    pushRun(h, { id: "run-chat-launched", codebase_id: "cb-demo-api" });
+    const api = createItem(h, "Held task", "cb-demo-api", { taskClass: "light" });
+    await h.app.orchestrator.tick();
+    await h.app.orchestrator.tick();
+    expect(openKeys(h, "foreign-launcher:")).toEqual([]);
+    const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === api);
+    expect(entry?.admission?.reasons.join()).toContain("another launcher (");
+
+    setMode(h.app.db, { mode: "continuous", confirm: true }, operator, h.app.config, h.now());
+    await h.app.orchestrator.tick();
+    expect(openKeys(h, "foreign-launcher:")).toHaveLength(1);
+    const run = h.archon.runs.find((r) => r.id === "run-chat-launched");
+    if (!run) throw new Error("run missing");
+    run.status = "completed";
+    run.completed_at = new Date(h.now()).toISOString();
+    h.advance(23 * 3_600_000);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    expect(openKeys(h, "foreign-launcher:")).toHaveLength(1);
+    h.advance(2 * 3_600_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(api);
+    expect(openKeys(h, "foreign-launcher:")).toEqual([]);
   });
 });
 
@@ -421,6 +702,43 @@ describe("duplicate launches", () => {
       String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason),
     ).toContain("already in progress");
     expect(h.archonPosts().filter((p) => p.path.endsWith("/run"))).toHaveLength(1);
+  });
+
+  test("concurrent starts in two processes claim the launch once", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    const id = createItem(h, "Raced task", "cb-demo-docs", { taskClass: "light" });
+    const results = await Promise.allSettled([
+      h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator),
+      secondInstance(h).operatorAction({ type: "start", itemId: id }, operator),
+    ]);
+    expect(results.map((r) => r.status).sort()).toEqual(["fulfilled", "rejected"]);
+    expect(
+      String((results.find((r) => r.status === "rejected") as PromiseRejectedResult).reason),
+    ).toContain("another launch of this item is in progress");
+    expect(runPosts(h)).toHaveLength(1);
+    expect(
+      recentAudit(h.app.db)
+        .filter((e) => e.action === "archon.launch")
+        .map((e) => e.outcome)
+        .sort(),
+    ).toEqual(["ok", "refused"]);
+  });
+
+  test("an item whose workflow merges is never launched", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    const id = createItem(h, "Merge everything", "cb-demo-docs", {
+      taskClass: "light",
+      workflow: "archon-merge-queue",
+    });
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator),
+    ).rejects.toThrow("launch failed; see decisions");
+    expect(h.archonPosts()).toEqual([]);
+    expect(listDecisions(h.app.db, { status: "open" }).map((d) => d.why)).toContain(
+      "archon-merge-queue is listed in orchestrator.competingWorkflows or mergeWorkflows; Mission Control never launches it",
+    );
   });
 
   test("a launch intent stays open while Archon cannot be searched, so nothing relaunches", async () => {

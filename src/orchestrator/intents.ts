@@ -58,6 +58,13 @@ const toIntent = (r: Row): Intent => ({
   result: json(r.result, {}),
 });
 
+/** Refuses a launch while another launch of the same item is open or has already started it. */
+export class IntentConflict extends Error {}
+
+/**
+ * A launch is claimed in one immediate transaction, so two processes sharing a database cannot
+ * both record a launch of the same item.
+ */
 export function beginIntent(
   db: Db,
   kind: IntentKind,
@@ -67,18 +74,36 @@ export function beginIntent(
   now: number,
 ): string {
   const id = `int-${crypto.randomUUID().slice(0, 12)}`;
-  db.query(
-    "INSERT INTO action_intents (id, item_id, run_id, kind, actor, actor_kind, params, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  ).run(
-    id,
-    target.itemId ?? null,
-    target.runId ?? null,
-    kind,
-    actor.name,
-    actor.kind,
-    JSON.stringify(params),
-    new Date(now).toISOString(),
-  );
+  const insert = () =>
+    db
+      .query(
+        "INSERT INTO action_intents (id, item_id, run_id, kind, actor, actor_kind, params, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      )
+      .run(
+        id,
+        target.itemId ?? null,
+        target.runId ?? null,
+        kind,
+        actor.name,
+        actor.kind,
+        JSON.stringify(params),
+        new Date(now).toISOString(),
+      );
+  if (kind !== "launch" || !target.itemId) {
+    insert();
+    return id;
+  }
+  const itemId = target.itemId;
+  db.transaction(() => {
+    const claimed = db
+      .query<{ id: string }, [string, string]>(
+        `SELECT id FROM action_intents WHERE kind = 'launch' AND item_id = ? AND outcome IN ('pending', 'accepted')
+         UNION ALL SELECT id FROM work_items WHERE id = ? AND state != 'queued'`,
+      )
+      .get(itemId, itemId);
+    if (claimed) throw new IntentConflict("another launch of this item is in progress");
+    insert();
+  }).immediate();
   return id;
 }
 

@@ -209,6 +209,14 @@ export const configSchema = z.object({
           perDayMaxLaunches: z.number().int().positive().default(20),
         })
         .prefault({}),
+      /** Archon workflows that launch work themselves; a run of one holds every start in its project. */
+      competingWorkflows: z.array(z.string().min(1)).default(["archon-build-queue"]),
+      /** Archon workflows that merge; their runs are only reported, never triggered. */
+      mergeWorkflows: z.array(z.string().min(1)).default(["archon-merge-queue"]),
+      /** How long a finished run of another launcher still counts as active. */
+      competingLookbackHours: z.number().positive().default(24),
+      /** Any other run without a Mission Control marker holds autonomous starts in its project. */
+      holdForeignLaunches: z.boolean().default(true),
     })
     .prefault({}),
   resources: z

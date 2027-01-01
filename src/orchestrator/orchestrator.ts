@@ -26,6 +26,7 @@ import { getSnapshot } from "../store/snapshots.ts";
 import {
   type Evidence,
   hasDecision,
+  type NewDecision,
   openByKeyPrefix,
   raiseDecision,
   resolveByKeyPrefix,
@@ -36,12 +37,16 @@ import {
   completeIntent,
   getIntent,
   type Intent,
+  IntentConflict,
   type IntentKind,
   openIntents,
 } from "./intents.ts";
 import {
   buildQueueView,
+  FOREIGN_LAUNCH_PREFIX,
   isTerminal,
+  type OutsideRun,
+  outsideLaunches,
   type QueueEntry,
   type QueueView,
   strategyContext,
@@ -100,6 +105,8 @@ const UNKNOWN_RESET_ADVICE =
 
 export class ActionError extends Error {}
 
+const LEASE_HELD = "another instance holds the orchestrator lease";
+
 /** A launched run must show up in Archon within this time, or the launch is reported as lost. */
 const LAUNCH_LINK_TIMEOUT_MS = 10 * 60_000;
 
@@ -113,6 +120,7 @@ interface UnknownExhaustion {
 export class Orchestrator {
   compat: CompatReport | null = null;
   private ticking = false;
+  private tickStartedAt = 0;
   private readonly launching = new Set<string>();
   /** The decision key of each window's ongoing exhaustion without a reset time. */
   private unknownExhaustions = new Map<string, UnknownExhaustion>();
@@ -121,6 +129,11 @@ export class Orchestrator {
 
   private now(): number {
     return this.d.clock();
+  }
+
+  /** An instance that stops renewing loses the lease after three missed ticks. */
+  private leaseTtl(): number {
+    return this.d.config.orchestrator.tickSeconds * 3 * 1000;
   }
 
   private runUrl(runId: string): string {
@@ -220,13 +233,14 @@ export class Orchestrator {
     };
     if (this.ticking) {
       report.notes.push("previous tick still running");
+      this.flagHungTick();
       return report;
     }
     this.ticking = true;
+    this.tickStartedAt = this.now();
     try {
-      const ttl = this.d.config.orchestrator.tickSeconds * 3 * 1000;
-      if (!acquireLease(this.d.db, this.d.instanceId, ttl, this.now())) {
-        report.notes.push("another instance holds the orchestrator lease");
+      if (!acquireLease(this.d.db, this.d.instanceId, this.leaseTtl(), this.now())) {
+        report.notes.push(LEASE_HELD);
         return report;
       }
       report.lease = true;
@@ -246,9 +260,13 @@ export class Orchestrator {
       this.syncGates(archon.attention);
       this.syncCapacity(report.autonomy.active);
       this.syncRunHealth(archon.runs);
+      this.syncOutsideLaunches(report.autonomy.active);
       if (report.autonomy.active) {
-        const launched = await this.launchNext(ORCHESTRATOR);
-        report.launched = launched;
+        if (openByKeyPrefix(this.d.db, "foreign-item:").length > 0)
+          report.notes.push(
+            "autonomous launches held: an Archon run carries the marker of an item this database does not know",
+          );
+        else report.launched = await this.launchNext(ORCHESTRATOR);
       }
       return report;
     } catch (err) {
@@ -257,7 +275,30 @@ export class Orchestrator {
       return report;
     } finally {
       this.ticking = false;
+      resolveByKeyPrefix(this.d.db, this.hungTickKey(), new Set(), "the tick finished", this.now());
     }
+  }
+
+  private hungTickKey(): string {
+    return `orchestrator-hung:${new Date(this.tickStartedAt).toISOString()}`;
+  }
+
+  /** No parallel tick starts; a tick running past the lease is only made visible. */
+  private flagHungTick(): void {
+    const ms = this.now() - this.tickStartedAt;
+    if (ms <= this.leaseTtl()) return;
+    const startedAt = new Date(this.tickStartedAt).toISOString();
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "operator",
+        category: "recovery",
+        title: `An orchestrator tick has been running since ${startedAt}`,
+        why: `The tick started ${Math.round(ms / 60_000)} min ago, longer than the ${this.leaseTtl() / 1000} s lease, so another instance may take the lease over. This instance starts no other tick meanwhile and sends nothing to Archon without renewing the lease first. The decision resolves when the tick finishes; if it does not, restart Mission Control.`,
+        dedupeKey: this.hungTickKey(),
+      },
+      this.now(),
+    );
   }
 
   // ---- Archon actions -------------------------------------------------------------------
@@ -271,21 +312,36 @@ export class Orchestrator {
     call: () => Promise<unknown>,
   ): Promise<
     | { ok: true; result: unknown; intentId: string }
-    | { ok: false; error: string; status: number | null }
+    /** `contested`: another instance acts, or another launch of the item is open; nothing failed. */
+    | { ok: false; error: string; status: number | null; contested?: true }
   > {
+    const refuse = (reason: string, contested: boolean) => {
+      audit(this.d.db, actor, `archon.${kind}`, target.runId ?? target.itemId ?? null, "refused", {
+        reason,
+      });
+      return contested
+        ? ({ ok: false, error: reason, status: null, contested } as const)
+        : ({ ok: false, error: reason, status: null } as const);
+    };
     const available = this.d.config.access.readOnly
       ? { ok: false, reason: READ_ONLY_REASON }
       : actionAvailable(
           this.compat ?? getSnapshot<CompatReport>(this.d.db, "archon:compat")?.data ?? null,
           op,
         );
-    if (!available.ok) {
-      audit(this.d.db, actor, `archon.${kind}`, target.runId ?? target.itemId ?? null, "refused", {
-        reason: available.reason,
-      });
-      return { ok: false, error: available.reason, status: null };
+    if (!available.ok) return refuse(available.reason, false);
+    if (
+      actor.kind === "orchestrator" &&
+      !acquireLease(this.d.db, this.d.instanceId, this.leaseTtl(), this.now())
+    )
+      return refuse(LEASE_HELD, true);
+    let intentId: string;
+    try {
+      intentId = beginIntent(this.d.db, kind, target, params, actor, this.now());
+    } catch (err) {
+      if (err instanceof IntentConflict) return refuse(err.message, true);
+      throw err;
     }
-    const intentId = beginIntent(this.d.db, kind, target, params, actor, this.now());
     try {
       const result = await call();
       completeIntent(
@@ -353,13 +409,20 @@ export class Orchestrator {
   async launchNext(actor: Actor): Promise<string | null> {
     const next = this.view(true).entries.find((e) => e.isNext);
     if (!next) return null;
-    return (await this.launch(next, actor)) ? next.item.id : null;
+    return (await this.launch(next, actor)).launched ? next.item.id : null;
   }
 
-  /** Claimed synchronously, before the first await, so two concurrent starts cannot both launch. */
-  private async launch(entry: QueueEntry, actor: Actor): Promise<boolean> {
+  /**
+   * Claimed synchronously, before the first await, so two concurrent starts in this process
+   * cannot both launch; the launch intent is the claim across processes. A `refusal` names why
+   * a launch was not sent when no decision records it.
+   */
+  private async launch(
+    entry: QueueEntry,
+    actor: Actor,
+  ): Promise<{ launched: boolean; refusal?: string }> {
     const id = entry.item.id;
-    if (this.launching.has(id)) return false;
+    if (this.launching.has(id)) return { launched: false };
     this.launching.add(id);
     try {
       return await this.launchClaimed(entry, actor);
@@ -368,9 +431,19 @@ export class Orchestrator {
     }
   }
 
-  private async launchClaimed(entry: QueueEntry, actor: Actor): Promise<boolean> {
+  private async launchClaimed(
+    entry: QueueEntry,
+    actor: Actor,
+  ): Promise<{ launched: boolean; refusal?: string }> {
     const { item, project } = entry;
-    if (!project) return false;
+    if (!project) return { launched: false };
+    const workflow = item.workflow ?? project.workflow;
+    const { competingWorkflows, mergeWorkflows } = this.d.config.orchestrator;
+    if (competingWorkflows.includes(workflow) || mergeWorkflows.includes(workflow))
+      return this.launchFailed(
+        item,
+        `${workflow} is listed in orchestrator.competingWorkflows or mergeWorkflows; Mission Control never launches it`,
+      );
     const existing = await this.findOpenRunFor(item);
     if (existing) {
       this.linkRun(item, existing, actor);
@@ -388,9 +461,8 @@ export class Orchestrator {
         },
         this.now(),
       );
-      return true;
+      return { launched: true };
     }
-    const workflow = item.workflow ?? project.workflow;
     const previous = item.currentRunId
       ? this.d.db
           .query<{ status: string; outcome: string | null }, [string]>(
@@ -412,7 +484,10 @@ export class Orchestrator {
         actor,
         () => this.d.archon.createConversation(project.id),
       );
-      if (!created.ok) return this.launchFailed(item, created.error);
+      if (!created.ok)
+        return created.contested
+          ? { launched: false, refusal: created.error }
+          : this.launchFailed(item, created.error);
       conversationId = (created.result as { conversationId: string }).conversationId;
       this.d.queue.lifecycle({ type: "conversation", itemId: item.id, conversationId }, actor);
     }
@@ -430,13 +505,16 @@ export class Orchestrator {
           adoptRunId,
         }),
     );
-    if (!launched.ok) return this.launchFailed(item, launched.error);
+    if (!launched.ok)
+      return launched.contested
+        ? { launched: false, refusal: launched.error }
+        : this.launchFailed(item, launched.error);
     const intent = getIntent(this.d.db, launched.intentId);
     if (intent) await this.reconcileLaunch(intent);
-    return true;
+    return { launched: true };
   }
 
-  private launchFailed(item: WorkItem, error: string): boolean {
+  private launchFailed(item: WorkItem, error: string): { launched: false } {
     raiseDecision(
       this.d.db,
       {
@@ -450,7 +528,7 @@ export class Orchestrator {
       },
       this.now(),
     );
-    return false;
+    return { launched: false };
   }
 
   private linkRun(item: WorkItem, run: ArchonRun, actor: Actor): void {
@@ -638,8 +716,14 @@ export class Orchestrator {
     );
   }
 
-  /** An open Archon run carrying a queued item's marker belongs to that item; link it rather than launch a competitor. */
+  /**
+   * An open Archon run carrying a queued item's marker belongs to that item; link it rather than
+   * launch a competitor. A marker naming an item this database does not know means another
+   * Mission Control instance, or this one before a restore, launched it: that holds autonomous
+   * launches until the run ends or the operator dismisses the decision.
+   */
   private linkMarkedRuns(runs: Map<string, ArchonRun>): void {
+    const foreign = new Set<string>();
     for (const run of runs.values()) {
       if (isTerminal(run)) continue;
       const itemId = itemIdFromMessage(run.user_message);
@@ -648,6 +732,22 @@ export class Orchestrator {
       try {
         item = this.d.queue.item(itemId);
       } catch {
+        const key = `foreign-item:${run.id}`;
+        foreign.add(key);
+        raiseDecision(
+          this.d.db,
+          {
+            kind: "operator",
+            category: "launch",
+            runId: run.id,
+            projectId: run.codebase_id,
+            title: `Run ${run.id} (${run.workflow_name}) carries item ${itemId}, which this database does not know`,
+            why: "Another Mission Control instance, or this one before a database restore, launched it. Autonomous launches are held while this decision is open, so two schedulers do not work side by side. Dismiss it to accept the run and let launches continue; it resolves on its own when the run ends.",
+            evidence: [{ label: `Archon run ${run.id}`, url: this.runUrl(run.id) }],
+            dedupeKey: key,
+          },
+          this.now(),
+        );
         continue;
       }
       if (item.state !== "queued" || item.currentRunId === run.id) continue;
@@ -667,6 +767,13 @@ export class Orchestrator {
         this.now(),
       );
     }
+    resolveByKeyPrefix(
+      this.d.db,
+      "foreign-item:",
+      foreign,
+      "the run is no longer open",
+      this.now(),
+    );
   }
 
   private async syncItems(runs: Map<string, ArchonRun>, report: TickReport): Promise<void> {
@@ -1039,6 +1146,71 @@ export class Orchestrator {
     resolveByKeyPrefix(this.d.db, "stale:", stale, "run active again or finished", this.now());
   }
 
+  /**
+   * One decision per project and competing workflow, one per project for merges outside Mission
+   * Control, and, while autonomy is active, one per project for any other unmarked launch. Each
+   * resolves once the lookback holds no such run; dismissing one does not lift the hold.
+   */
+  private syncOutsideLaunches(autonomyActive: boolean): void {
+    const hours = this.d.config.orchestrator.competingLookbackHours;
+    const keep = new Set<string>();
+    const evidence = (runs: OutsideRun[]): Evidence[] =>
+      runs.map((r) => ({
+        label: `Archon run ${r.id}`,
+        url: this.runUrl(r.id),
+        detail: `${r.workflow}, ${r.status}, started ${r.startedAt}`,
+      }));
+    /** A resolved key is never raised again, so each new episode is keyed by its newest run. */
+    const raise = (prefix: string, runs: OutsideRun[], d: (run: OutsideRun) => NewDecision) => {
+      const [run] = runs;
+      if (!run) return;
+      const open = openByKeyPrefix(this.d.db, prefix)[0]?.dedupe_key;
+      if (open) return keep.add(open);
+      keep.add(`${prefix}${run.id}`);
+      raiseDecision(this.d.db, { ...d(run), dedupeKey: `${prefix}${run.id}` }, this.now());
+    };
+    for (const [projectId, outside] of outsideLaunches(this.d.db, this.d.config, this.now())) {
+      const name =
+        this.d.config.projects.find((p) => p.codebaseId === projectId)?.name ?? projectId;
+      for (const workflow of new Set(outside.competing.map((r) => r.workflow))) {
+        const runs = outside.competing.filter((r) => r.workflow === workflow);
+        raise(`competing:${projectId}:${workflow}:`, runs, (run) => ({
+          kind: "operator",
+          category: "launch",
+          projectId,
+          runId: run.id,
+          title: `${workflow} launches work in ${name} outside Mission Control`,
+          why: `Run ${run.id} of ${workflow} started ${run.startedAt}. Two schedulers on one project start duplicate rounds, and ${workflow} can take pull requests out of draft, so Mission Control launches nothing in ${name} while such a run is open or started within ${hours} h. Disable its Archon trigger binding for this project; Mission Control never changes Archon.`,
+          evidence: evidence(runs),
+        }));
+      }
+      raise(`merge-outside:${projectId}:`, outside.merges, (run) => ({
+        kind: "operator",
+        category: "launch",
+        projectId,
+        runId: run.id,
+        title: `Merges happen in ${name} outside Mission Control`,
+        why: `Run ${run.id} of ${run.workflow} started ${run.startedAt}. Mission Control never merges and never triggers ${run.workflow}; it only reports that it runs. Disable its trigger binding if merges in ${name} should stay manual.`,
+        evidence: evidence(outside.merges),
+      }));
+      const foreignPrefix = `foreign-launcher:${projectId}:`;
+      if (autonomyActive || openByKeyPrefix(this.d.db, foreignPrefix).length > 0)
+        raise(foreignPrefix, outside.foreign, (run) => ({
+          kind: "operator",
+          category: "launch",
+          projectId,
+          runId: run.id,
+          title: `Run ${run.id} (${run.workflow}, started ${run.startedAt}) in ${name} was not launched by Mission Control`,
+          why: `The run carries no Mission Control item marker and no launch intent, so another launcher (an Archon trigger binding, the CLI, a chat session or the web UI) is active on ${name}. Autonomous launches in ${name} wait until no such run is open or started within ${hours} h; other projects continue, and an operator may still start items here. Stop the other launcher before relying on Mission Control here.`,
+          evidence: evidence(outside.foreign),
+        }));
+    }
+    const gone = `no such run open or started within ${hours} h`;
+    resolveByKeyPrefix(this.d.db, "competing:", keep, gone, this.now());
+    resolveByKeyPrefix(this.d.db, "merge-outside:", keep, gone, this.now());
+    resolveByKeyPrefix(this.d.db, "foreign-launcher:", keep, gone, this.now());
+  }
+
   // ---- Operator actions -----------------------------------------------------------------
 
   async operatorAction(action: OperatorAction, actor: Actor): Promise<string> {
@@ -1049,7 +1221,10 @@ export class Orchestrator {
         if (!entry) throw new ActionError("item is not queued");
         if (this.launching.has(entry.item.id))
           throw new ActionError("a launch of this item is already in progress");
-        const reasons = entry.admission?.reasons ?? ["not admitted"];
+        // A foreign launcher holds only autonomous starts; the operator decides for themselves.
+        const reasons = (entry.admission?.reasons ?? ["not admitted"]).filter(
+          (r) => !r.startsWith(FOREIGN_LAUNCH_PREFIX),
+        );
         const hard = reasons.filter((r) => !r.startsWith(STRATEGY_PREFIX));
         const strategyOnly = reasons.length > 0 && hard.length === 0;
         if (hard.length > 0 || (strategyOnly && !action.overrideStrategy))
@@ -1061,8 +1236,9 @@ export class Orchestrator {
             mode: readStrategy(this.d.db).mode,
             reasons,
           });
-        if (!(await this.launch(entry, actor)))
-          throw new ActionError("launch failed; see decisions");
+        const started = await this.launch(entry, actor);
+        if (!started.launched)
+          throw new ActionError(started.refusal ?? "launch failed; see decisions");
         return `launched ${entry.item.id}`;
       }
       case "pauseRunning": {
