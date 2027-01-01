@@ -100,6 +100,12 @@ export function checkoutInventory(runs: RecoveryRun[], mount: WorktreeMount): In
     });
 }
 
+/**
+ * Each git read of a backup stops after this long. A cancel or abandon waits on the backup, and a
+ * hung mount or a blocked checkout must fail it visibly instead of stalling the stop.
+ */
+export const BACKUP_GIT_TIMEOUT_MS = 30_000;
+
 /** Untracked files beyond this total are listed in the manifest but not copied. */
 export const UNTRACKED_COPY_CAP_BYTES = 50 * 1024 * 1024;
 
@@ -138,12 +144,20 @@ export function backupUncommittedWork(
   entry: InventoryEntry,
   dataDir: string,
   now = new Date(),
+  gitTimeoutMs = BACKUP_GIT_TIMEOUT_MS,
 ): PatchBackup {
   if (!SAFE_ID.test(entry.runId)) throw new Error(`unexpected run id ${entry.runId}`);
   const root = entry.readablePath;
   if (!root) throw new Error(`checkout of run ${entry.runId} is not readable from Mission Control`);
-  const run = (args: string[]) =>
-    Bun.spawnSync(["git", "--no-optional-locks", "-c", "safe.directory=*", "-C", root, ...args]);
+  const run = (args: string[]) => {
+    const r = Bun.spawnSync(
+      ["git", "--no-optional-locks", "-c", "safe.directory=*", "-C", root, ...args],
+      { timeout: gitTimeoutMs },
+    );
+    if (r.exitedDueToTimeout)
+      throw new Error(`git ${args[0]} timed out after ${gitTimeoutMs / 1000} s`);
+    return r;
+  };
   const git = (args: string[]) => {
     const r = run(args);
     if (r.exitCode !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.toString().trim()}`);
