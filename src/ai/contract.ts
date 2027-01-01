@@ -3,7 +3,7 @@
 import { z } from "zod";
 import { quotaUnits, strategyModes, taskClasses } from "../config/schema.ts";
 import { HYGIENE_ACTIONS, HYGIENE_CLASSES } from "../github/hygiene.ts";
-import { RUN_CLASSES } from "../orchestrator/recovery.ts";
+import { RECOVERY_ACTIONS, RECOVERY_OUTCOMES, RUN_CLASSES } from "../orchestrator/recovery.ts";
 import { freshnessLevels, readingSources, windowStatuses } from "../scheduler/capacity.ts";
 import { sampleScopes } from "../health/reader.ts";
 import { verdicts } from "../scheduler/strategy.ts";
@@ -570,8 +570,8 @@ export const CONTRACTS = {
           project: z.string().nullable(),
           class: z.enum(RUN_CLASSES).nullable(),
           classEvidence: z.array(ut),
-          action: z.string(),
-          outcome: z.string(),
+          action: z.enum(RECOVERY_ACTIONS),
+          outcome: z.enum(RECOVERY_OUTCOMES),
           by: z.enum(["operator", "autonomous", "system"]),
           backup: ut.nullable(),
           manifestSha256: z.string().nullable(),

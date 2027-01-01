@@ -33,6 +33,7 @@ import {
 import { log } from "../log.ts";
 import { ActionError, type OperatorAction } from "../orchestrator/orchestrator.ts";
 import { scoreLookup } from "../orchestrator/planner.ts";
+import { withAdopter } from "../orchestrator/recovery.ts";
 import {
   acknowledgeArchonVersion,
   type ModeRequest,
@@ -418,17 +419,19 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     const { model } = ctx;
     const stored = model.storedRuns(500);
     const classified = stored.map((r) => ({ stored: r, class: model.runClass(r.run) }));
-    const waitsOn = (r: StoredRun) => {
-      const item = r.itemId ? safeItem(r.itemId) : null;
-      return item?.state === "needs_decision" && item.currentRunId === r.run.id;
-    };
+    const itemOf = (r: StoredRun) => (r.itemId ? safeItem(r.itemId) : null);
     const candidates = await Promise.all(
       classified
-        .filter(
-          (r) =>
-            r.class.class === "orphaned" ||
-            (["failed", "cancelled"].includes(r.stored.run.status) && waitsOn(r.stored)),
-        )
+        .filter(({ class: c, stored }) => {
+          const { run } = stored;
+          if (c.class === "orphaned" || (run.status === "failed" && run.working_path)) return true;
+          const item = itemOf(stored);
+          return (
+            run.status === "cancelled" &&
+            item?.state === "needs_decision" &&
+            item.currentRunId === run.id
+          );
+        })
         .slice(0, 20)
         .map(async (r) => {
           const nodes = await app.archon.runDetail(r.stored.run.id).then(
@@ -438,16 +441,20 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
           const run = r.stored.run;
           return {
             ...r,
-            check: recoveryCheck(
-              {
-                id: run.id,
-                status: run.status,
-                working_path: run.working_path ?? null,
-                owner_observation: run.owner_observation ?? null,
-              },
-              nodes,
-              config.archon,
-              config.dataDir,
+            check: withAdopter(
+              recoveryCheck(
+                {
+                  id: run.id,
+                  status: run.status,
+                  working_path: run.working_path ?? null,
+                  owner_observation: run.owner_observation ?? null,
+                },
+                nodes,
+                config.archon,
+                config.dataDir,
+              ),
+              run,
+              itemOf(r.stored),
             ),
           };
         }),

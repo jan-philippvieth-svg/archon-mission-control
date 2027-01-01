@@ -1,6 +1,8 @@
 // Mission Control as the only, persistent dispatcher (docs/dispatcher.md): every scenario runs
 // against the mock Archon and GitHub with the harness clock, and no chat is involved anywhere.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
 import { ArchonError } from "../../src/archon/client.ts";
@@ -20,6 +22,7 @@ import { setStrategyMode } from "../../src/scheduler/capacity.ts";
 import { type Actor, recentAudit } from "../../src/store/audit.ts";
 import { MIGRATIONS } from "../../src/store/migrations.ts";
 import { type Harness, harness, SYNTHETIC_PROJECTS } from "../fixtures/harness.ts";
+import { mockArchonCheckouts } from "../fixtures/worktree.ts";
 
 const operator: Actor = { name: "ops", kind: "operator" };
 
@@ -28,6 +31,16 @@ function dispatcher(config: Record<string, unknown> = {}, writeToken = false): H
   const h = harness({ config, writeToken });
   h.archon.runs.length = 0;
   return h;
+}
+
+// The data directory may not live below the system temporary directory.
+const DIR = join(import.meta.dir, `../../.amc-tmp/dispatcher-${crypto.randomUUID()}`);
+afterAll(() => rmSync(DIR, { recursive: true, force: true }));
+
+/** A dispatcher whose runs can be given a checkout Mission Control backs up before a resume. */
+function withCheckouts(config: Record<string, unknown> = {}) {
+  const mounted = mockArchonCheckouts(join(DIR, crypto.randomUUID()));
+  return { h: dispatcher({ ...mounted.config, ...config }), checkout: mounted.checkout };
 }
 
 function continuous(h: Harness) {
@@ -577,11 +590,12 @@ describe("GitHub rate limit", () => {
   });
 
   test("a run that fails on the rate limit is resumed after a backoff, never a failed item", async () => {
-    const h = dispatcher();
+    const { h, checkout } = withCheckouts();
     const id = createItem(h, "Publishes into a rate limit");
     continuous(h);
     await h.app.orchestrator.tick();
     const run = runOf(h, id);
+    checkout(run.working_path);
     await finish(h, run.id, {
       node: "review__publish",
       error: "gh: HTTP 403: API rate limit exceeded for user",
@@ -603,10 +617,14 @@ describe("GitHub rate limit", () => {
     h.advance(60_000);
     await h.app.orchestrator.tick();
     expect(resumes()).toHaveLength(1);
-    expect(intents(h.app.db, { runId: run.id }).find((i) => i.kind === "resume")?.params).toEqual({
+    expect(
+      intents(h.app.db, { runId: run.id }).find((i) => i.kind === "resume")?.params,
+    ).toMatchObject({
       reason: "GitHub rate limit",
       attempt: 1,
       idempotencyKey: `resume:${run.id}:${failedAt}`,
+      backup: expect.stringContaining(`recovery/${run.id}/`),
+      manifestSha256: expect.stringMatching(/^[0-9a-f]{64}$/),
     });
 
     h.advance(30_000);
@@ -626,11 +644,14 @@ describe("GitHub rate limit", () => {
     };
     // The mock run costs 0.5 USD; the default policy allows one automatic resume.
     for (const budget of [undefined, 0.4]) {
-      const h = dispatcher({ orchestrator: { budgets: { perItemMaxCostUsd: budget } } });
+      const { h, checkout } = withCheckouts({
+        orchestrator: { budgets: { perItemMaxCostUsd: budget } },
+      });
       const id = createItem(h, "Keeps meeting the limit");
       continuous(h);
       await h.app.orchestrator.tick();
       const run = runOf(h, id);
+      checkout(run.working_path);
       const resumes = () => h.archonPosts().filter((p) => p.path.endsWith("/resume"));
       await finish(h, run.id, limited);
       h.advance(70_000);
@@ -650,11 +671,14 @@ describe("GitHub rate limit", () => {
   });
 
   test("a rate-limit resume Archon refuses counts against the automatic resumes", async () => {
-    const h = dispatcher({ orchestrator: { failurePolicy: { maxAutoResumes: 2 } } });
+    const { h, checkout } = withCheckouts({
+      orchestrator: { failurePolicy: { maxAutoResumes: 2 } },
+    });
     const id = createItem(h, "Cannot be resumed");
     continuous(h);
     await h.app.orchestrator.tick();
     const run = runOf(h, id);
+    checkout(run.working_path);
     await finish(h, run.id, {
       node: "review__publish",
       error: "gh: HTTP 403: API rate limit exceeded for user",
@@ -678,15 +702,36 @@ describe("GitHub rate limit", () => {
     await h.app.orchestrator.tick();
     expect(intents(h.app.db, { runId: run.id }).filter((i) => i.kind === "resume")).toHaveLength(2);
   });
+  test("a rate-limited run that cannot be backed up is not resumed; its failure goes to an operator", async () => {
+    const h = dispatcher();
+    const id = createItem(h, "Has no readable checkout");
+    continuous(h);
+    await h.app.orchestrator.tick();
+    const run = runOf(h, id);
+    await finish(h, run.id, {
+      node: "review__publish",
+      error: "gh: HTTP 403: API rate limit exceeded for user",
+    });
+    h.advance(70_000);
+    await h.app.orchestrator.tick();
+    expect(h.archonPosts().filter((p) => p.path.endsWith("/resume"))).toHaveLength(0);
+    expect(h.app.queue.item(id).state).toBe("needs_decision");
+    expect(open(h, "github-rate-limit-run:")).toHaveLength(0);
+    const [failure] = open(h, "failure:");
+    expect(failure?.evidence.find((e) => e.label === "automatic resume refused")?.detail).toMatch(
+      /^no backup possible: .*Mission Control resumes a run only after a complete backup$/,
+    );
+  });
 });
 
 describe("failure decisions", () => {
   test("a resumed run that fails again raises a new failure decision after the first was resolved", async () => {
-    const h = dispatcher();
+    const { h, checkout } = withCheckouts();
     const id = createItem(h, "Fails twice");
     continuous(h);
     await h.app.orchestrator.tick();
     const run = runOf(h, id);
+    checkout(run.working_path);
     await finish(h, run.id, { node: "implement", error: "synthetic failure" });
     await h.app.orchestrator.tick();
     const [first] = open(h, "failure:");

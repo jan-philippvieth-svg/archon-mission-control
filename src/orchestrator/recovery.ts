@@ -66,6 +66,12 @@ export function classifyRun(
   return as(idle !== null && idle > staleRunAfterMinutes ? "silent-but-alive" : "active", idle);
 }
 
+/** The recovery log records every resume, abandon, cancel and adopt, and the operator's Recover. */
+export const RECOVERY_ACTIONS = ["recover", "abandon", "cancel", "resume", "adopt"] as const;
+export type RecoveryAction = (typeof RECOVERY_ACTIONS)[number];
+export const RECOVERY_OUTCOMES = ["ok", "refused", "failed"] as const;
+export type RecoveryOutcome = (typeof RECOVERY_OUTCOMES)[number];
+
 export const RESUME_VERDICTS = ["resumable", "adopt", "manual"] as const;
 export type ResumeVerdict = (typeof RESUME_VERDICTS)[number];
 
@@ -122,6 +128,31 @@ export function resumeCheck(f: ResumeFacts): ResumeCheck {
       : "neither a resume nor an adopt is possible from what is known",
   );
   return { verdict: "manual", reasons };
+}
+
+/**
+ * An adopt is the next launch of the item the run belongs to: after the abandon of a running run
+ * releases it, or after a requeue from the decision an ended run's item waits on. Without such an
+ * item nothing would adopt the run, so the verdict is `manual`.
+ */
+export function withAdopter(
+  check: ResumeCheck,
+  run: Pick<ArchonRun, "id" | "status">,
+  item: { id: string; state: string; currentRunId: string | null } | null,
+): ResumeCheck {
+  if (check.verdict !== "adopt") return check;
+  const adopts =
+    item?.currentRunId === run.id && (run.status === "running" || item.state === "needs_decision");
+  if (adopts) return check;
+  return {
+    verdict: "manual",
+    reasons: [
+      ...check.reasons,
+      item
+        ? `item ${item.id} does not wait on this run, so no launch would adopt it`
+        : "the run belongs to no Mission Control item, so no launch would adopt it; adopt it in Archon",
+    ],
+  };
 }
 
 /** Archon's answer when a resume or respond finds the run already continuing elsewhere. */

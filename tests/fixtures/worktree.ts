@@ -113,3 +113,27 @@ export function workContent(dir: string): Record<string, string> {
     files[path] = readFileSync(join(dir, path), "utf8");
   return files;
 }
+
+/**
+ * A worktree mount over the mock Archon's working paths (`/srv/archon/…`) and a data directory,
+ * both below `root`. `checkout` gives a run a committed git checkout at its mounted working path,
+ * so Mission Control can back it up before resuming or adopting it.
+ */
+export function mockArchonCheckouts(root: string) {
+  const mount = join(root, "archon");
+  return {
+    config: {
+      dataDir: join(root, "data"),
+      archon: { worktreesMount: mount, worktreesPrefix: "/srv/archon" },
+    },
+    checkout(workingPath: string | null | undefined) {
+      if (!workingPath) throw new Error("the run has no working path");
+      const dir = join(mount, relative("/srv/archon", workingPath));
+      mkdirSync(dir, { recursive: true });
+      git(dir, "init", "-q", "-b", "main");
+      writeFileSync(join(dir, "a.txt"), "one\n");
+      git(dir, "add", "a.txt");
+      git(dir, "commit", "-q", "-m", "init");
+    },
+  };
+}

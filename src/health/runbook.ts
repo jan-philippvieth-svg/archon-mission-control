@@ -386,19 +386,33 @@ export function checkoutFacts(
   return { worktree: "present", branch: name ? { name, present: true } : null };
 }
 
-/** The resume check of a run from its checkout, read through the mount, and Archon's node states. */
+/**
+ * The resume check of a run from its checkout, read through the mount, and Archon's node states.
+ * A checkout or backup that cannot be read (a hung mount, a denied directory) makes it `manual`.
+ */
 export function recoveryCheck(
   run: RecoveryRun & { status: ResumeFacts["status"] },
   nodes: ResumeFacts["nodes"],
   mount: WorktreeMount,
   dataDir: string,
 ): ResumeCheck {
-  const entry = inventoryEntry(run, mount);
-  return resumeCheck({
-    status: run.status,
-    nodes,
-    ...checkoutFacts(entry, latestBackup(dataDir, run.id)),
-  });
+  try {
+    const entry = inventoryEntry(run, mount);
+    return resumeCheck({
+      status: run.status,
+      nodes,
+      ...checkoutFacts(entry, latestBackup(dataDir, run.id)),
+    });
+  } catch (err) {
+    return {
+      verdict: "manual",
+      reasons: [
+        `status ${run.status}`,
+        `the checkout could not be read: ${(err as Error).message}`,
+        "inspect it on the Archon host",
+      ],
+    };
+  }
 }
 
 /** The newest backup manifest of a run, for the branch and repository it recorded. */

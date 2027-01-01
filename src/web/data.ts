@@ -57,7 +57,11 @@ import type { PullWithChecks } from "../orchestrator/poller.ts";
 import {
   type Classification,
   classifyRun,
+  RECOVERY_ACTIONS,
+  RECOVERY_OUTCOMES,
   RUN_CLASSES,
+  type RecoveryAction,
+  type RecoveryOutcome,
   type RunClass,
 } from "../orchestrator/recovery.ts";
 import {
@@ -201,8 +205,8 @@ export interface RecoveryLogEntry {
   at: string;
   runId: string;
   projectId: string | null;
-  action: string;
-  outcome: string;
+  action: RecoveryAction;
+  outcome: RecoveryOutcome;
   actor: string;
   actorKind: string;
   class: RunClass | null;
@@ -406,7 +410,9 @@ export class ReadModel {
     return this.audit(limit, { prefix: "recovery." }).flatMap((e) => {
       const d = json<Record<string, unknown>>(e.detail, {});
       const projectId = text(d.projectId);
-      if (!e.target || !this.canSee(projectId)) return [];
+      const action = RECOVERY_ACTIONS.find((a) => `recovery.${a}` === e.action);
+      const outcome = RECOVERY_OUTCOMES.find((o) => o === e.outcome);
+      if (!e.target || !action || !outcome || !this.canSee(projectId)) return [];
       const cls = RUN_CLASSES.find((c) => c === d.class) ?? null;
       return [
         {
@@ -414,8 +420,8 @@ export class ReadModel {
           at: e.at,
           runId: e.target,
           projectId,
-          action: e.action.slice("recovery.".length),
-          outcome: e.outcome,
+          action,
+          outcome,
           actor: e.actor,
           actorKind: e.actor_kind,
           class: cls,

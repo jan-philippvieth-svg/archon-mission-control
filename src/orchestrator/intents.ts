@@ -70,7 +70,7 @@ export class IntentConflict extends Error {}
  * A launch and an action carrying `params.idempotencyKey` are claimed in one immediate
  * transaction, so two processes sharing a database cannot both record them. A key is free again
  * only once its intent failed, was skipped or its launch was lost: then nothing was started. An
- * `unknown` outcome may have reached Archon, so it keeps the key.
+ * `unknown` outcome may have reached Archon, so it keeps the key until `releaseUnknown`.
  */
 export function beginIntent(
   db: Db,
@@ -140,6 +140,18 @@ export function completeIntent(
   db.query(
     "UPDATE action_intents SET outcome = ?, outcome_at = ?, result = ?, run_id = COALESCE(?, run_id) WHERE id = ?",
   ).run(outcome, new Date(now).toISOString(), JSON.stringify(result), runId ?? null, id);
+}
+
+/**
+ * Marks `unknown` intents holding `key` as `lost`, freeing the key. Only for a caller that has just
+ * read from Archon that the action did not take effect.
+ */
+export function releaseUnknown(db: Db, key: string, why: string, now: number): void {
+  db.query(
+    `UPDATE action_intents SET outcome = 'lost', outcome_at = ?,
+       result = json_set(COALESCE(result, '{}'), '$.released', ?)
+     WHERE outcome = 'unknown' AND json_extract(params, '$.idempotencyKey') = ?`,
+  ).run(new Date(now).toISOString(), why, key);
 }
 
 export function openIntents(db: Db): Intent[] {
