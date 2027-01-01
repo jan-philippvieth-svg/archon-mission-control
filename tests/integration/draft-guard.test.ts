@@ -253,6 +253,19 @@ describe("provenance", () => {
     );
   });
 
+  test("a manual PR whose branch only ends a launched run's worktree path is left untouched", async () => {
+    const h = guarded();
+    const item = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-api", title: "Synthetic login" },
+      operator,
+    );
+    recordedRun(h, "run-mc-login", "feat/login", item);
+    addPull(h, 68, "login");
+    await guardOf(h).runOnce();
+    expect(h.github.writes).toEqual([]);
+    expect(openDraftDecisions(h).some((d) => d.title.includes(`${API}#68`))).toBe(false);
+  });
+
   test("configured prefixes are only an extra signal", async () => {
     const h = guarded({ github: { governedBranchPrefix: ["archon/", "build/"] } });
     addPull(h, 66, "build/7-unrecorded");
@@ -342,6 +355,41 @@ describe("failure handling", () => {
     expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
   });
 
+  test("one repository's failed read fails the run but the others are still guarded", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    h.github.failures.push({ path: /demo-web\/pulls$/, status: 503 });
+    const report = await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_50"]);
+    const state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(1);
+    expect(state.lastError).toContain("demo-org/demo-web");
+    expect(state.lastObserved[API]?.governedNotDraft).toBe(1);
+    expect(report.notes.join()).toContain("guard run failed: demo-org/demo-web");
+  });
+
+  test("a failed re-read skips only that pull request", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    launchedItem(h, "fix/footer");
+    addPull(h, 50, "fix/header-parsing");
+    addPull(h, 51, "fix/footer");
+    h.github.failures.push({ path: /\/pulls\/50$/, status: 502 });
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_51"]);
+    expect(readGuardState(h.app.db).lastError).toContain(`${API}#50`);
+  });
+
+  test("more open PRs than the guard reads fails the run instead of succeeding", async () => {
+    const h = guarded();
+    for (let n = 1000; n < 2000; n++) addPull(h, n, `feat/manual-${n}`, { draft: true });
+    await guardOf(h).runOnce();
+    const state = readGuardState(h.app.db);
+    expect(state.lastSuccessAt).toBeNull();
+    expect(state.lastError).toContain("1000 or more open pull requests");
+  });
+
   test("a stale guard raises a decision", async () => {
     const h = guarded();
     const guard = guardOf(h);
@@ -354,6 +402,27 @@ describe("failure handling", () => {
     );
     await guard.runOnce();
     expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
+  });
+});
+
+describe("its own loop", () => {
+  test("a started service restores a flipped PR without a tick or a manual run, and stopping it releases the lease", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    const pull = addPull(h, 50, "fix/header-parsing");
+    h.app.start();
+    try {
+      for (let i = 0; i < 100 && restored(h).length === 0; i++) await Bun.sleep(5);
+      expect(restored(h)).toEqual(["PR_guard_50"]);
+    } finally {
+      h.app.stop();
+    }
+    expect(readGuardState(h.app.db).leaseOwner).toBeNull();
+    pull.draft = false;
+    h.advance(60 * 60_000);
+    await Bun.sleep(20);
+    expect(restored(h)).toHaveLength(1);
+    expectAllowlisted(h);
   });
 });
 

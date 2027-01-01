@@ -225,6 +225,26 @@ describe("read-only instance", () => {
     expect(h.github.writes).toEqual([]);
   });
 
+  test("the Draft guard card says when the guard is off or failing", async () => {
+    const off = setup({ ...tokenAuth });
+    const offOps = new Browser(off.web);
+    await offOps.login(TOKENS.operator);
+    const offPage = await (await offOps.get("/operator")).text();
+    expect(offPage).toContain("The Draft guard reads and writes nothing");
+    expect(offPage).not.toContain("Lease holder:");
+
+    const { h, web } = setup({
+      ...tokenAuth,
+      access: { readOnly: true },
+      actions: { enforceDraft: true },
+    });
+    h.github.failures.push({ path: /\/pulls$/, status: 503 });
+    await h.app.guard?.runOnce();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    expect(await (await ops.get("/operator")).text()).toContain("inactive: read-only, failing");
+  });
+
   test("every page says why nothing is written, and the operator view offers no activation", async () => {
     const { h, web } = setup({ ...tokenAuth, access: { readOnly: true } });
     await h.app.orchestrator.tick();
