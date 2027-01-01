@@ -137,7 +137,7 @@ export function recordSample(db: Db, sample: HostSample, cfg: HealthConfig): voi
 /** Samples recorded before source labels existed read as none; the next interval replaces them. */
 function labelled(data: string): HostSample | null {
   const sample = JSON.parse(data) as HostSample;
-  return sample.hostTasks ? sample : null;
+  return sample.hostTasks && sample.tasks?.maxScope ? sample : null;
 }
 
 export function sampleHistory(db: Db, sinceIso: string): HostSample[] {
