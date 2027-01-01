@@ -914,7 +914,7 @@ describe("capacity strategy", () => {
     await h.app.orchestrator.tick();
     const [first] = capacity();
     expect(first?.why).toContain(
-      "Its reset time is unknown, so Mission Control cannot see it reset: record a fresh reading on Capacity & strategy once the provider has reset.",
+      "otherwise record a fresh reading on Capacity & strategy once the provider has reset.",
     );
     expect(first?.why).not.toContain("After the reset");
 
@@ -958,9 +958,35 @@ describe("capacity strategy", () => {
     await h.app.orchestrator.tick();
     const [decision] = listDecisions(h.app.db).filter((d) => d.category === "capacity");
     expect(decision?.why).toContain(
-      "the report holds every window exhausted until Archon no longer lists it (once run run-limit-a is resumed or ends in Archon); a reading recorded here does not lift it.",
+      "While an Archon usage-limit report holds the window, the hold lasts until Archon no longer lists the report (its run is resumed or ends in Archon) and a reading recorded here does not lift it;",
     );
-    expect(decision?.why).not.toContain("record a fresh reading");
+  });
+
+  test("a reading-first exhaustion later held by a usage-limit report says what lifts that hold", async () => {
+    const h = harness({ config: quota });
+    const read = (used: number) =>
+      recordManualReading(
+        h.app.db,
+        h.app.config,
+        { windowId: "five-hour", used },
+        operator,
+        h.now(),
+      );
+    read(100);
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    h.archon.usageLimits = [{ runId: "run-limit-a", workflow: "synthetic" }];
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    read(5);
+    await h.app.orchestrator.tick();
+    const open = listDecisions(h.app.db).filter(
+      (d) => d.category === "capacity" && d.status === "open",
+    );
+    expect(open).toHaveLength(1);
+    expect(open[0]?.why).toContain(
+      "While an Archon usage-limit report holds the window, the hold lasts until Archon no longer lists the report",
+    );
   });
 
   test("a dismissed usage-limit exhaustion stays dismissed while readings arrive", async () => {

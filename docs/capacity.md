@@ -159,7 +159,11 @@ window is exhausted it:
   usage-limit report holds the window exhausted, readings stored meanwhile do not end the
   exhaustion. A dismissal is not carried
   across a restart of Mission Control: the decision is raised again. Without a reset time nothing
-  can see the window reset, so the decision asks for a fresh reading once the provider has reset;
+  can see the window reset. The decision keeps its text while what holds the window changes, so it
+  states both ways out: while an Archon usage-limit report holds the window, the hold lasts until
+  Archon no longer lists the report and a reading does not lift it; otherwise a fresh reading
+  recorded once the provider has reset lifts it. The status column on Capacity & strategy shows
+  which of the two holds the window now;
 - resolves it once the window no longer reads exhausted — its reset passed, or a newer reading
   shows room — saying whether launches resume. It never claims a reset that was not observed.
 
