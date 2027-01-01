@@ -30,26 +30,107 @@ What the image and `compose.yaml` set, and why:
 | `${AMC_PUBLISH_ADDRESS:-127.0.0.1}:${AMC_PUBLISH_PORT:-4310}:4310`                | reachable only from the host by default; put a reverse proxy in front                                      |
 | `host.docker.internal:host-gateway`                                               | reaches an Archon published on the Docker host                                                             |
 | non-root user `bun`, `HEALTHCHECK /healthz`, OCI labels                           | from the `Dockerfile`                                                                                      |
-| no Docker socket, not privileged                                                  | host health reads only what the container can see                                                          |
+| no Docker socket, not privileged                                                  | host health reads only what the container can see, plus the read-only mounts of `compose.host.yaml`        |
 
 Inside the container Mission Control listens on `0.0.0.0`, so `auth.mode` must be `token` or
 `proxy` (local mode refuses non-loopback addresses).
 
-### Seeing Archon's processes
+### Monitoring Archon and the host
 
-By default the health panel shows Mission Control's own container. To watch Archon's processes,
-share Archon's PID namespace and its cgroup:
+By default the Host health page and `get_host_health` show Mission Control's own container. The
+optional overlay `compose.host.yaml` adds three read-only mounts and nothing else: the host's
+`/proc` at `/host/proc`, the host's cgroup tree at `/host/sys/fs/cgroup`, and Archon's workspaces
+root at its own path. It sets no `pid:`, no `cgroup:`, no privileges and no Docker socket.
+
+1. In `.env`: `AMC_HOST_OVERLAY=on` and `AMC_ARCHON_WORKSPACES=/srv/archon/workspaces` (Archon's
+   workspaces root on the host).
+2. In the configuration file (the cgroup path is found in the next section):
+
+   ```json
+   "health": {
+     "procRoot": "/host/proc",
+     "cgroupRoot": "/host/sys/fs/cgroup",
+     "cgroupPath": "archon.slice"
+   },
+   "resources": { "diskPaths": ["/var/lib/archon-mission-control", "/srv/archon/workspaces"] },
+   "archon": { "worktreesMount": "/srv/archon/workspaces", "worktreesPrefix": "/srv/archon/workspaces" }
+   ```
+
+3. `deploy/update.sh` with the current version (or `docker compose -f compose.yaml -f
+   compose.host.yaml up -d`) recreates Mission Control only, then `docker compose exec
+   mission-control amc validate` reports `host.cgroup`.
+
+Each figure names whose it is, on the page and in `get_host_health` (`scope`):
+
+| Figure                                        | Source                                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------- |
+| tasks and limit (`pids.current` / `pids.max`) | Archon cgroup with `health.cgroupPath`, else the Mission Control container                         |
+| host threads and kernel limit                 | host: `/proc/loadavg` against the lower of `kernel.pid_max` and `kernel.threads-max`               |
+| processes, zombies by command, PID 1          | host with the host's `/proc` mounted, else the Mission Control container                           |
+| memory used / limit                           | the monitored cgroup when it has a memory limit, else the host (`/proc/meminfo`)                   |
+| cores                                         | the monitored cgroup when it has a CPU quota, else the host; the load average is always the host's |
+| free disk                                     | each path in `resources.diskPaths`: the data volume and Archon's workspaces                        |
+
+These cover what a host-side script logging Archon's `pids.current` and the zombie count records,
+every sampling interval, with 48 hours of history (`health.historyHours`). Admission judges PID
+headroom and the zombie limit on these figures, so with the host's `/proc` mounted, zombies
+anywhere on the host count.
+
+**Why not share Archon's PID namespace.** With `pid: "container:archon"` Mission Control becomes a
+member of Archon's PID namespace; when Archon's init exits, the kernel kills every process in it.
+Mission Control, and with it the Draft guard, would die with every Archon restart and could not
+start while Archon is down. `pid: host` would let Mission Control signal host processes that run
+under its UID. Both stay rejected.
+
+#### Finding Archon's cgroup
+
+With the systemd cgroup driver (the default on current distributions) a container's cgroup is
+`system.slice/docker-<id>.scope`:
+
+```sh
+echo "system.slice/docker-$(docker inspect -f '{{.Id}}' archon).scope"   # your Archon container's name
+```
+
+That path is **fragile**: it changes whenever Archon's container is recreated (an update, `docker
+compose up` after a change). Mission Control then no longer finds `pids.current`, the page shows
+the cgroup as unreadable, and admission refuses new starts until `health.cgroupPath` is updated.
+Nothing running is stopped. `amc validate` reports such a path as `warn` ("is fragile"), a
+missing one as `fail`, and a slice as `pass` ("is a slice and keeps its path"). The scope path is
+the supported fallback while Archon has no stable parent.
+
+#### Stable cgroup for Archon: `cgroup_parent: archon.slice`
+
+**Requires owner approval; restarts Archon.** Mission Control never changes or restarts Archon;
+these are the owner's steps, in a maintenance window with no Archon run in progress.
+
+Add to the Archon service in Archon's compose file:
 
 ```yaml
 services:
-  mission-control:
-    pid: "container:archon" # name of your Archon container
-    volumes:
-      - /sys/fs/cgroup/<archon-cgroup>:/archon-cgroup:ro
+  archon: # your Archon service's name
+    cgroup_parent: archon.slice
 ```
 
-and set `health.cgroupRoot` to `/archon-cgroup`. When the files are unreadable the panel says so
-and admission refuses starts (headroom cannot be verified).
+Docker's systemd driver then places the container at `archon.slice/docker-<id>.scope`. The slice
+keeps its path across recreations. When the slice has no PID limit of its own (the usual case),
+Mission Control judges the child cgroup with the least PID headroom, normally Archon's container
+with its `pids_limit`.
+
+1. Before: note `docker inspect -f '{{.HostConfig.CgroupParent}}' archon` (empty by default) and
+   keep a copy of Archon's compose file, e.g. `cp compose.yaml compose.yaml.before-archon-slice`.
+2. Apply: add the two lines, then in Archon's directory `docker compose up -d` (recreates Archon).
+3. Verify:
+   - `docker inspect -f '{{.HostConfig.CgroupParent}}' archon` prints `archon.slice`;
+   - `ls /sys/fs/cgroup/archon.slice/` lists `docker-<id>.scope`, and
+     `cat /sys/fs/cgroup/archon.slice/docker-*.scope/pids.max` shows Archon's PID limit;
+   - Archon answers on its API as before;
+   - set `health.cgroupPath` to `archon.slice`, recreate Mission Control, and
+     `docker compose exec mission-control amc validate` shows `[PASS] host.cgroup: Archon cgroup
+     archon.slice is a slice`. The Host health page shows "tasks (Archon cgroup pids.current)"
+     with Archon's numbers.
+4. Rollback: restore the saved compose file, `docker compose up -d` in Archon's directory (restarts
+   Archon again), and set `health.cgroupPath` back to `system.slice/docker-<new id>.scope` (or
+   remove it). Until then admission refuses starts, which is the safe side.
 
 ### Reaching Archon
 
@@ -65,7 +146,7 @@ to abandon without a backup. It reads the worktree with git, read-only, and neve
 Archon's worktrees are linked worktrees whose `.git` file holds the absolute path of
 `<repository>/.git/worktrees/<name>`, so git can read them only at the path Archon uses. Mount
 Archon's workspaces root (repositories and worktrees) read-only at the **identical** path and set
-both keys to it:
+both keys to it (`compose.host.yaml` does this mount from `AMC_ARCHON_WORKSPACES`):
 
 ```yaml
 mission-control:

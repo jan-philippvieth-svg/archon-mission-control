@@ -15,7 +15,7 @@ export PATH STUB_LOG
 
 B="$WORK/bundle"
 mkdir -p "$B/config/examples"
-cp "$REPO/compose.yaml" "$REPO/compose.build.yaml" "$REPO/compose.https.yaml" "$REPO/.env.example" "$B/"
+cp "$REPO/compose.yaml" "$REPO/compose.build.yaml" "$REPO/compose.https.yaml" "$REPO/compose.host.yaml" "$REPO/.env.example" "$B/"
 cp "$REPO/config/examples/quickstart.json" "$B/config/examples/"
 cp -R "$REPO/deploy" "$B/deploy"
 printf '1.2.3-test\n' >"$B/VERSION"
@@ -184,6 +184,22 @@ STUB_RUNNING=1 script update --version 3.0.0 >/dev/null
 logged "compose.yaml -f $B/compose.https.yaml up"
 check $? "AMC_HTTPS_OVERLAY=on adds the overlay after compose.yaml"
 sed 's/^AMC_HTTPS_OVERLAY=on$/AMC_HTTPS_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
+
+# --- host monitoring overlay --------------------------------------------------------------
+! logged "compose.host.yaml"
+check $? "with the default .env no docker call includes the host overlay"
+grep -q "^AMC_HOST_OVERLAY=off$" "$B/.env"
+check $? "install keeps the host overlay off"
+sed 's/^AMC_HOST_OVERLAY=off$/AMC_HOST_OVERLAY=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
+reset_log
+STUB_RUNNING=1 script update --version 3.1.0 >/dev/null
+logged "compose.yaml -f $B/compose.host.yaml up"
+check $? "AMC_HOST_OVERLAY=on adds the host overlay after compose.yaml"
+sed 's/^AMC_HOST_OVERLAY=on$/AMC_HOST_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
+reset_log
+STUB_RUNNING=1 script update --version 3.2.0 >/dev/null
+logged "compose.yaml up" && ! logged "compose.host.yaml"
+check $? "AMC_HOST_OVERLAY=off leaves the host overlay out again"
 
 # --- uninstall ------------------------------------------------------------------------------
 backups_before=$(find "$B/backups" -type f | wc -l)

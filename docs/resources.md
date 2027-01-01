@@ -5,7 +5,9 @@ Before every start the scheduler takes a fresh host measurement and checks, in o
 1. emergency stop, autonomy mode, Archon compatibility, daily launch and cost budgets;
 2. host health: PID headroom (`pids.max − pids.current`) at least `minPidHeadroomRatio` of the
    limit and `minPidHeadroomAbsolute` tasks, also after the item's PID estimate when its class sets
-   `pids`; zombies at most `maxZombies`; a readable task count;
+   `pids`; zombies at most `maxZombies`; a readable task count. The counters are Archon's cgroup
+   when `health.cgroupPath` is set, otherwise Mission Control's own
+   ([deploy-linux](deploy-linux.md#monitoring-archon-and-the-host));
 3. memory available minus the reserve covers the item's memory estimate; current load plus the
    item's CPU estimate stays below `maxLoadRatio × cores` and outside the reserved cores; free
    disk minus the reserve covers its disk estimate (`resources.reserve`);
