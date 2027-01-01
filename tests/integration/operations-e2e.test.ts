@@ -146,7 +146,7 @@ describe("pause", () => {
 
     const trace = await o.trace(id);
     expect(trace).toContain(`cancel-for-pause ${first.id}`);
-    expect(trace).toContain("Backups before cancel and abandon");
+    expect(trace).toContain("Backups before cancel, abandon, resume and adopt");
     expectInOrder(traceOf(trace), [
       "create",
       "pause",
