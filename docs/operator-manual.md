@@ -336,7 +336,8 @@ continuation ends with its process and leaves the run `failed`.
   recorded as `skipped` and the result says "skipped, in flight"; nothing is started a second time
   and the item is not marked failed. An automatic resume that is skipped as in flight, or whose
   answer never came, leaves the item on its run, so no requeue can adopt a branch Archon may still
-  be writing to.
+  be writing to. Each such attempt uses one of the item's automatic resumes; once they are used
+  up, the failure goes to an operator.
 
 ### Backups before every intervention
 
@@ -367,9 +368,9 @@ writes nothing, and the intervention is refused or the cancel goes ahead as belo
   A refused automatic resume hands the failure to an operator as a failure decision; a refused
   adopting launch raises a launch decision and the item stays queued. A worktree that is gone fails
   the backup before an abandon or a resume; before an adopt it is recorded as absent, and the
-  branch is bundled from the repository an earlier backup recorded. An adopting launch Archon
-  refused is retried on the next tick with the newest backup taken after the run ended, not a new
-  one: an ended run no longer changes.
+  branch is bundled from the repository an earlier backup recorded. An adopting launch or an
+  automatic resume that is retried uses the newest backup taken after the run ended, not a new
+  one: an ended run no longer changes. Your own Resume and Recover always write a new backup.
 - **Cancel** (Pause running item, Cancel launched runs) tries the backup and always goes ahead;
   the intent and the audit entry record the directory or `no backup: <reason>`, and the result
   says `backed up to <dir>` or `not backed up: <reason>`.

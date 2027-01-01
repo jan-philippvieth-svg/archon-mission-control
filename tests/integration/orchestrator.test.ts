@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { rmSync } from "node:fs";
+import { readdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { pullSha } from "../../mocks/github.ts";
@@ -697,6 +697,35 @@ describe("failure handling", () => {
         listDecisions(h.app.db, { status: "open" }).some((d) => d.category === "failure"),
       ).toBe(false);
       expect(listReports(h.app.db)).toHaveLength(0);
+    }
+  });
+
+  test("a publish-step resume that stays in flight or unanswered uses up the automatic resumes on one backup, then escalates", async () => {
+    for (const [error, status] of [
+      ["Workflow run is already continuing in another process", 409],
+      ["The operation timed out", null],
+    ] as const) {
+      const { h, checkout } = withCheckouts();
+      h.app.config.orchestrator.failurePolicy.maxAutoResumes = 2;
+      const { id, runId } = await failedPublish(h, checkout);
+      const path = `/api/workflows/runs/${runId}/resume`;
+      let resumes = 0;
+      h.app.archon.resume = () => {
+        resumes++;
+        return Promise.reject(new ArchonError(`POST ${path} → ${status}: ${error}`, status, path));
+      };
+      for (let tick = 0; tick < 4; tick++) {
+        h.advance(30_000);
+        await h.app.orchestrator.tick();
+      }
+      expect(resumes).toBe(2);
+      expect(readdirSync(join(h.app.config.dataDir, "recovery", runId))).toHaveLength(1);
+      expect(h.app.queue.item(id).state).toBe("needs_decision");
+      expect(
+        listDecisions(h.app.db, { status: "open" }).some(
+          (d) => d.category === "failure" && d.runId === runId,
+        ),
+      ).toBe(true);
     }
   });
 
