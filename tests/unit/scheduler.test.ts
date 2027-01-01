@@ -716,6 +716,7 @@ describe("quota strategy", () => {
       expect(judged(c, 86)).toMatchObject({
         verdict: "wait",
         until: period.end,
+        paid: true,
         limit: "GitHub Actions minutes (demo-org)",
         reasons: [
           "GitHub Actions demo-org: 86 of 100 included minutes used, 0 reserved for running work, needs 15 (measured per commit (4 commits, last 30 days)); no paid overage",
@@ -758,6 +759,7 @@ describe("quota strategy", () => {
       expect(judged(qcandidate(item("l", { taskClass: "light" }), cfg, ci()), null)).toMatchObject({
         verdict: "wait",
         until: null,
+        paid: true,
         reasons: [expect.stringContaining("GitHub Actions usage for demo-org is unknown")],
       });
     });
@@ -788,13 +790,15 @@ describe("quota strategy", () => {
       });
     });
 
-    test("conservative keeps 20 % Actions margin", () => {
+    test("conservative keeps 20 % Actions margin, which an operator may override", () => {
       const c = qcandidate(item("l", { taskClass: "light" }), cfg, { repo: true, history: null });
       expect(judged(c, 76)?.verdict).toBe("start");
       expect(judged(c, 76, { mode: "conservative" })).toMatchObject({
         verdict: "wait",
+        paid: false,
         reasons: [expect.stringContaining("keeps a 20% reserve; no paid overage")],
       });
+      expect(judged(c, 96, { mode: "conservative" })?.paid).toBe(true);
     });
   });
 });

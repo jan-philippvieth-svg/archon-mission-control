@@ -761,6 +761,7 @@ describe("capacity & strategy", () => {
     const page = await (await ops.get("/queue")).text();
     expect(page).toContain("runs on larger runners");
     expect(page).not.toContain("Start (override strategy)");
+    expect(page).toContain("no override: this start could spend paid GitHub Actions minutes");
     const row = page.slice(page.indexOf(`id="${itemId}"`));
     expect(row.slice(0, row.indexOf("Start now") + 9)).toContain(
       '<button type="submit" disabled="">Start now',
