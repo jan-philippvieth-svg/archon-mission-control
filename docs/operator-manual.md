@@ -304,13 +304,15 @@ cancelled run an item waits on, what a continuation can do and why:
   item and the run has none that waits on it. Inspect it on the Archon host. Recover is not
   offered.
 
-**Recover** (Recovery page, or the `owner-died` and failure decisions) reads the run and Archon's
-attention list again first and refuses a run that is waiting, alive, of unknown owner or
-completed, or that has an intent without an outcome. It then writes the complete backup and
-refuses to go on without it. A `resumable` run is resumed; an orphaned run is abandoned and its
+**Recover** (Recovery page, or the `owner-died` and failure decisions of a Mission Control item)
+reads the run and Archon's attention list again first and refuses a run that is waiting, alive,
+of unknown owner or completed, or that has an intent without an outcome. It then writes the
+complete backup and refuses to go on without it. A `resumable` run is resumed; an orphaned run is abandoned and its
 item released, so the item's next launch adopts the branch; for a failed or cancelled run the item
 is requeued to adopt it. Uncommitted work an abandon removed is in the backup: apply
-`uncommitted.patch` and copy `untracked/` into the adopting run's worktree if you need it.
+`uncommitted.patch` and copy `untracked/` into the adopting run's worktree if you need it. The
+`owner-died` decision of a run no Mission Control item launched offers only Abandon run, which backs
+the run up completely first; continue its work by hand from the kept branch.
 
 Mission Control continues runs only through Archon's HTTP API, so Archon runs every continuation
 itself, detached from Mission Control; nothing is ever sent with `--force`. Do the same from a
@@ -332,7 +334,9 @@ continuation ends with its process and leaves the run `failed`.
   intent is marked `lost` and the key is free.
 - When Archon answers that a run is **already continuing in another process**, the intent is
   recorded as `skipped` and the result says "skipped, in flight"; nothing is started a second time
-  and the item is not marked failed.
+  and the item is not marked failed. An automatic resume that is skipped as in flight, or whose
+  answer never came, leaves the item on its run, so no requeue can adopt a branch Archon may still
+  be writing to.
 
 ### Backups before every intervention
 
@@ -363,7 +367,9 @@ writes nothing, and the intervention is refused or the cancel goes ahead as belo
   A refused automatic resume hands the failure to an operator as a failure decision; a refused
   adopting launch raises a launch decision and the item stays queued. A worktree that is gone fails
   the backup before an abandon or a resume; before an adopt it is recorded as absent, and the
-  branch is bundled from the repository an earlier backup recorded.
+  branch is bundled from the repository an earlier backup recorded. An adopting launch Archon
+  refused is retried on the next tick with the newest backup taken after the run ended, not a new
+  one: an ended run no longer changes.
 - **Cancel** (Pause running item, Cancel launched runs) tries the backup and always goes ahead;
   the intent and the audit entry record the directory or `no backup: <reason>`, and the result
   says `backed up to <dir>` or `not backed up: <reason>`.

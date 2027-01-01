@@ -155,7 +155,7 @@ export function ItemPage(props: { ctx: PageContext; trace: ItemTrace }) {
             </ul>
           )}
         </Card>
-        <Card title="Backups before cancel and abandon">
+        <Card title="Backups before cancel, abandon, resume and adopt">
           {trace.backups.length === 0 ? (
             <Empty text="no backup recorded" />
           ) : (
