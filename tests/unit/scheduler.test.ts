@@ -637,6 +637,7 @@ describe("quota strategy", () => {
       period,
       figures: { reportedMinutes: 95, reportedNetUsd: 0, forecastMinutes: null },
       enforced,
+      usageGap: null,
     });
     const c = qcandidate(item("m"), cfg, { repo: true, history: null });
     const run = (enforced: boolean) =>
@@ -680,6 +681,7 @@ describe("quota strategy", () => {
       period,
       figures: { reportedMinutes, reportedNetUsd: 0, forecastMinutes: null },
       enforced: true,
+      usageGap: reportedMinutes === null ? "GitHub's billing usage report is unavailable" : null,
     });
     const owners = new Map([
       ["p1", "demo-org"],
@@ -750,7 +752,7 @@ describe("quota strategy", () => {
         until: null,
         limit: "GitHub Actions minutes (demo-org): larger runners",
         reasons: [
-          "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage",
+          "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage; the hold lifts once none of its CI runs in the last 30 days used larger runners",
         ],
       });
     });

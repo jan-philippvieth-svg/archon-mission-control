@@ -223,7 +223,7 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
     return {
       verdict: "wait",
       reason:
-        "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage",
+        "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage; the hold lifts once none of its CI runs in the last 30 days used larger runners",
       limit: `${limit}: larger runners`,
       until: null,
       paid: true,
@@ -234,7 +234,7 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
       ? null
       : {
           verdict: "wait",
-          reason: `GitHub Actions usage for ${state.owner} is unknown this period; needs ${need.value} min (${need.basis})`,
+          reason: `GitHub Actions usage for ${state.owner} is unknown this period: ${state.usageGap ?? "GitHub's report gives no minutes"}; needs ${need.value} min (${need.basis}); no paid overage`,
           limit,
           until: null,
           paid: true,

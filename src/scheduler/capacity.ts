@@ -8,6 +8,7 @@ import {
   actionsUsage,
   type BillingPeriod,
   billingPeriod,
+  isCalendarMonth,
   type PeriodFigures,
   periodFigures,
 } from "../ci/budget.ts";
@@ -336,6 +337,21 @@ export interface ActionsState {
   figures: PeriodFigures;
   /** Only an enforced account with included minutes can hold work. */
   enforced: boolean;
+  /** Why GitHub's report does not give this period's minutes and what would, or null when it does. */
+  usageGap: string | null;
+}
+
+function usageGap(
+  owner: string,
+  period: BillingPeriod,
+  usage: { fetchedAt: string | null; error: string | null } | null,
+  refreshMinutes: number,
+): string {
+  if (!isCalendarMonth(period))
+    return `GitHub reports usage per calendar month, but ci.accounts.${owner}.resetDay starts this billing period on ${period.start}, so no report measures it; the hold lasts until resetDay is 1 or quota.githubActions.enforce is off`;
+  if (!usage?.fetchedAt)
+    return `GitHub's billing usage report is unavailable (${usage?.error ?? "not read yet"}); the hold lifts once Mission Control reads it, every ${refreshMinutes} min (ci.refreshMinutes), which needs a GitHub read token allowed to read ${owner}'s billing usage`;
+  return `the last billing usage read (${usage.fetchedAt}) predates this period, which began ${period.start}${usage.error ? `, and reading it again fails (${usage.error})` : ""}; the hold lifts at the next successful read, every ${refreshMinutes} min (ci.refreshMinutes)`;
 }
 
 /** GitHub Actions minutes per owner of a configured repository, from round 2's billing snapshots. */
@@ -356,6 +372,10 @@ export function actionsStates(db: Db, config: Config, now: number): ActionsState
       period,
       figures,
       enforced: actionsEnforced(config, owner),
+      usageGap:
+        figures.reportedMinutes === null
+          ? usageGap(owner, period, usage, config.ci.refreshMinutes)
+          : null,
     };
   });
 }
