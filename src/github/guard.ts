@@ -8,7 +8,7 @@ import { type Evidence, raiseDecision, resolveByKeyPrefix } from "../orchestrato
 import { readState } from "../orchestrator/state.ts";
 import { audit, ORCHESTRATOR } from "../store/audit.ts";
 import { type Db, json } from "../store/db.ts";
-import type { GitHubClient } from "./client.ts";
+import type { GitHubClient, PullRequest } from "./client.ts";
 import {
   classifyProvenance,
   type DraftAction,
@@ -21,8 +21,11 @@ import {
 export type GuardStatus =
   "active" | "paused: emergency stop" | "inactive: read-only" | "inactive: no write token" | "off";
 
-/** Per repository: governed PRs that were not Draft at the last read. */
-export type GuardObservation = Record<string, { governedNotDraft: number; readAt: string }>;
+/** Per repository: governed and ambiguous PRs that were not Draft at its last successful read. */
+export type GuardObservation = Record<
+  string,
+  { governedNotDraft: number; ambiguousNotDraft: number; readAt: string }
+>;
 
 export interface GuardState {
   leaseOwner: string | null;
@@ -187,8 +190,12 @@ export class DraftGuard {
         .run(this.iso(now));
       if (status === "off") return report;
       const observed: GuardObservation = {};
-      const completed = await this.guardRepos(token, status, observed, report);
-      if (completed) this.recordSuccess(observed);
+      const errors: string[] = [];
+      const completed = await this.guardRepos(token, status, observed, errors, report);
+      if (errors.length > 0) {
+        this.recordFailure(errors.join("; "), status, observed);
+        report.notes.push(...errors.map((e) => `guard run failed: ${e}`));
+      } else if (completed) this.recordSuccess(observed);
     } catch (err) {
       this.recordFailure((err as Error).message, status);
       report.notes.push(`guard run failed: ${(err as Error).message}`);
@@ -198,11 +205,15 @@ export class DraftGuard {
     return report;
   }
 
-  /** False when the run had to stop writing part-way (lease lost or emergency stop). */
+  /**
+   * False when the run had to stop writing part-way (lease lost or emergency stop). A failed read
+   * lands in `errors` and skips only its repository or pull request.
+   */
   private async guardRepos(
     token: string,
     status: GuardStatus,
     observed: GuardObservation,
+    errors: string[],
     report: GuardReport,
   ): Promise<boolean> {
     const github = this.d.github;
@@ -218,12 +229,18 @@ export class DraftGuard {
       const repo = project.repo;
       if (!repo) continue;
       const records = readProvenance(this.d.db, project.codebaseId);
-      const provenanceOf = (pull: Parameters<typeof classifyProvenance>[0]) =>
-        classifyProvenance(pull, repo, records, prefixes);
-      const pulls = await github.openPullsAll(repo);
+      const provenanceOf = (pull: PullRequest) => classifyProvenance(pull, repo, records, prefixes);
+      let pulls: PullRequest[];
+      try {
+        pulls = await github.openPullsAll(repo);
+      } catch (err) {
+        errors.push(`${repo}: ${(err as Error).message}`);
+        continue;
+      }
+      const notDraft = pulls.filter((p) => !p.draft).map((p) => provenanceOf(p).verdict);
       observed[repo] = {
-        governedNotDraft: pulls.filter((p) => !p.draft && provenanceOf(p).verdict === "governed")
-          .length,
+        governedNotDraft: notDraft.filter((v) => v === "governed").length,
+        ambiguousNotDraft: notDraft.filter((v) => v === "ambiguous").length,
         readAt: this.iso(),
       };
       if (!enforcing(status)) continue;
@@ -233,7 +250,13 @@ export class DraftGuard {
           this.escalate(project.codebaseId, target, planned);
           continue;
         }
-        const fresh = await github.pull(repo, planned.pull.number);
+        let fresh: PullRequest;
+        try {
+          fresh = await github.pull(repo, planned.pull.number);
+        } catch (err) {
+          errors.push(`${target}: ${(err as Error).message}`);
+          continue;
+        }
         const action = planDraftActions([fresh], policy, provenanceOf).find(
           (a) => a.kind === planned.kind,
         );
@@ -362,7 +385,8 @@ export class DraftGuard {
     );
   }
 
-  private recordFailure(error: string, status: GuardStatus): void {
+  /** `observed` holds the repositories this run still read; the others keep their last reading. */
+  private recordFailure(error: string, status: GuardStatus, observed: GuardObservation = {}): void {
     const before = readGuardState(this.d.db);
     const failures = before.consecutiveFailures + 1;
     const since = before.failingSince ?? this.iso();
@@ -370,9 +394,15 @@ export class DraftGuard {
     this.d.db
       .query(
         `UPDATE draft_guard_state SET consecutive_failures = ?, failing_since = ?, last_error = ?,
-         next_attempt_at = ? WHERE id = 1`,
+         next_attempt_at = ?, last_observed = ? WHERE id = 1`,
       )
-      .run(failures, since, error, this.iso(this.now() + backoff));
+      .run(
+        failures,
+        since,
+        error,
+        this.iso(this.now() + backoff),
+        JSON.stringify({ ...before.lastObserved, ...observed }),
+      );
     if (failures < 2 || !enforcing(status)) return;
     raiseDecision(
       this.d.db,
