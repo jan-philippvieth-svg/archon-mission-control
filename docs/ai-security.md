@@ -11,7 +11,12 @@ unchanged.
   stops, changes, merges or deploys anything, runs a command, calls a write endpoint of Archon or
   GitHub, or writes anything but its own audit entry. OAuth codes and tokens are signed instead of
   stored, so even sign-in writes only audit entries. Tests check the tool sources for write calls
-  and count every database change a call makes (`tests/integration/ai-tools.test.ts`).
+  and for imports of the dispatcher, Draft guard, import, backup and status-report modules, and
+  count every database change a call makes (`tests/integration/ai-tools.test.ts`). With autonomy
+  active — continuous mode, a run waiting at its Draft gate, the Draft guard on, status reports
+  on, imported items — every tool over every transport leaves every table but the audit log
+  byte-identical and sends nothing to Archon or GitHub, and an AI credential opens no dashboard
+  route (`tests/integration/ai-readonly-under-autonomy.test.ts`).
 - **Fail closed.** Every request needs a credential; there is no anonymous mode and no "all
   projects" scope. Every request re-reads its connection and refuses it when it is revoked,
   expired, has no configured project left, or — in token sign-in mode — its creator is no longer
