@@ -47,14 +47,13 @@ import {
 } from "./intents.ts";
 import {
   buildQueueView,
-  FOREIGN_LAUNCH_PREFIX,
   isTerminal,
   type OutsideRun,
+  operatorStartReasons,
   outsideLaunches,
   type QueueEntry,
   type QueueView,
   strategyContext,
-  UNCONFIGURED_QUOTA_PREFIX,
 } from "./planner.ts";
 import {
   ITEM_MARKER,
@@ -1448,11 +1447,7 @@ export class Orchestrator {
         if (!entry) throw new ActionError("item is not queued");
         if (this.launching.has(entry.item.id))
           throw new ActionError("a launch of this item is already in progress");
-        // A foreign launcher and unconfigured quota hold only autonomous starts; the operator
-        // decides for themselves.
-        const reasons = (entry.admission?.reasons ?? ["not admitted"]).filter(
-          (r) => !r.startsWith(FOREIGN_LAUNCH_PREFIX) && !r.startsWith(UNCONFIGURED_QUOTA_PREFIX),
-        );
+        const reasons = operatorStartReasons(entry);
         const hard = reasons.filter((r) => !r.startsWith(STRATEGY_PREFIX));
         const strategyOnly = reasons.length > 0 && hard.length === 0;
         if (hard.length > 0 || (strategyOnly && !action.overrideStrategy))

@@ -1,4 +1,8 @@
-import type { QueueEntry, QueueView } from "../../orchestrator/planner.ts";
+import {
+  operatorStartReasons,
+  type QueueEntry,
+  type QueueView,
+} from "../../orchestrator/planner.ts";
 import { STRATEGY_PREFIX } from "../../scheduler/admission.ts";
 import type { Figure } from "../../scheduler/estimate.ts";
 import { atLeast } from "../auth.ts";
@@ -147,8 +151,9 @@ function ItemRow(props: {
   const { ctx, e, operator } = props;
   const item = e.item;
   const reasons = e.admission?.reasons ?? e.blockers;
+  const startReasons = operatorStartReasons(e);
   const heldByStrategyOnly =
-    reasons.length > 0 && reasons.every((r) => r.startsWith(STRATEGY_PREFIX));
+    startReasons.length > 0 && startReasons.every((r) => r.startsWith(STRATEGY_PREFIX));
   const strategy = e.admission?.strategy;
   return (
     <li
@@ -288,7 +293,7 @@ function ItemRow(props: {
                 <button type="submit">Start (override strategy)</button>
               </>
             ) : (
-              <button type="submit" disabled={!e.admission?.startable}>
+              <button type="submit" disabled={startReasons.length > 0}>
                 Start now
               </button>
             )}

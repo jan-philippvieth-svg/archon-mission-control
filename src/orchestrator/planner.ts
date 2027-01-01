@@ -5,7 +5,7 @@ import type { ArchonRun, AttentionItem } from "../archon/types.ts";
 import { TERMINAL_STATUSES } from "../archon/types.ts";
 import { unverifiedForBranch } from "../ci/ledger.ts";
 import type { Config, TaskClass } from "../config/schema.ts";
-import { includedUsageGaps } from "../config/semantics.ts";
+import { includedUsageGaps, repoOwner } from "../config/semantics.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import { computePriority, type Priority, queueBlockers } from "../queue/priority.ts";
 import type { Project, Queue, WorkItem } from "../queue/queue.ts";
@@ -81,6 +81,16 @@ export const FOREIGN_LAUNCH_PREFIX = "another launcher (";
 
 /** Prefix of the reason unconfigured included usage adds; it holds autonomous starts, not an operator's. */
 export const UNCONFIGURED_QUOTA_PREFIX = "included usage not configured (";
+
+/** Whether a reason holds only autonomous starts; an operator start ignores it. */
+export function isAutonomousOnlyReason(reason: string): boolean {
+  return reason.startsWith(FOREIGN_LAUNCH_PREFIX) || reason.startsWith(UNCONFIGURED_QUOTA_PREFIX);
+}
+
+/** What stands in the way of an operator starting this entry now. */
+export function operatorStartReasons(e: QueueEntry): string[] {
+  return (e.admission?.reasons ?? ["not admitted"]).filter((r) => !isAutonomousOnlyReason(r));
+}
 
 /** Autonomous starts wait rather than guess whether a start would be paid. */
 function unconfiguredQuotaBlockers(config: Config): string[] {
@@ -223,7 +233,7 @@ export function strategyContext(db: Db, config: Config, now: number): StrategyCo
   if (config.quota.windows.length === 0 && !config.quota.githubActions.enforce) return null;
   const attention = getSnapshot<AttentionItem[]>(db, "archon:attention")?.data ?? [];
   const owners = new Map<string, string>();
-  for (const p of config.projects) if (p.repo) owners.set(p.codebaseId, p.repo.split("/")[0] ?? "");
+  for (const p of config.projects) if (p.repo) owners.set(p.codebaseId, repoOwner(p.repo));
   return {
     mode: readStrategy(db).mode,
     windows: windowStates(db, config, attention, now),
