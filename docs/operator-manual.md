@@ -276,7 +276,9 @@ copies of untracked files under `untracked/` (up to 50 MiB; symlinks and the res
 skipped) and `manifest.json`. An earlier backup is never overwritten. Git only reads, the
 worktree is left exactly as found, and Mission Control never runs `reset`, `clean`, `checkout` or
 `stash`. This needs the worktree mount at Archon's own path
-([configuration](configuration.md#worktree-mount-for-recovery-backups)).
+([configuration](configuration.md#worktree-mount-for-recovery-backups)). Each git read stops after
+30 s: a hung mount or a locked checkout fails the backup with `git <command> timed out after 30 s`,
+writes nothing, and the abandon is refused or the cancel goes ahead as below.
 
 - **Abandon** is refused when no backup can be written; the error says why. Back up by hand on the
   Archon host and abandon in Archon's UI if you accept the loss. A successful abandon records the

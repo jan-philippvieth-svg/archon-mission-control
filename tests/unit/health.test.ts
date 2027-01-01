@@ -389,6 +389,22 @@ describe("recovery runbook", () => {
       expect(() => backupUncommittedWork(moved, data)).toThrow(/git diff failed/);
       expect(existsSync(join(data, "recovery"))).toBe(false);
     });
+
+    test("a git read that hangs fails the backup by name, writes nothing and leaves the worktree as found", () => {
+      const { root, repo, worktree, entry, data } = setup();
+      const hook = join(root, "slow-fsmonitor");
+      writeFileSync(hook, "#!/bin/sh\nsleep 5\n", { mode: 0o755 });
+      Bun.spawnSync(["git", "-C", worktree, "config", "core.fsmonitor", hook]);
+      const before = { repo: treeState(repo), worktree: treeState(worktree) };
+
+      const started = Date.now();
+      expect(() => backupUncommittedWork(entry, data, new Date(), 200)).toThrow(
+        "git diff timed out after 0.2 s",
+      );
+      expect(Date.now() - started).toBeLessThan(4000);
+      expect(existsSync(join(data, "recovery"))).toBe(false);
+      expect({ repo: treeState(repo), worktree: treeState(worktree) }).toEqual(before);
+    });
   });
 
   test("a working path outside the configured prefix is not readable", () => {
