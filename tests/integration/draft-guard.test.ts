@@ -398,6 +398,7 @@ describe("failure handling", () => {
     expect(migration8, "migration 8 rewrites stored decisions to today's text").toContain(
       why.slice(why.indexOf("Until a run succeeds")),
     );
+    expect(migration8).toContain(`evidence = '${JSON.stringify(failing[0]?.evidence)}'`);
 
     h.github.failures.length = 0;
     h.advance(240_000);
