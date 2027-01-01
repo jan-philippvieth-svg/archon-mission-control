@@ -114,6 +114,15 @@ type ActResult =
   /** `contested`: another instance acts, or another launch of the item is open; nothing failed. */
   | { ok: false; error: string; status: number | null; contested?: true };
 
+type StopBackup = { ok: true; dir: string; skipped: number } | { ok: false; reason: string };
+
+/** Names what was not copied, so a partial backup never reads as complete. */
+function describeBackup(backup: Extract<StopBackup, { ok: true }>): string {
+  return backup.skipped === 0
+    ? `${backup.dir} (uncommitted.patch, untracked/, manifest.json)`
+    : `${backup.dir} (uncommitted.patch, untracked/, manifest.json; ${backup.skipped} untracked files not copied, listed in manifest.json)`;
+}
+
 const LEASE_HELD = "another instance holds the orchestrator lease";
 
 const AUTO_RECOVERY_SKIPPED = "automatic recovery skipped";
@@ -270,7 +279,7 @@ export class Orchestrator {
       await this.syncItems(runs, archon.runsRead, report);
       this.syncGates(archon.attention);
       this.syncCapacity(report.autonomy.active);
-      this.syncRunHealth(archon.runs);
+      if (archon.runsRead) this.syncRunHealth(archon.runs);
       if (report.autonomy.active) await this.recoverOwnerDiedRuns(runs, report);
       this.syncOutsideLaunches(report.autonomy.active);
       if (report.autonomy.active) {
@@ -1324,9 +1333,7 @@ export class Orchestrator {
    * Backs up a run's uncommitted work into the data volume before it is cancelled or abandoned.
    * The checkout is only read, through the stored run's `working_path` under the worktree mount.
    */
-  private backupBeforeStop(
-    runId: string,
-  ): { ok: true; dir: string } | { ok: false; reason: string } {
+  private backupBeforeStop(runId: string): StopBackup {
     const row = this.d.db
       .query<{ data: string }, [string]>("SELECT data FROM runs WHERE id = ?")
       .get(runId);
@@ -1345,8 +1352,12 @@ export class Orchestrator {
     );
     if (!entry) return { ok: false, reason: `run ${runId} is ${run.status}, not unfinished` };
     try {
-      const { dir } = backupUncommittedWork(entry, this.d.config.dataDir, new Date(this.now()));
-      return { ok: true, dir };
+      const { dir, manifest } = backupUncommittedWork(
+        entry,
+        this.d.config.dataDir,
+        new Date(this.now()),
+      );
+      return { ok: true, dir, skipped: manifest.skipped.length };
     } catch (err) {
       return { ok: false, reason: (err as Error).message };
     }
@@ -1362,7 +1373,9 @@ export class Orchestrator {
     params: Record<string, unknown>,
     actor: Actor,
     why: string,
-  ): Promise<ActResult> {
+  ): Promise<
+    (Extract<ActResult, { ok: true }> & { backup: string }) | Extract<ActResult, { ok: false }>
+  > {
     const runId = target.runId;
     const available = this.availability("abandon");
     const backup = available.ok ? this.backupBeforeStop(runId) : null;
@@ -1377,42 +1390,51 @@ export class Orchestrator {
       "abandon",
       "abandon",
       target,
-      { ...params, backup: backup.dir },
+      { ...params, backup: backup.dir, backupSkipped: backup.skipped },
       actor,
       () => this.d.archon.abandon(runId),
     );
-    if (r.ok)
-      raiseDecision(
-        this.d.db,
-        {
-          kind: "autonomous",
-          category: "recovery",
-          itemId: target.itemId,
-          runId,
-          projectId:
-            this.d.db
-              .query<{ codebase_id: string | null }, [string]>(
-                "SELECT codebase_id FROM runs WHERE id = ?",
-              )
-              .get(runId)?.codebase_id ?? null,
-          title: `Abandoned run ${runId} after backing up its uncommitted work`,
-          why,
-          evidence: [
-            { label: `Archon run ${runId}`, url: this.runUrl(runId) },
-            {
-              label: "backup",
-              detail: `${backup.dir} (uncommitted.patch, untracked/, manifest.json)`,
-            },
-          ],
-        },
-        this.now(),
-      );
-    return r;
+    if (!r.ok) return r;
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "autonomous",
+        category: "recovery",
+        itemId: target.itemId,
+        runId,
+        projectId:
+          this.d.db
+            .query<{ codebase_id: string | null }, [string]>(
+              "SELECT codebase_id FROM runs WHERE id = ?",
+            )
+            .get(runId)?.codebase_id ?? null,
+        title: `Abandoned run ${runId} after backing up its uncommitted work`,
+        why,
+        evidence: [
+          { label: `Archon run ${runId}`, url: this.runUrl(runId) },
+          { label: "backup", detail: describeBackup(backup) },
+        ],
+      },
+      this.now(),
+    );
+    return { ...r, backup: describeBackup(backup) };
   }
 
-  private backupParam(runId: string): string {
+  /** A cancel never waits on a backup: it records the backup or why there is none, and goes ahead. */
+  private backupForCancel(runId: string): {
+    params: { backup: string; backupSkipped?: number };
+    text: string;
+  } {
     const backup = this.backupBeforeStop(runId);
-    return backup.ok ? backup.dir : `no backup: ${backup.reason}`;
+    return backup.ok
+      ? {
+          params: { backup: backup.dir, backupSkipped: backup.skipped },
+          text: `backed up to ${describeBackup(backup)}`,
+        }
+      : {
+          params: { backup: `no backup: ${backup.reason}` },
+          text: `not backed up: ${backup.reason}`,
+        };
   }
 
   // ---- Operator actions -----------------------------------------------------------------
@@ -1457,12 +1479,12 @@ export class Orchestrator {
         );
         if (item.state !== "active" || !item.currentRunId) return "paused";
         const runId = item.currentRunId;
-        const backup = this.backupParam(runId);
+        const backup = this.backupForCancel(runId);
         const r = await this.act(
           "cancel-for-pause",
           "cancel",
           { itemId: item.id, runId },
-          { backup },
+          backup.params,
           actor,
           () => this.d.archon.cancel(runId),
         );
@@ -1473,7 +1495,7 @@ export class Orchestrator {
               : r.error,
           );
         }
-        return `paused ${item.id}; run ${runId} cancelled, its worktree and branch stay for the next launch to adopt (backup: ${backup})`;
+        return `paused ${item.id}; run ${runId} cancelled, its worktree and branch stay for the next launch to adopt; uncommitted work ${backup.text}`;
       }
       case "resume":
       case "abandon":
@@ -1508,16 +1530,16 @@ export class Orchestrator {
             { type: "pause", itemId: item.id, paused: true, confirmRunning: true },
             actor,
           );
-          const backup = this.backupParam(runId);
+          const backup = this.backupForCancel(runId);
           const r = await this.act(
             "cancel-for-pause",
             "cancel",
             { itemId: item.id, runId },
-            { reason: "emergency stop", backup },
+            { reason: "emergency stop", ...backup.params },
             actor,
             () => this.d.archon.cancel(runId),
           );
-          results.push(`${runId}: ${r.ok ? "cancelled" : r.error} (backup: ${backup})`);
+          results.push(`${runId}: ${r.ok ? "cancelled" : r.error} (${backup.text})`);
         }
         return results.length ? results.join("; ") : "no Mission Control runs were active";
       }
@@ -1554,15 +1576,19 @@ export class Orchestrator {
           }
         }
         break;
-      case "abandon":
+      case "abandon": {
         if (!action.confirm) throw new ActionError("abandoning a run must be confirmed");
-        r = await this.abandonAfterBackup(
+        const abandoned = await this.abandonAfterBackup(
           target,
           {},
           actor,
           `${actor.name} abandoned the run after Mission Control backed up its uncommitted work. Its worktree and branch stay in Archon; requeue the item to adopt them.`,
         );
+        if (abandoned.ok)
+          return `abandon sent for run ${action.runId}; uncommitted work backed up to ${abandoned.backup}`;
+        r = abandoned;
         break;
+      }
       case "approve":
         r = await this.act(
           "approve",

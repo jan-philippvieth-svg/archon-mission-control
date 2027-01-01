@@ -1,10 +1,11 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
 import { join } from "node:path";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { intents } from "../../src/orchestrator/intents.ts";
 import { readState, setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
 import { type Actor, recentAudit } from "../../src/store/audit.ts";
+import { createServer } from "../../src/web/server.ts";
 import { type Harness, harness } from "../fixtures/harness.ts";
 import { linkedWorktree, treeState } from "../fixtures/worktree.ts";
 
@@ -168,6 +169,48 @@ describe("restart of Mission Control, Archon and the host", () => {
     expect(ownerDied(h, run.id)?.status).toBe("resolved");
   });
 
+  test("with autoAdopt on, a runs-list read failure neither resolves the owner-died decision nor stops the recovery", async () => {
+    const { config, data, workspaces } = recoveryConfig(true);
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    const list = h.app.archon.dashboardRuns.bind(h.app.archon);
+    h.app.archon.dashboardRuns = (opts) =>
+      opts?.search ? list(opts) : Promise.reject(new Error("synthetic 502"));
+    h.advance(10 * 60_000);
+    await h.app.orchestrator.tick();
+    expect(ownerDied(h, run.id)?.status).toBe("open");
+
+    h.app.archon.dashboardRuns = list;
+    h.advance(6 * 60_000);
+    await h.app.orchestrator.tick();
+    expect(abandonPosts(h).map((p) => p.path)).toEqual([`/api/workflows/runs/${run.id}/abandon`]);
+    expect(readdirSync(join(data, "recovery", run.id))).toHaveLength(1);
+  });
+
+  test("with autoAdopt on, nothing is backed up or abandoned during an emergency stop or after the time box expired", async () => {
+    const { config, data, workspaces } = recoveryConfig(true);
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    h.advance(16 * 60_000);
+    setEmergencyStop(h.app.db, true, "drill", operator, h.now());
+    await h.app.orchestrator.tick();
+    expect(abandonPosts(h)).toEqual([]);
+
+    setEmergencyStop(h.app.db, false, "drill over", operator, h.now());
+    h.advance(60 * 60_000);
+    const expired = await h.app.orchestrator.tick();
+    expect(expired.autonomy.active).toBe(false);
+    expect(abandonPosts(h)).toEqual([]);
+    expect(existsSync(join(data, "recovery"))).toBe(false);
+    expect(ownerDied(h, run.id)?.status).toBe("open");
+  });
+
   test("with autoAdopt on and the worktree unreadable, nothing is abandoned and the decision says why, once", async () => {
     const { config } = recoveryConfig(true);
     const h = harness({ config });
@@ -226,20 +269,31 @@ describe("backup before abandon and cancel", () => {
     );
   });
 
-  test("an operator abandon with a backup records where it is", async () => {
+  test("an operator abandon with a partial backup records and shows where it is and what it skipped", async () => {
     const { config, data, workspaces } = recoveryConfig();
     const h = harness({ config });
     const { run } = await launched(h);
-    run.working_path = linkedWorktree(workspaces).worktree;
+    const { worktree } = linkedWorktree(workspaces);
+    symlinkSync("a.txt", join(worktree, "link.txt"));
+    run.working_path = worktree;
     await h.app.orchestrator.tick();
-    await h.app.orchestrator.operatorAction(
+    const result = await h.app.orchestrator.operatorAction(
       { type: "abandon", runId: run.id, confirm: true },
       operator,
     );
     expect(abandonPosts(h)).toHaveLength(1);
     const intent = intents(h.app.db, { runId: run.id }).find((i) => i.kind === "abandon");
-    expect(String(intent?.params.backup)).toStartWith(join(data, "recovery", run.id));
-    expect(existsSync(join(String(intent?.params.backup), "manifest.json"))).toBe(true);
+    const dir = String(intent?.params.backup);
+    expect(dir).toStartWith(join(data, "recovery", run.id));
+    expect(existsSync(join(dir, "manifest.json"))).toBe(true);
+    const shown = `${dir} (uncommitted.patch, untracked/, manifest.json; 1 untracked files not copied, listed in manifest.json)`;
+    expect(result).toBe(`abandon sent for run ${run.id}; uncommitted work backed up to ${shown}`);
+    const abandon = recentAudit(h.app.db).find(
+      (e) => e.action === "archon.abandon" && e.outcome === "ok",
+    );
+    expect(JSON.parse(abandon?.detail ?? "{}")).toMatchObject({ backup: dir, backupSkipped: 1 });
+    const page = await (await createServer(h.app).request("/decisions")).text();
+    expect(page).toContain(`[backup] ${shown}`);
   });
 
   test("a cancel during an emergency stop goes through without a backup and records why", async () => {
@@ -252,7 +306,7 @@ describe("backup before abandon and cancel", () => {
       { type: "cancelLaunchedRuns", confirm: true },
       operator,
     );
-    expect(result).toContain(`${run.id}: cancelled (backup: no backup:`);
+    expect(result).toContain(`${run.id}: cancelled (not backed up:`);
     expect(h.archonPosts().at(-1)?.path).toBe(`/api/workflows/runs/${run.id}/cancel`);
     const intent = intents(h.app.db, { runId: run.id }).find((i) => i.kind === "cancel-for-pause");
     expect(intent?.params).toMatchObject({ reason: "emergency stop" });
@@ -269,7 +323,7 @@ describe("backup before abandon and cancel", () => {
       { type: "pauseRunning", itemId, confirm: true },
       operator,
     );
-    expect(result).toContain(`(backup: ${join(data, "recovery", run.id)}`);
+    expect(result).toContain(`uncommitted work backed up to ${join(data, "recovery", run.id)}`);
     expect(h.archonPosts().at(-1)?.path).toBe(`/api/workflows/runs/${run.id}/cancel`);
   });
 });

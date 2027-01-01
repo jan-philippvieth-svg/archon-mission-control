@@ -655,7 +655,8 @@ export function DecisionsPage(props: { ctx: PageContext }) {
                   <When at={d.at} />{" "}
                   {d.evidence.map((e) => (
                     <>
-                      <Ext href={e.url}>{`[${e.label}]`}</Ext>{" "}
+                      <Ext href={e.url}>{`[${e.label}]`}</Ext>
+                      {e.detail ? ` ${e.detail}` : ""}{" "}
                     </>
                   ))}
                 </p>
