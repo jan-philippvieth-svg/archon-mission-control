@@ -10,7 +10,7 @@ From a release bundle, follow the [Quickstart](quickstart.md). From a source che
 ```sh
 git clone https://github.com/jan-philippvieth-svg/archon-mission-control.git
 cd archon-mission-control
-./deploy/install.sh --build      # builds with compose.build.yaml, creates .env and the config
+./deploy/install.sh --build      # builds the Dockerfile, creates .env and the config
 ```
 
 `compose.yaml` runs the image `${AMC_IMAGE:-archon-mission-control}:${AMC_VERSION:-local}` under
@@ -54,12 +54,13 @@ Where Docker is only reachable through `sudo`, put a wrapper named `docker` firs
 
 ```sh
 #!/bin/sh
-exec sudo --preserve-env=AMC_VERSION /usr/bin/docker "$@"
+exec sudo /usr/bin/docker "$@"
 ```
 
-`--preserve-env=AMC_VERSION` matters: `update.sh --build` and a registry pull pass the target
-version to Compose in `AMC_VERSION`, and without it `sudo` drops the variable, so Compose reads the
-old version from `.env` and the build replaces the image the rollback returns to.
+`sudo` resets the environment, so the scripts pass nothing to Docker in variables: they build and
+pull with the image name and version on the command line (`docker build -t
+archon-mission-control:<version>`), and Compose reads `AMC_VERSION` from `.env`. A wrapper that
+still says `--preserve-env=AMC_VERSION` works too.
 
 ### Monitoring Archon and the host
 

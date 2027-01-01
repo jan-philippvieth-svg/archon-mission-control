@@ -122,6 +122,12 @@ Updating from 0.1.0 (commit `94cde01`):
   - R3: PR hygiene no longer lists a check GitHub never ran (billing or budget) as failing too.
   - R4: the Overview and Management figure "needs decision" is now "backlog items awaiting
     decision": it counts backlog items, not open operator decisions.
+- `update.sh --build` could build the new version under the current version's tag when the
+  target version did not reach Docker Compose, for example through a `sudo docker` wrapper, so a
+  rollback ran the new application. The scripts now build and pull with an explicit tag,
+  `update.sh` refuses to build onto the running version's tag and records its image ID in
+  `.amc-state/previous-image-id`, and `rollback.sh` points the tag back to that ID, checks that
+  the container runs it, and stops before the restore when the image is gone ([#24]).
 
 ### Security
 

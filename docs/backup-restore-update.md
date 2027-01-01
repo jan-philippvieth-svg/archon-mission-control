@@ -11,8 +11,8 @@ none deletes data without an explicit flag. Each passes a `compose.override.yaml
 `docker compose` would load it, unless `.env` says `AMC_COMPOSE_OVERRIDE=off`, and first says
 which files it uses (`compose files: compose.yaml compose.override.yaml`). They call `docker`: run
 them as the installation's owner in the `docker` group, never with `sudo`, or through a `docker`
-wrapper around `sudo docker` that keeps `AMC_VERSION`
-([docker that needs sudo](deploy-linux.md#docker-that-needs-sudo)).
+wrapper around `sudo docker` ([docker that needs sudo](deploy-linux.md#docker-that-needs-sudo)).
+They pass Docker no variables, so the wrapper needs no `--preserve-env`.
 
 ## Backup
 
@@ -66,11 +66,15 @@ re-sent blindly.
    ./deploy/update.sh --version <new> --image-archive <download dir>/archon-mission-control-<new>-image.tar
    ```
 
-   From a source checkout: `git pull`, then `./deploy/update.sh --version <new> --build`. With a
-   registry: set `AMC_IMAGE` in `.env` and `./deploy/update.sh --version <new>` pulls it.
-3. `update.sh` takes a `pre-update-<old>` backup, records the previous version and that backup in
-   `.amc-state/`, sets `AMC_VERSION` in `.env`, and waits until the new container is healthy.
-   Database migrations run automatically at start inside a transaction.
+   From a source checkout: `git pull`, then `./deploy/update.sh --version <new> --build`; it builds
+   `archon-mission-control:<new>` with `docker build` and refuses a `<new>` whose tag is the
+   running version's. With a registry: set `AMC_IMAGE` in `.env` and
+   `./deploy/update.sh --version <new>` pulls it.
+3. `update.sh` takes a `pre-update-<old>` backup, records the previous version, its image ID and
+   that backup in `.amc-state/`, sets `AMC_VERSION` in `.env`, and waits until the new container
+   is healthy. Should the new image have taken over the previous version's tag, it points the tag
+   back to its image and stops before the backup. Database migrations run automatically at start
+   inside a transaction.
 4. Verify with `docker compose exec mission-control amc validate` and the Overview.
 
 Running `update.sh` again with the version already running and healthy does nothing; with that
@@ -89,11 +93,19 @@ running version is not healthy.
 ./deploy/rollback.sh --yes
 ```
 
-Returns to the previous image tag **and** the pre-update backup recorded by the last update, so
-nothing written by the newer version stays behind (migrations only run forward). The replaced
-database is kept under `pre-restore/`. Without `--yes` it says what it would do and exits with an
-error; `--dry-run` previews without one. If the restore fails, `AMC_VERSION` is set back, the
-service is not started and the update record is kept, so the rollback can be retried. The restore
+Returns to the previous image **and** the pre-update backup recorded by the last update, so
+nothing written by the newer version stays behind (migrations only run forward). The image is the
+one the update recorded by ID in `.amc-state/previous-image-id` (`container=`, the image of the
+container that ran before the update, or else `tag=`, the image the previous tag named), not
+whatever the tag names now: if the tag has moved, the rollback points it back to that ID before the
+restore, and after the start it checks that the container runs that ID and fails if not. If the
+image no longer exists, the rollback changes nothing and says how to load or build it again and
+record its ID. `previous-image-id` is kept and archived with `previous-version` and
+`previous-backup`; a record written by an earlier script has none, and that rollback uses the tag
+as it is. The replaced database is kept under `pre-restore/`. Without `--yes` it says what it would
+do and exits with an error; `--dry-run` previews without one. If the restore fails, `AMC_VERSION`
+is set back, the service is not started and the update record is kept, so the rollback can be
+retried. The restore
 runs with the previous version's image, which, for 0.1.0, does not yet restore through a verified
 copy: start the service only when the error says "the database is unchanged", otherwise check the
 database first as described under [Restore](#restore).
@@ -104,10 +116,10 @@ This runbook updates an installation that was cloned to `/opt/archon-mission-con
 with `deploy/install.sh --build` at commit `94cde01` and runs read-only, published on loopback,
 with token sign-in, to 0.2.0. Such a checkout has no `VERSION` file, so `.env` says
 `AMC_VERSION=local` and the running image is `archon-mission-control:local`; the update builds
-`archon-mission-control:0.2.0` beside it and keeps `:local` for the rollback. Run every step as
-the user that owns the directory; where its Docker needs `sudo`, only through the wrapper of
-[docker that needs sudo](deploy-linux.md#docker-that-needs-sudo), which keeps the build from
-retagging `:local`. Rehearse first (below).
+`archon-mission-control:0.2.0` beside it and records the image ID of `:local` for the rollback.
+Run every step as the user that owns the directory; where its Docker needs `sudo`, through the
+wrapper of [docker that needs sudo](deploy-linux.md#docker-that-needs-sudo). Rehearse first
+(below).
 
 An installation that keeps changes of its own in `compose.override.yaml`, such as the network it
 reaches Archon by, keeps them: the new checkout's scripts pass that file after the build overlay.
@@ -237,10 +249,10 @@ docker compose exec mission-control amc validate
 ```
 
 Roll back with the new checkout's scripts: they pass the override, and the rollback needs only
-what the update kept, the image tag `local` and the pre-update snapshot recorded in
-`.amc-state/`. `94cde01`'s scripts would recreate the container without the override. Only then
-check out `94cde01`; the plain `docker compose up` applies its `compose.yaml` (it differs from
-0.2.0's in comments only) and loads the override by itself. Recreate by hand this way, without
+what the update kept, the ID of the image that ran before it and the pre-update snapshot,
+recorded in `.amc-state/`. `94cde01`'s scripts would recreate the container without the override.
+Only then check out `94cde01`; the plain `docker compose up` applies its `compose.yaml` (it
+differs from 0.2.0's in comments only) and loads the override by itself. Recreate by hand this way, without
 `-f`, while on `94cde01`.
 
 The rollback restores the pre-update snapshot: decisions, queue edits, sessions, AI connections
