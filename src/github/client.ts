@@ -30,15 +30,21 @@ export class GitHubError extends Error {
     message: string,
     readonly status: number | null,
     readonly rateLimit: RateLimit | null = null,
+    /** Not sent: the client holds every request after a rate limit (see {@link GitHubClient.holdUntil}). */
+    readonly held = false,
   ) {
     super(message);
   }
 
-  /** GitHub answers a primary or secondary rate limit with 429, or 403 plus these headers. */
+  /**
+   * GitHub answers a primary or secondary rate limit with 429, or with 403 plus these headers or
+   * a message naming the rate limit ("API rate limit exceeded", "secondary rate limit").
+   */
   get rateLimited(): boolean {
-    if (this.status === 429) return true;
-    if (this.status !== 403 || !this.rateLimit) return false;
-    return this.rateLimit.remaining === 0 || this.rateLimit.retryAfterSeconds !== null;
+    if (this.held || this.status === 429) return true;
+    if (this.status !== 403) return false;
+    if (/rate limit/i.test(this.message)) return true;
+    return this.rateLimit?.remaining === 0 || (this.rateLimit?.retryAfterSeconds ?? null) !== null;
   }
 }
 
@@ -248,7 +254,16 @@ export const WRITE_ALLOWLIST = [
     bodyKeys: ["title", "body", "labels"],
   },
   { method: "POST", path: /^\/graphql$/, bodyKeys: ["query", "variables"] },
+  {
+    method: "POST",
+    path: /^\/repos\/[\w.-]+\/[\w.-]+\/issues\/\d+\/comments$/,
+    bodyKeys: ["body"],
+  },
 ] as const;
+
+/** GitHub asks to wait at least a minute after a secondary rate limit that names no time. */
+const RATE_LIMIT_BACKOFF_MS = 60_000;
+const RATE_LIMIT_BACKOFF_MAX_MS = 15 * 60_000;
 
 const CONVERT_TO_DRAFT_MUTATION =
   "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }";
@@ -259,19 +274,56 @@ export interface GitHubClientOptions {
   writeToken?: string;
   timeoutMs?: number;
   fetch?: typeof fetch;
+  clock?: () => number;
 }
 
+/**
+ * The one GitHub client of a Mission Control process: the poller, the CI monitor, the Draft guard
+ * and the orchestrator share it, so they share GitHub's request budget and its rate-limit hold.
+ */
 export class GitHubClient {
   private readonly fetchImpl: typeof fetch;
+  private readonly clock: () => number;
   /** Rate-limit headers of the latest response that carried any. */
   lastRateLimit: RateLimit | null = null;
+  /**
+   * After a rate-limited answer no request is sent before this time (epoch ms): the reset or
+   * `retry-after` GitHub named, else a backoff doubling from one minute up to 15.
+   */
+  holdUntil: number | null = null;
+  private consecutiveLimits = 0;
 
   constructor(private readonly opts: GitHubClientOptions) {
     this.fetchImpl = opts.fetch ?? fetch;
+    this.clock = opts.clock ?? Date.now;
   }
 
   get canWrite(): boolean {
     return Boolean(this.opts.writeToken);
+  }
+
+  /** The end of the current rate-limit hold, or null when requests are sent. */
+  rateLimitHold(): string | null {
+    return this.holdUntil !== null && this.clock() < this.holdUntil
+      ? new Date(this.holdUntil).toISOString()
+      : null;
+  }
+
+  private startHold(rateLimit: RateLimit | null): void {
+    const now = this.clock();
+    this.consecutiveLimits++;
+    const reset = rateLimit?.resetAt ? Date.parse(rateLimit.resetAt) : Number.NaN;
+    const until =
+      rateLimit?.retryAfterSeconds != null
+        ? now + rateLimit.retryAfterSeconds * 1000
+        : rateLimit?.remaining === 0 && reset > now
+          ? reset
+          : now +
+            Math.min(
+              RATE_LIMIT_BACKOFF_MS * 2 ** (this.consecutiveLimits - 1),
+              RATE_LIMIT_BACKOFF_MAX_MS,
+            );
+    this.holdUntil = Math.max(this.holdUntil ?? 0, until);
   }
 
   private async call(
@@ -285,6 +337,14 @@ export class GitHubClient {
       "x-github-api-version": "2022-11-28",
       "user-agent": "archon-mission-control",
     };
+    const hold = this.rateLimitHold();
+    if (hold)
+      throw new GitHubError(
+        `GitHub rate-limit hold until ${hold}: ${method} ${path} not sent`,
+        null,
+        this.lastRateLimit,
+        true,
+      );
     if (token) headers.authorization = `Bearer ${token}`;
     if (body !== undefined) headers["content-type"] = "application/json";
     const base = this.opts.apiUrl.replace(/\/$/, "");
@@ -302,12 +362,16 @@ export class GitHubClient {
     const text = await res.text();
     const rateLimit = rateLimitOf(res.headers);
     if (rateLimit) this.lastRateLimit = rateLimit;
-    if (!res.ok)
-      throw new GitHubError(
+    if (!res.ok) {
+      const err = new GitHubError(
         `${method} ${path} → ${res.status}: ${text.slice(0, 300)}`,
         res.status,
         rateLimit,
       );
+      if (err.rateLimited) this.startHold(rateLimit);
+      throw err;
+    }
+    this.consecutiveLimits = 0;
     return text ? JSON.parse(text) : null;
   }
 
@@ -490,6 +554,10 @@ export class GitHubClient {
 
   async updatePullBody(repo: string, number: number, body: string): Promise<void> {
     await this.write("PATCH", `/repos/${repo}/pulls/${number}`, { body });
+  }
+
+  async commentOnIssue(repo: string, number: number, body: string): Promise<void> {
+    await this.write("POST", `/repos/${repo}/issues/${number}/comments`, { body });
   }
 
   async createIssue(

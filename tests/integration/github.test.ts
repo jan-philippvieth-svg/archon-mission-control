@@ -49,7 +49,9 @@ describe("GitHub client", () => {
     ]) {
       expect(source).not.toMatch(forbidden);
     }
-    expect(WRITE_ALLOWLIST.map((r) => `${r.method} ${r.path.source}`)).toHaveLength(3);
+    expect(WRITE_ALLOWLIST.map((r) => `${r.method} ${r.path.source}`)).toHaveLength(4);
+    const comment = WRITE_ALLOWLIST.find((r) => r.path.test("/repos/o/r/issues/7/comments"));
+    expect(comment?.bodyKeys).toEqual(["body"]);
   });
 
   test("writes are refused without a write token and never use the read token", async () => {

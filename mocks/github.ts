@@ -665,6 +665,16 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
       201,
     );
   });
+  app.post("/repos/:owner/:repo/issues/:number/comments", async (c) => {
+    const body = (await c.req.json()) as { body: string };
+    state.writes.push({
+      method: "POST",
+      path: c.req.path,
+      body,
+      token: token(c.req.header("authorization")),
+    });
+    return c.json({ id: state.writes.length, body: body.body }, 201);
+  });
   app.post("/graphql", async (c) => {
     const body = (await c.req.json()) as { query: string; variables: { id: string } };
     state.writes.push({
