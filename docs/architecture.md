@@ -277,7 +277,8 @@ link to the page that holds the detail. That page filters the detail per user: t
 card shows each user the rows of their repositories and withholds the run-level error from a user
 who cannot see every project, saying which of their repositories it concerns
 (`last_error_repos`, migration 8); Capacity & strategy names the run behind a usage-limit report
-only to a user who may see it. Migration 8 rewrites the text of such decisions raised before it.
+only to a user who may see it. Migration 8 rewrites the text of such decisions raised before it
+and marks a guard error already stored as `unrecorded`.
 Rejected: one decision per project for a guard failure (one failure
 of one instance-wide loop would become several decisions that all resolve on the same success,
 and a run-level error belongs to no project); filtering a decision's text at render time (it is
