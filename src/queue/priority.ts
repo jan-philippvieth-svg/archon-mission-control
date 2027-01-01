@@ -19,8 +19,11 @@ export interface Priority {
   explanation: string;
 }
 
+/** Aging counts time an item could have started: a deferred item ages from its deferral's end. */
 export function agingBonus(item: WorkItem, cfg: Config["resources"], now: number): number {
-  const hours = Math.max(0, (now - Date.parse(item.waitingSince)) / 3_600_000);
+  const deferredTo = item.deferredUntil ? Date.parse(item.deferredUntil) : 0;
+  const from = Math.max(Date.parse(item.waitingSince), deferredTo);
+  const hours = Math.max(0, (now - from) / 3_600_000);
   return Math.round(Math.min(cfg.agingMax, hours * cfg.agingPerHour) * 100) / 100;
 }
 
