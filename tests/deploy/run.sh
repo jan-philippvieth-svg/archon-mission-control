@@ -39,6 +39,10 @@ mutating() { grep -E -q ' (up|load|build|pull|down|run|exec|stop|rm) ' "$STUB_LO
 listing() { (cd "$B" && find . -print | sort); }
 reset_log() { : >"$STUB_LOG"; }
 line_of() { grep -n -- "$1" "$STUB_LOG" | head -n 1 | cut -d: -f1; }
+every_compose_call() {
+  grep -q -- "--project-directory" "$STUB_LOG" &&
+    ! grep -- "--project-directory" "$STUB_LOG" | grep -v -q -- "$1"
+}
 
 # --- install ------------------------------------------------------------------------------
 reset_log
@@ -206,6 +210,56 @@ reset_log
 STUB_RUNNING=1 script update --version 3.2.0 >/dev/null
 logged "compose.yaml up" && ! logged "compose.host.yaml"
 check $? "AMC_HOST_OVERLAY=off leaves the host overlay out again"
+
+# --- compose.override.yaml ----------------------------------------------------------------
+! logged "compose.override"
+check $? "without an override file no docker call names one"
+grep -q "^AMC_COMPOSE_OVERRIDE=on$" "$B/.env"
+check $? "install keeps the operator's compose.override.yaml on"
+printf 'services: {}\n' >"$B/compose.override.yaml"
+reset_log
+out=$(STUB_RUNNING=1 script backup --label override)
+every_compose_call "-f $B/compose.override.yaml" && logged "compose.yaml -f $B/compose.override.yaml exec"
+check $? "backup passes compose.override.yaml to docker compose"
+printf "%s\n" "$out" | grep -q "^compose files: compose.yaml compose.override.yaml$"
+check $? "a script says which compose files it uses"
+override_backup=$(find "$B/backups" -name '*-override-*.db' | head -n 1)
+reset_log
+STUB_RUNNING=1 script update --version 4.0.0 >/dev/null
+every_compose_call "-f $B/compose.override.yaml" && logged "compose.override.yaml up -d"
+check $? "update passes compose.override.yaml to docker compose"
+reset_log
+script rollback --yes >/dev/null
+every_compose_call "-f $B/compose.override.yaml" && logged "compose.override.yaml up -d"
+check $? "rollback passes compose.override.yaml to docker compose"
+reset_log
+script restore "$override_backup" --yes >/dev/null
+every_compose_call "-f $B/compose.override.yaml" && logged "compose.override.yaml run"
+check $? "restore passes compose.override.yaml to docker compose"
+reset_log
+script install >/dev/null
+every_compose_call "-f $B/compose.override.yaml" && logged "compose.override.yaml up -d"
+check $? "install passes compose.override.yaml to docker compose"
+sed 's/^AMC_HOST_OVERLAY=off$/AMC_HOST_OVERLAY=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
+reset_log
+out=$(STUB_RUNNING=1 script update --version 4.1.0 --build)
+logged "compose.yaml -f $B/compose.build.yaml -f $B/compose.host.yaml -f $B/compose.override.yaml up"
+check $? "the override comes after every overlay"
+printf "%s\n" "$out" | grep -q "^compose files: compose.yaml compose.build.yaml compose.host.yaml compose.override.yaml$"
+check $? "the compose files are said in the order they are passed"
+sed 's/^AMC_HOST_OVERLAY=on$/AMC_HOST_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
+mv "$B/compose.override.yaml" "$B/compose.override.yml"
+reset_log
+STUB_RUNNING=1 script backup --label override >/dev/null
+every_compose_call "-f $B/compose.override.yml" && logged "compose.yaml -f $B/compose.override.yml exec"
+check $? "compose.override.yml is passed too"
+sed 's/^AMC_COMPOSE_OVERRIDE=on$/AMC_COMPOSE_OVERRIDE=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
+reset_log
+STUB_RUNNING=1 script update --version 4.2.0 >/dev/null
+logged "compose.yaml up" && ! logged "compose.override"
+check $? "AMC_COMPOSE_OVERRIDE=off leaves the override out"
+sed 's/^AMC_COMPOSE_OVERRIDE=off$/AMC_COMPOSE_OVERRIDE=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
+rm "$B/compose.override.yml"
 
 # --- uninstall ------------------------------------------------------------------------------
 backups_before=$(find "$B/backups" -type f | wc -l)

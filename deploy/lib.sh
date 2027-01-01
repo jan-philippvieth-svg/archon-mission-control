@@ -24,17 +24,41 @@ run() {
 
 # compose.https.yaml (public HTTPS, docs/https-exposure.md) joins only with AMC_HTTPS_OVERLAY=on,
 # compose.host.yaml (read-only host and Archon monitoring, docs/deploy-linux.md) only with
-# AMC_HOST_OVERLAY=on.
+# AMC_HOST_OVERLAY=on. Compose loads compose.override.yaml by itself only when no -f is given, so
+# the operator's override joins here, last, as Compose would order it, unless
+# AMC_COMPOSE_OVERRIDE=off. Prints the names relative to $ROOT, in order.
+compose_files() {
+  files=compose.yaml
+  [ "$BUILD" = 1 ] && files="$files compose.build.yaml"
+  [ "$(env_get AMC_HTTPS_OVERLAY)" = on ] && files="$files compose.https.yaml"
+  [ "$(env_get AMC_HOST_OVERLAY)" = on ] && files="$files compose.host.yaml"
+  if [ "$(env_get AMC_COMPOSE_OVERRIDE)" != off ]; then
+    for override in compose.override.yaml compose.override.yml; do
+      if [ -f "$ROOT/$override" ]; then
+        files="$files $override"
+        break
+      fi
+    done
+  fi
+  say "$files"
+}
+
 compose() {
-  [ "$(env_get AMC_HOST_OVERLAY)" = on ] && set -- -f "$ROOT/compose.host.yaml" "$@"
-  [ "$(env_get AMC_HTTPS_OVERLAY)" = on ] && set -- -f "$ROOT/compose.https.yaml" "$@"
-  [ "$BUILD" = 1 ] && set -- -f "$ROOT/compose.build.yaml" "$@"
-  docker compose --project-directory "$ROOT" -f "$ROOT/compose.yaml" "$@"
+  compose_args=$#
+  for file in $(compose_files); do set -- "$@" -f "$ROOT/$file"; done
+  # Moves the caller's arguments behind the -f options.
+  while [ "$compose_args" -gt 0 ]; do
+    set -- "$@" "$1"
+    shift
+    compose_args=$((compose_args - 1))
+  done
+  docker compose --project-directory "$ROOT" "$@"
 }
 
 require_docker() {
   command -v docker >/dev/null 2>&1 || die "docker is not installed"
   docker compose version >/dev/null 2>&1 || die "the docker compose plugin (v2) is not installed"
+  say "compose files: $(compose_files)"
 }
 
 sha256_stdin() {
