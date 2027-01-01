@@ -53,14 +53,15 @@ import {
   listReports,
 } from "../orchestrator/reports.ts";
 import {
+  autonomyStatus,
   type OrchestratorState,
   readState,
   timeboxEnd,
-  withinWindows,
 } from "../orchestrator/state.ts";
-import type { Project, WorkItem } from "../queue/queue.ts";
+import { type Project, QueueError, type WorkItem } from "../queue/queue.ts";
 import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
 import {
+  actionsStates,
   forecastWindow,
   readStrategy,
   type StrategyState,
@@ -184,7 +185,7 @@ export interface Capacity {
   windows: WindowState[];
   /** Autonomous launches wait because included usage is not fully configured. */
   unconfiguredHold: boolean;
-  actions: Array<CiAccount & { enforced: boolean }>;
+  actions: Array<CiAccount & { enforced: boolean; usageGap: string | null }>;
   host: HealthAssessment | null;
   forecast: WindowForecast[];
   items: CapacityItem[];
@@ -469,6 +470,9 @@ export class ReadModel {
       const reserved = inFlightReserve(view.running, cfg);
       return [forecastWindow(db, config, w, reserved, keep, queued, this.now)];
     });
+    const usageGaps = new Map(
+      actionsStates(db, config, this.now).map((a) => [a.owner, a.usageGap]),
+    );
     return {
       strategy,
       autonomy: autonomySummary(this),
@@ -477,6 +481,7 @@ export class ReadModel {
       actions: this.ciAccounts().map((a) => ({
         ...a,
         enforced: actionsEnforced(config, a.owner),
+        usageGap: a.hidden === null ? (usageGaps.get(a.owner) ?? null) : null,
       })),
       host: this.app.health(),
       forecast,
@@ -589,8 +594,9 @@ export class ReadModel {
     let item: WorkItem;
     try {
       item = this.app.queue.item(itemId);
-    } catch {
-      return null;
+    } catch (err) {
+      if (err instanceof QueueError) return null;
+      throw err;
     }
     if (!this.canSee(item.projectId)) return null;
     const { db } = this.app;
@@ -612,11 +618,15 @@ export class ReadModel {
     const audit = auditOf(db, [item.id, ...runIds]);
     const view = this.queueView();
     const entry = view.entries.find((e) => e.item.id === item.id);
-    const waiting = entry
-      ? entry.admission?.startable
-        ? []
-        : (entry.admission?.reasons ?? entry.blockers)
-      : [];
+    const autonomy = autonomyStatus(readState(db), this.app.config, this.now);
+    const waiting = [
+      ...new Set([
+        ...(autonomy.active ? [] : [autonomy.reason]),
+        ...(!entry || entry.admission?.startable
+          ? []
+          : (entry.admission?.reasons ?? entry.blockers)),
+      ]),
+    ];
     const backups = itemIntents
       .filter((i) => typeof i.params.backup === "string")
       .map((i) => ({
@@ -629,15 +639,17 @@ export class ReadModel {
       id && runIds.has(id) ? `/runs/${encodeURIComponent(id)}` : null;
     const entries: TraceEntry[] = [];
     // Newest-first reads are reversed so that entries recorded at the same instant keep their order.
-    for (const e of this.app.queue.history(item.id, 1000).reverse())
+    for (const e of this.app.queue.history(item.id, 1000).reverse()) {
+      const payload = json<Record<string, unknown>>(e.payload, {});
       entries.push({
         at: e.at,
         kind: "queue",
         actor: `${e.actor} (${e.actor_kind})`,
-        text: e.command,
-        detail: traceDetail(json<Record<string, unknown>>(e.payload, {})),
+        text: e.command === "pause" && payload.paused === false ? "resume" : e.command,
+        detail: traceDetail(payload),
         href: null,
       });
+    }
     for (const d of [...decisions].reverse()) {
       entries.push({
         at: d.at,
@@ -857,15 +869,8 @@ export function autonomySummary(model: ReadModel): {
     return { label: "Read-only instance — autonomy inactive", tone: "muted" };
   if (s.mode === "disabled") return { label: "Autonomy disabled", tone: "muted" };
   const label = activeModeLabel(s, config.autonomy.maxTimeboxHours);
-  const { operatingHours, timezone } = config.orchestrator;
-  const until = timeboxEnd(s, config.autonomy.maxTimeboxHours);
-  const paused = !config.autonomy.allowedModes.includes(s.mode)
-    ? `${s.mode} mode is not allowed by autonomy.allowedModes`
-    : s.mode === "hours" && !withinWindows(operatingHours, timezone, model.now)
-      ? `outside operating hours (orchestrator.operatingHours, ${timezone})`
-      : s.mode === "timeboxed" && (until === null || until <= model.now)
-        ? "time box ended; the next tick disables autonomy"
-        : model.app.orchestrator.launchBlockers()[0];
+  const status = autonomyStatus(s, config, model.now);
+  const paused = status.active ? model.app.orchestrator.launchBlockers()[0] : status.reason;
   return paused
     ? { label: `${label} — paused`, tone: "paused", pausedBy: paused }
     : { label, tone: "running" };

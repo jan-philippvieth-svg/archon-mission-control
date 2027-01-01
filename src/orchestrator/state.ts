@@ -153,16 +153,16 @@ export function withinWindows(windows: OperatingWindow[], timezone: string, now:
 }
 
 /**
- * Whether autonomous actions may run now, and why not when they may not. Expired time boxes revert to disabled.
+ * Whether autonomous actions may run now, and why not when they may not. Reads and writes
+ * nothing, so views can show it; `autonomyActive` is what the orchestrator acts on.
  * The autonomy policy binds the persisted mode too, so narrowing it in the config takes effect on restart.
  */
-export function autonomyActive(
-  db: Db,
+export function autonomyStatus(
+  s: OrchestratorState,
   config: Config,
   now: number,
-): { active: boolean; reason: string } {
+): { active: boolean; reason: string; timeboxEnded?: true } {
   if (config.access.readOnly) return { active: false, reason: READ_ONLY_REASON };
-  const s = readState(db);
   if (s.emergencyStop)
     return { active: false, reason: `emergency stop: ${s.stopReason ?? "engaged"}` };
   if (s.mode !== "disabled" && !config.autonomy.allowedModes.includes(s.mode))
@@ -172,32 +172,51 @@ export function autonomyActive(
       return { active: false, reason: "autonomy disabled" };
     case "timeboxed": {
       const until = timeboxEnd(s, config.autonomy.maxTimeboxHours);
-      if (until !== null && until > now)
-        return { active: true, reason: `time-boxed until ${new Date(until).toISOString()}` };
-      db.query(
-        "UPDATE orchestrator_state SET mode = 'disabled', mode_until = NULL WHERE id = 1",
-      ).run();
-      audit(
-        db,
-        { name: "orchestrator", kind: "orchestrator" },
-        "mode.expired",
-        "timeboxed",
-        "ok",
-        { until: s.modeUntil },
-        new Date(now).toISOString(),
-      );
-      return { active: false, reason: "time box expired; autonomy disabled" };
+      return until !== null && until > now
+        ? { active: true, reason: `time-boxed until ${new Date(until).toISOString()}` }
+        : {
+            active: false,
+            reason: "time box ended; the next tick disables autonomy",
+            timeboxEnded: true,
+          };
     }
-    case "hours":
-      return withinWindows(config.orchestrator.operatingHours, config.orchestrator.timezone, now)
+    case "hours": {
+      const { operatingHours, timezone } = config.orchestrator;
+      return withinWindows(operatingHours, timezone, now)
         ? { active: true, reason: "inside operating hours" }
-        : { active: false, reason: "outside operating hours" };
+        : {
+            active: false,
+            reason: `outside operating hours (orchestrator.operatingHours, ${timezone})`,
+          };
+    }
     case "continuous":
       return {
         active: true,
         reason: `continuous (confirmed by ${s.modeSetBy ?? "operator"} at ${s.modeSetAt})`,
       };
   }
+}
+
+/** `autonomyStatus` of the persisted state; an ended time box reverts to disabled here. */
+export function autonomyActive(
+  db: Db,
+  config: Config,
+  now: number,
+): { active: boolean; reason: string } {
+  const s = readState(db);
+  const status = autonomyStatus(s, config, now);
+  if (!status.timeboxEnded) return { active: status.active, reason: status.reason };
+  db.query("UPDATE orchestrator_state SET mode = 'disabled', mode_until = NULL WHERE id = 1").run();
+  audit(
+    db,
+    { name: "orchestrator", kind: "orchestrator" },
+    "mode.expired",
+    "timeboxed",
+    "ok",
+    { until: s.modeUntil },
+    new Date(now).toISOString(),
+  );
+  return { active: false, reason: "time box expired; autonomy disabled" };
 }
 
 /** A time box ends at its recorded end, or earlier when autonomy.maxTimeboxHours has since been lowered. */
