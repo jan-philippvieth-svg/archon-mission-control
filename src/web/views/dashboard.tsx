@@ -115,14 +115,31 @@ function DecisionList(props: { decisions: Decision[]; empty: string }) {
   if (props.decisions.length === 0) return <Empty text={props.empty} />;
   return (
     <ul class="list">
-      {props.decisions.map((d) => (
-        <li>
-          <Pill text={d.category} tone="blocked" /> <a href="/decisions">{d.title}</a>{" "}
-          <span class="muted">
-            · waiting since <When at={d.at} />
-          </span>
-        </li>
-      ))}
+      {props.decisions.map((d) => {
+        const waiting = d.status === "open" && d.kind === "operator";
+        return (
+          <li>
+            <Pill text={d.category} tone={waiting ? "blocked" : "muted"} />{" "}
+            <a href="/decisions">{d.title}</a>{" "}
+            <span class="muted">
+              ·{" "}
+              {waiting ? (
+                <>
+                  waiting since <When at={d.at} />
+                </>
+              ) : d.kind === "autonomous" ? (
+                <>
+                  done by Mission Control <When at={d.at} />
+                </>
+              ) : (
+                <>
+                  resolved by {d.resolvedBy} <When at={d.resolvedAt} />
+                </>
+              )}
+            </span>
+          </li>
+        );
+      })}
     </ul>
   );
 }

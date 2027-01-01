@@ -1,7 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { BILLING_REFUSAL } from "../../mocks/github.ts";
 import { listLedger, recordImportedPending } from "../../src/ci/ledger.ts";
-import { raiseDecision } from "../../src/orchestrator/decisions.ts";
+import { raiseDecision, resolveDecision } from "../../src/orchestrator/decisions.ts";
 import { beginIntent } from "../../src/orchestrator/intents.ts";
 import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
 import { readings } from "../../src/scheduler/capacity.ts";
@@ -91,6 +91,31 @@ describe("views", () => {
       expect(await res.text()).toContain("Archon Mission Control");
     }
     expect((await b.get("/healthz")).status).toBe(200);
+  });
+
+  test("a run's decision list tells finished autonomous actions from decisions awaiting the operator", async () => {
+    const { h, web } = setup();
+    await h.app.orchestrator.tick();
+    const decision = (kind: "autonomous" | "operator", title: string) =>
+      raiseDecision(
+        h.app.db,
+        { kind, category: "draft", runId: "run-api-0001", title, why: "Synthetic." },
+        h.now(),
+      );
+    decision("autonomous", "Synthetic action taken");
+    decision("operator", "Synthetic question open");
+    const answered = decision("operator", "Synthetic question answered");
+    if (!answered) throw new Error("not raised");
+    resolveDecision(h.app.db, answered.id, "ops", "synthetic answer", h.now());
+    const page = await (await new Browser(web).get("/runs/run-api-0001")).text();
+    const row = (title: string) => page.split("<li>").find((li) => li.includes(title)) ?? "";
+    expect(row("Synthetic action taken")).toContain("done by Mission Control");
+    expect(row("Synthetic action taken")).not.toContain("waiting since");
+    expect(row("Synthetic action taken")).not.toContain("pill blocked");
+    expect(row("Synthetic question open")).toContain("waiting since");
+    expect(row("Synthetic question open")).toContain("pill blocked");
+    expect(row("Synthetic question answered")).toContain("resolved by ops");
+    expect(row("Synthetic question answered")).not.toContain("pill blocked");
   });
 
   test("data never fetched is marked unavailable, old data stale, missing numbers 'no data'", async () => {
