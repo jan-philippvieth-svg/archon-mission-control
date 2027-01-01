@@ -83,14 +83,15 @@ the user that owns the directory. Rehearse first (below).
 **Database.** Four migrations run at the first start, in one transaction each, and take the schema
 from version 4 to 8. They add a table or a column of the new Draft guard table, and migration 8
 rewrites the text of decisions that belong to no project but named a repository, an error or a
-run ([architecture D21](architecture.md)); no other row changes:
+run ([architecture D21](architecture.md)), and marks a Draft guard error already stored as not
+attributed (`last_error_repos`); no other row changes:
 
-| Migration | Table               | Holds                                                                                             |
-| --------- | ------------------- | ------------------------------------------------------------------------------------------------- |
-| 5         | `draft_guard_state` | one row: the Draft guard's lease, last run and success, failures, and what its last read observed |
-| 6         | `legacy_imports`    | one row per file `amc import-legacy` read; empty until that command runs                          |
-| 7         | `draft_guard_state` | column `repo_backoff`: each repository whose read failed, and when it is read next                |
-| 8         | `draft_guard_state` | column `last_error_repos`: the repositories the guard's last error concerns                       |
+| Migration | Table               | Holds                                                                                                                       |
+| --------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| 5         | `draft_guard_state` | one row: the Draft guard's lease, last run and success, failures, and what its last read observed                           |
+| 6         | `legacy_imports`    | one row per file `amc import-legacy` read; empty until that command runs                                                    |
+| 7         | `draft_guard_state` | column `repo_backoff`: each repository whose read failed, and when it is read next                                          |
+| 8         | `draft_guard_state` | column `last_error_repos`: the repositories the guard's last error concerns; an error already stored is marked `unrecorded` |
 
 The rollback restores the pre-update snapshot (schema 4), so it does not depend on undoing them.
 
