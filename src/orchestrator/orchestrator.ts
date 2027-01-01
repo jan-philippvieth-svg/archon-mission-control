@@ -4,13 +4,19 @@
 import type { ArchonClient } from "../archon/client.ts";
 import { ArchonError } from "../archon/client.ts";
 import { actionAvailable, type CompatReport, type OperationId } from "../archon/compat.ts";
-import type { ArchonRun, AttentionItem } from "../archon/types.ts";
+import type { ArchonRun, AttentionItem, RunDetail } from "../archon/types.ts";
 import { unverifiedForSha } from "../ci/ledger.ts";
 import type { CiMonitor } from "../ci/monitor.ts";
 import type { Config } from "../config/schema.ts";
 import type { GitHubClient } from "../github/client.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
-import { backupUncommittedWork, checkoutInventory } from "../health/runbook.ts";
+import {
+  backupRun,
+  checkoutFacts,
+  inventoryEntry,
+  latestBackup,
+  type RunBackup,
+} from "../health/runbook.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
 import {
@@ -74,6 +80,13 @@ import {
   workflowScopeRecovery,
 } from "./dispatch.ts";
 import { mandateVerdict } from "./mandate.ts";
+import {
+  type Classification,
+  classifyRun,
+  isContinuationInFlight,
+  type ResumeCheck,
+  resumeCheck,
+} from "./recovery.ts";
 import { type CompletionReport, writeCompletionReport } from "./reports.ts";
 import { acquireLease, autonomyActive, READ_ONLY_REASON, readState } from "./state.ts";
 
@@ -105,6 +118,7 @@ export type OperatorAction =
   | { type: "pauseRunning"; itemId: string; confirm: boolean }
   | { type: "resume"; runId: string }
   | { type: "abandon"; runId: string; confirm: boolean }
+  | { type: "recover"; runId: string; confirm: boolean }
   | { type: "approve"; runId: string; comment?: string }
   | { type: "reject"; runId: string; reason?: string }
   | { type: "answer"; runId: string; occurrence: string; text: string }
@@ -132,14 +146,27 @@ type ActResult =
 /** When a run last ended; a resumed run that ends again has a new one. */
 const endedAt = (run: ArchonRun) => run.completed_at ?? run.last_activity_at ?? run.started_at;
 
-type StopBackup = { ok: true; dir: string; skipped: number } | { ok: false; reason: string };
+type StopBackup = ({ ok: true } & RunBackup) | { ok: false; reason: string };
 
-/** Names what was not copied, so a partial backup never reads as complete. */
-function describeBackup(backup: Extract<StopBackup, { ok: true }>): string {
-  return backup.skipped === 0
-    ? `${backup.dir} (uncommitted.patch, untracked/, manifest.json)`
-    : `${backup.dir} (uncommitted.patch, untracked/, manifest.json; ${backup.skipped} untracked files not copied, listed in manifest.json)`;
+/** Names the manifest's hash and what was not copied, so a partial backup never reads as complete. */
+function describeBackup(backup: RunBackup): string {
+  const skipped = backup.manifest.skipped.length;
+  return `${backup.dir} (manifest.json sha256 ${backup.manifestSha256}${skipped === 0 ? "" : `; ${skipped} files not copied, listed in manifest.json`})`;
 }
+
+/** What the recovery log records of a backup. */
+function backupDetail(backup: StopBackup): Record<string, unknown> {
+  return backup.ok
+    ? {
+        backup: backup.dir,
+        manifestSha256: backup.manifestSha256,
+        backupSkipped: backup.manifest.skipped.length,
+      }
+    : { backup: `no backup: ${backup.reason}` };
+}
+
+/** A resume, respond or adopt is keyed by the run and the end it continues from. */
+const resumeKey = (run: ArchonRun) => `resume:${run.id}:${endedAt(run)}`;
 
 const LEASE_HELD = "another instance holds the orchestrator lease";
 
@@ -331,8 +358,9 @@ export class Orchestrator {
       await this.syncItems(runs, archon.runsRead, report);
       await this.syncGates(archon.attention, report);
       this.syncCapacity(report.autonomy.active);
-      if (archon.runsRead) this.syncRunHealth(archon.runs);
-      if (report.autonomy.active) await this.recoverOwnerDiedRuns(runs, report);
+      const attention = archon.attentionRead ? archon.attention : null;
+      if (archon.runsRead) this.syncRunHealth(archon.runs, attention);
+      if (report.autonomy.active) await this.recoverOwnerDiedRuns(runs, attention, report);
       this.syncOutsideLaunches(report.autonomy.active);
       this.syncMandates();
       if (report.autonomy.active) {
@@ -443,6 +471,15 @@ export class Orchestrator {
     } catch (err) {
       const error = (err as Error).message;
       const status = err instanceof ArchonError ? err.status : null;
+      if (isContinuationInFlight(error)) {
+        completeIntent(this.d.db, intentId, "skipped", { error }, this.now());
+        const skipped = `skipped, in flight: run ${target.runId} is already continuing in another process; nothing was started`;
+        audit(this.d.db, actor, `archon.${kind}`, target.runId ?? null, "refused", {
+          ...params,
+          reason: skipped,
+        });
+        return { ok: false, error: skipped, status, contested: true };
+      }
       // A timeout or lost connection leaves the outcome unknown. A launch stays pending so
       // reconciliation can link a run Archon may still have accepted, and nothing relaunches it.
       if (!(status === null && kind === "launch")) {
@@ -579,7 +616,12 @@ export class Orchestrator {
       "launch",
       "launch",
       { itemId: item.id },
-      { workflow, conversationId: conv, adoptRunId: adoptRunId ?? null },
+      {
+        workflow,
+        conversationId: conv,
+        adoptRunId: adoptRunId ?? null,
+        ...(adoptRunId ? { idempotencyKey: `adopt:${adoptRunId}` } : {}),
+      },
       actor,
       () =>
         this.d.archon.launch(workflow, {
@@ -1004,7 +1046,8 @@ export class Orchestrator {
       const stoppedBy = this.d.db
         .query<{ kind: string }, [string]>(
           `SELECT kind FROM action_intents WHERE run_id = ? AND outcome = 'done'
-           AND (kind = 'cancel-for-pause' OR (kind = 'abandon' AND actor_kind = 'orchestrator'))`,
+           AND (kind = 'cancel-for-pause' OR (kind = 'abandon'
+             AND (actor_kind = 'orchestrator' OR json_extract(params, '$.reason') = 'recovery')))`,
         )
         .get(run.id);
       if (stoppedBy) {
@@ -1014,7 +1057,7 @@ export class Orchestrator {
             itemId: item.id,
             reason:
               stoppedBy.kind === "abandon"
-                ? "owner died; run abandoned after a backup, work kept for adopt"
+                ? "run abandoned after a backup for recovery, work kept for adopt"
                 : "paused by operator; run cancelled, work kept for adopt",
           },
           ORCHESTRATOR,
@@ -1044,7 +1087,7 @@ export class Orchestrator {
           "resume",
           "resume",
           { itemId: item.id, runId: run.id },
-          { reason: "publish-step failure" },
+          { reason: "publish-step failure", idempotencyKey: resumeKey(run) },
           ORCHESTRATOR,
           () => this.d.archon.resume(run.id),
         );
@@ -1180,7 +1223,7 @@ export class Orchestrator {
       "resume",
       "resume",
       { itemId: item.id, runId: run.id },
-      { reason: RATE_LIMIT_RESUME, attempt: attempts.length + 1 },
+      { reason: RATE_LIMIT_RESUME, attempt: attempts.length + 1, idempotencyKey: resumeKey(run) },
       ORCHESTRATOR,
       () => this.d.archon.resume(run.id),
     );
@@ -1501,15 +1544,26 @@ export class Orchestrator {
     );
   }
 
-  /** Runs whose owner died or that went silent are offered the documented recovery; only `recoverOwnerDiedRuns` acts, and only when enabled. */
-  private syncRunHealth(runs: ArchonRun[]): void {
-    const staleMs = this.d.config.orchestrator.staleRunAfterMinutes * 60_000;
+  private classify(run: ArchonRun, attention: AttentionItem[] | null): Classification {
+    return classifyRun(run, attention, this.now(), this.d.config.orchestrator.staleRunAfterMinutes);
+  }
+
+  /**
+   * Orphaned runs are offered the documented recovery, and silent ones are named; only
+   * `recoverOwnerDiedRuns` acts, and only when enabled. A waiting run is never either.
+   */
+  private syncRunHealth(runs: ArchonRun[], attention: AttentionItem[] | null): void {
+    const stale = this.d.config.orchestrator.staleRunAfterMinutes;
     const ownerDied = new Set<string>();
-    const stale = new Set<string>();
+    const silent = new Set<string>();
     for (const run of runs) {
       if (run.status !== "running") continue;
-      const evidence: Evidence[] = [{ label: `Archon run ${run.id}`, url: this.runUrl(run.id) }];
-      if (run.owner_observation === "unreachable") {
+      const c = this.classify(run, attention);
+      const evidence: Evidence[] = [
+        { label: `Archon run ${run.id}`, url: this.runUrl(run.id) },
+        { label: `class ${c.class}`, detail: c.evidence.join("; ") },
+      ];
+      if (c.class === "orphaned") {
         const key = `owner-died:${run.id}`;
         ownerDied.add(key);
         raiseDecision(
@@ -1521,7 +1575,7 @@ export class Orchestrator {
             itemId: itemIdFromMessage(run.user_message),
             projectId: run.codebase_id,
             title: `Run ${run.id} (${run.workflow_name}) has no live owner`,
-            why: "Archon reports the run's owner as unreachable; its status stays 'running' until someone acts. Recovery: back up uncommitted work, abandon the run, then adopt it in a new run (Health → Recovery runbook).",
+            why: "Archon reports the run's owner as unreachable; its status stays 'running' until someone acts. Recovery: Recovery → Recover backs up the run completely, abandons it and releases its item, whose next launch adopts the branch (Recovery runbook).",
             evidence,
             dedupeKey: key,
           },
@@ -1529,26 +1583,30 @@ export class Orchestrator {
         );
         continue;
       }
-      const idle = run.last_activity_at ? this.now() - Date.parse(run.last_activity_at) : null;
-      if (idle !== null && idle > staleMs && run.owner_observation !== "reachable") {
-        const key = `stale:${run.id}`;
-        stale.add(key);
-        raiseDecision(
-          this.d.db,
-          {
-            kind: "operator",
-            category: "recovery",
-            runId: run.id,
-            itemId: itemIdFromMessage(run.user_message),
-            projectId: run.codebase_id,
-            title: `Run ${run.id} shows no activity for ${Math.round(idle / 60_000)} min`,
-            why: `Running with no activity beyond ${this.d.config.orchestrator.staleRunAfterMinutes} min and owner state "${run.owner_observation ?? "unknown"}". Inspect it; if the owner is gone, follow the recovery runbook.`,
-            evidence,
-            dedupeKey: key,
-          },
-          this.now(),
-        );
-      }
+      const quiet =
+        c.class === "silent-but-alive" ||
+        (c.class === "unknown" && c.idleMinutes !== null && c.idleMinutes > stale);
+      if (!quiet) continue;
+      const key = `stale:${run.id}`;
+      silent.add(key);
+      raiseDecision(
+        this.d.db,
+        {
+          kind: "operator",
+          category: "recovery",
+          runId: run.id,
+          itemId: itemIdFromMessage(run.user_message),
+          projectId: run.codebase_id,
+          title: `Run ${run.id} shows no activity for ${c.idleMinutes} min`,
+          why:
+            c.class === "silent-but-alive"
+              ? `Running with no activity beyond ${stale} min, but Archon reports its owner alive, as during a long test suite. This is a warning only; Mission Control does not act on it.`
+              : `Running with no activity beyond ${stale} min and owner state "${run.owner_observation ?? "unknown"}". Mission Control does not act while the owner is unknown. Inspect it; if the owner is gone, follow the recovery runbook.`,
+          evidence,
+          dedupeKey: key,
+        },
+        this.now(),
+      );
     }
     resolveByKeyPrefix(
       this.d.db,
@@ -1557,17 +1615,18 @@ export class Orchestrator {
       "run no longer running without an owner",
       this.now(),
     );
-    resolveByKeyPrefix(this.d.db, "stale:", stale, "run active again or finished", this.now());
+    resolveByKeyPrefix(this.d.db, "stale:", silent, "run active again or finished", this.now());
   }
 
   /**
-   * Opt-in (`orchestrator.recovery.autoAdopt`): an active item whose run has had an open
+   * Opt-in (`orchestrator.recovery.autoAdopt`): an active item whose orphaned run has had an open
    * owner-died decision for `ownerDeadMinutes` is backed up and abandoned; `handleTerminal` then
    * releases it and the next launch adopts the run. Each run gets one attempt: a failed backup or
    * abandon is added to the owner-died decision and left to the operator.
    */
   private async recoverOwnerDiedRuns(
     runs: Map<string, ArchonRun>,
+    attention: AttentionItem[] | null,
     report: TickReport,
   ): Promise<void> {
     const { autoAdopt, ownerDeadMinutes } = this.d.config.orchestrator.recovery;
@@ -1580,7 +1639,7 @@ export class Orchestrator {
         return;
       }
       const run = item.currentRunId ? runs.get(item.currentRunId) : undefined;
-      if (run?.status !== "running" || run.owner_observation !== "unreachable") continue;
+      if (!run || this.classify(run, attention).class !== "orphaned") continue;
       const decision = openDecisionByKey(this.d.db, `owner-died:${run.id}`);
       if (!decision || this.now() - Date.parse(decision.at) < ownerDeadMinutes * 60_000) continue;
       const attempted =
@@ -1668,70 +1727,128 @@ export class Orchestrator {
     resolveByKeyPrefix(this.d.db, "foreign-launcher:", keep, gone, this.now());
   }
 
-  /**
-   * Backs up a run's uncommitted work into the data volume before it is cancelled or abandoned.
-   * The checkout is only read, through the stored run's `working_path` under the worktree mount.
-   */
-  private backupBeforeStop(runId: string): StopBackup {
+  private storedRun(runId: string): ArchonRun | null {
     const row = this.d.db
       .query<{ data: string }, [string]>("SELECT data FROM runs WHERE id = ?")
       .get(runId);
-    if (!row) return { ok: false, reason: `run ${runId} is not known to Mission Control` };
-    const run = JSON.parse(row.data) as ArchonRun;
-    const [entry] = checkoutInventory(
-      [
-        {
-          id: run.id,
-          status: run.status,
-          working_path: run.working_path ?? null,
-          owner_observation: run.owner_observation ?? null,
-        },
-      ],
+    return row ? (JSON.parse(row.data) as ArchonRun) : null;
+  }
+
+  /** The attention list as the last tick read it; null when that read failed. */
+  private lastAttention(): AttentionItem[] | null {
+    const s = getSnapshot<AttentionItem[]>(this.d.db, "archon:attention");
+    return s && !s.error ? s.data : null;
+  }
+
+  /**
+   * One entry of the recovery log: an audit entry `recovery.<action>` on the run, with the run's
+   * class, the backup and its manifest hash, and the outcome.
+   */
+  private logRecovery(
+    actor: Actor,
+    action: "recover" | "abandon" | "cancel" | "resume" | "adopt",
+    runId: string,
+    outcome: "ok" | "refused" | "failed",
+    detail: Record<string, unknown>,
+    live?: ArchonRun,
+  ): void {
+    const run = live ?? this.storedRun(runId);
+    const c = run ? this.classify(run, this.lastAttention()) : null;
+    audit(this.d.db, actor, `recovery.${action}`, runId, outcome, {
+      projectId: run?.codebase_id ?? null,
+      class: c?.class ?? "unknown",
+      classEvidence: c?.evidence ?? ["run not known to Mission Control"],
+      ...detail,
+    });
+  }
+
+  /**
+   * Writes the complete backup of a run into the data volume before an intervention: its
+   * uncommitted work, unpushed commits, artifacts and record (`live`, else read from Archon now).
+   * Checkouts and artifacts are only read, through the worktree mount.
+   */
+  private async backupForIntervention(
+    runId: string,
+    opts: { live?: ArchonRun; worktreeOptional?: boolean } = {},
+  ): Promise<StopBackup> {
+    const stored = this.storedRun(runId);
+    if (!stored) return { ok: false, reason: `run ${runId} is not known to Mission Control` };
+    const record =
+      opts.live ??
+      (await this.d.archon.runDetail(runId).then(
+        (d) => d.run,
+        (err: Error) => ({ ...stored, nodes: null, detailError: err.message }),
+      ));
+    const entry = inventoryEntry(
+      {
+        id: runId,
+        status: record.status,
+        working_path: record.working_path ?? stored.working_path ?? null,
+        owner_observation: record.owner_observation ?? null,
+      },
       this.d.config.archon,
     );
-    if (!entry) return { ok: false, reason: `run ${runId} is ${run.status}, not unfinished` };
+    const earlier = latestBackup(this.d.config.dataDir, runId);
     try {
-      const { dir, manifest } = backupUncommittedWork(
+      const backup = backupRun(
         entry,
         this.d.config.dataDir,
+        {
+          record,
+          worktreeOptional: opts.worktreeOptional,
+          repository:
+            earlier?.gitDir && earlier.branch
+              ? { gitDir: earlier.gitDir, branch: earlier.branch }
+              : null,
+        },
         new Date(this.now()),
       );
-      return { ok: true, dir, skipped: manifest.skipped.length };
+      return { ok: true, ...backup };
     } catch (err) {
       return { ok: false, reason: (err as Error).message };
     }
   }
 
   /**
-   * Sends an abandon only after the run's uncommitted work is backed up, and records the backup on
-   * the intent, the audit entry and an autonomous recovery decision. Archon's own UI stays the way
-   * to abandon without a backup.
+   * Sends an abandon only after the run's complete backup, and records the backup on the intent,
+   * the audit entry, the recovery log and an autonomous recovery decision. Archon's own UI stays
+   * the way to abandon without a backup.
    */
   private async abandonAfterBackup(
     target: { itemId: string | null; runId: string },
     params: Record<string, unknown>,
     actor: Actor,
     why: string,
+    live?: ArchonRun,
   ): Promise<
     (Extract<ActResult, { ok: true }> & { backup: string }) | Extract<ActResult, { ok: false }>
   > {
     const runId = target.runId;
     const available = this.availability("abandon");
-    const backup = available.ok ? this.backupBeforeStop(runId) : null;
+    const backup = available.ok ? await this.backupForIntervention(runId, { live }) : null;
     if (!backup?.ok) {
       const reason = backup
         ? `no backup possible: ${backup.reason}; Mission Control abandons only after a backup. Back up by hand and abandon in Archon if you accept the loss`
         : available.reason;
       audit(this.d.db, actor, "archon.abandon", runId, "refused", { ...params, reason });
+      this.logRecovery(actor, "abandon", runId, "refused", { ...params, reason }, live);
       return { ok: false, error: reason, status: null };
     }
     const r = await this.act(
       "abandon",
       "abandon",
       target,
-      { ...params, backup: backup.dir, backupSkipped: backup.skipped },
+      { ...params, ...backupDetail(backup), idempotencyKey: `abandon:${runId}` },
       actor,
       () => this.d.archon.abandon(runId),
+    );
+    this.logRecovery(
+      actor,
+      "abandon",
+      runId,
+      r.ok ? "ok" : r.contested ? "refused" : "failed",
+      { ...params, ...backupDetail(backup), ...(r.ok ? {} : { error: r.error }) },
+      live,
     );
     if (!r.ok) return r;
     raiseDecision(
@@ -1747,7 +1864,7 @@ export class Orchestrator {
               "SELECT codebase_id FROM runs WHERE id = ?",
             )
             .get(runId)?.codebase_id ?? null,
-        title: `Abandoned run ${runId} after backing up its uncommitted work`,
+        title: `Abandoned run ${runId} after backing it up`,
         why,
         evidence: [
           { label: `Archon run ${runId}`, url: this.runUrl(runId) },
@@ -1759,21 +1876,160 @@ export class Orchestrator {
     return { ...r, backup: describeBackup(backup) };
   }
 
-  /** A cancel never waits on a backup: it records the backup or why there is none, and goes ahead. */
-  private backupForCancel(runId: string): {
-    params: { backup: string; backupSkipped?: number };
-    text: string;
-  } {
-    const backup = this.backupBeforeStop(runId);
-    return backup.ok
-      ? {
-          params: { backup: backup.dir, backupSkipped: backup.skipped },
-          text: `backed up to ${describeBackup(backup)}`,
-        }
-      : {
-          params: { backup: `no backup: ${backup.reason}` },
-          text: `not backed up: ${backup.reason}`,
-        };
+  /**
+   * A cancel never waits on a backup: it records the backup or why there is none, and goes ahead.
+   * Returns the cancel's result and how the backup went, for the operator's message.
+   */
+  private async cancelAfterBackup(
+    itemId: string,
+    runId: string,
+    params: Record<string, unknown>,
+    actor: Actor,
+  ): Promise<{ r: ActResult; backup: string }> {
+    const backup = await this.backupForIntervention(runId);
+    const detail = { ...params, ...backupDetail(backup) };
+    const r = await this.act("cancel-for-pause", "cancel", { itemId, runId }, detail, actor, () =>
+      this.d.archon.cancel(runId),
+    );
+    this.logRecovery(actor, "cancel", runId, r.ok ? "ok" : "failed", {
+      ...detail,
+      ...(r.ok ? {} : { error: r.error }),
+    });
+    return {
+      r,
+      backup: backup.ok
+        ? `backed up to ${describeBackup(backup)}`
+        : `not backed up: ${backup.reason}`,
+    };
+  }
+
+  /** An item waiting on its failed run's decision is running again once Archon accepted a resume. */
+  private relinkResumed(itemId: string | null, runId: string, actor: Actor): void {
+    if (!itemId) return;
+    const item = this.d.queue.item(itemId);
+    if (item.state === "needs_decision" && item.currentRunId === runId)
+      this.d.queue.lifecycle(
+        { type: "started", itemId, runId, conversationId: item.conversationId ?? "" },
+        actor,
+      );
+  }
+
+  /**
+   * The controlled continuation of an orphaned, failed or cancelled run. Archon is read again
+   * first; a run that waits, whose owner is alive or unknown, or that has an intent in flight is
+   * left alone. The complete backup comes before the resume, the abandon that precedes an adopt,
+   * or the requeue whose launch adopts. Resumes go through Archon's API, so Archon continues the
+   * run detached from this process, and never with `--force`.
+   */
+  private async recover(runId: string, actor: Actor): Promise<string> {
+    let run: RunDetail["run"];
+    let attention: AttentionItem[];
+    try {
+      [run, attention] = await Promise.all([
+        this.d.archon.runDetail(runId).then((d) => d.run),
+        this.d.archon.attention().then((a) => a.items),
+      ]);
+    } catch (err) {
+      const reason = `Archon could not be read, so a live owner or a continuation in flight cannot be ruled out: ${(err as Error).message}`;
+      this.logRecovery(actor, "recover", runId, "refused", { reason });
+      throw new ActionError(reason);
+    }
+    const c = this.classify(run, attention);
+    const refuse = (reason: string, detail: Record<string, unknown> = {}): never => {
+      this.logRecovery(actor, "recover", runId, "refused", { reason, ...detail }, run);
+      throw new ActionError(reason);
+    };
+    if (c.class !== "orphaned" && !(c.class === "ended" && run.status !== "completed"))
+      refuse(
+        `run ${runId} is ${c.class === "ended" ? "completed" : c.class} (${c.evidence.join("; ")}); only an orphaned, failed or cancelled run is recovered`,
+      );
+    const inFlight = openIntents(this.d.db).find(
+      (i) => i.runId === runId || i.params.adoptRunId === runId,
+    );
+    if (inFlight)
+      refuse(
+        `skipped, in flight: intent ${inFlight.id} (${inFlight.kind}) on run ${runId} has no outcome yet`,
+      );
+    const entry = inventoryEntry(
+      {
+        id: runId,
+        status: run.status,
+        working_path: run.working_path ?? null,
+        owner_observation: run.owner_observation ?? null,
+      },
+      this.d.config.archon,
+    );
+    const check: ResumeCheck = resumeCheck({
+      status: run.status,
+      nodes: run.nodes,
+      ...checkoutFacts(entry, latestBackup(this.d.config.dataDir, runId)),
+    });
+    const decided = { verdict: check.verdict, reasons: check.reasons };
+    if (check.verdict === "manual")
+      refuse(`run ${runId} needs a manual recovery: ${check.reasons.join("; ")}`, decided);
+    const itemId =
+      this.d.db
+        .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
+        .get(runId)?.item_id ?? null;
+
+    if (check.verdict === "adopt" && run.status === "running") {
+      if (!itemId)
+        refuse(
+          `run ${runId} belongs to no Mission Control item, so no launch would adopt it; adopt it in Archon`,
+          decided,
+        );
+      const r = await this.abandonAfterBackup(
+        { itemId, runId },
+        { reason: "recovery", ...decided },
+        actor,
+        `${actor.name} recovered the orphaned run: it was backed up completely and abandoned. Once Archon reports it cancelled, its item is released and the next launch adopts its branch.`,
+        run,
+      );
+      if (!r.ok) throw new ActionError(r.error);
+      return `run ${runId} backed up to ${r.backup} and abandoned; its item is released once Archon reports it cancelled, and the next launch adopts its branch`;
+    }
+
+    const backup = await this.backupForIntervention(runId, {
+      live: run,
+      worktreeOptional: check.verdict === "adopt",
+    });
+    const action = check.verdict === "resumable" ? "resume" : "adopt";
+    if (!backup.ok) {
+      const reason = `no backup possible: ${backup.reason}; Mission Control recovers a run only after a complete backup`;
+      this.logRecovery(actor, action, runId, "refused", { reason, ...decided }, run);
+      throw new ActionError(reason);
+    }
+    const detail = { ...decided, ...backupDetail(backup) };
+    if (check.verdict === "resumable") {
+      const r = await this.act(
+        "resume",
+        "resume",
+        { itemId, runId },
+        { reason: "recovery", idempotencyKey: resumeKey(run), ...detail },
+        actor,
+        () => this.d.archon.resume(runId),
+      );
+      this.logRecovery(
+        actor,
+        "resume",
+        runId,
+        r.ok ? "ok" : r.contested ? "refused" : "failed",
+        { ...detail, ...(r.ok ? {} : { error: r.error }) },
+        run,
+      );
+      if (!r.ok) throw new ActionError(r.error);
+      this.relinkResumed(itemId, runId, actor);
+      return `resume sent for run ${runId} after a complete backup to ${describeBackup(backup)}; Archon continues it detached and skips its completed nodes`;
+    }
+    const item = itemId ? this.d.queue.item(itemId) : null;
+    if (item?.state !== "needs_decision" || item.currentRunId !== runId) {
+      const reason = `no item waits on run ${runId}, so no launch would adopt it; the backup is at ${describeBackup(backup)}`;
+      this.logRecovery(actor, "adopt", runId, "refused", { reason, ...detail }, run);
+      throw new ActionError(reason);
+    }
+    this.d.queue.apply({ type: "requeue", itemId: item.id }, actor);
+    this.logRecovery(actor, "adopt", runId, "ok", detail, run);
+    return `requeued ${item.id} after a complete backup to ${describeBackup(backup)}; its next launch adopts run ${runId}`;
   }
 
   // ---- Operator actions -----------------------------------------------------------------
@@ -1814,15 +2070,7 @@ export class Orchestrator {
         );
         if (item.state !== "active" || !item.currentRunId) return "paused";
         const runId = item.currentRunId;
-        const backup = this.backupForCancel(runId);
-        const r = await this.act(
-          "cancel-for-pause",
-          "cancel",
-          { itemId: item.id, runId },
-          backup.params,
-          actor,
-          () => this.d.archon.cancel(runId),
-        );
+        const { r, backup } = await this.cancelAfterBackup(item.id, runId, {}, actor);
         if (!r.ok) {
           throw new ActionError(
             r.status === 409
@@ -1830,8 +2078,11 @@ export class Orchestrator {
               : r.error,
           );
         }
-        return `paused ${item.id}; run ${runId} cancelled, its worktree and branch stay for the next launch to adopt; uncommitted work ${backup.text}`;
+        return `paused ${item.id}; run ${runId} cancelled, its worktree and branch stay for the next launch to adopt; ${backup}`;
       }
+      case "recover":
+        if (!action.confirm) throw new ActionError("recovering a run must be confirmed");
+        return this.recover(action.runId, actor);
       case "resume":
       case "abandon":
       case "approve":
@@ -1865,16 +2116,13 @@ export class Orchestrator {
             { type: "pause", itemId: item.id, paused: true, confirmRunning: true },
             actor,
           );
-          const backup = this.backupForCancel(runId);
-          const r = await this.act(
-            "cancel-for-pause",
-            "cancel",
-            { itemId: item.id, runId },
-            { reason: "emergency stop", ...backup.params },
+          const { r, backup } = await this.cancelAfterBackup(
+            item.id,
+            runId,
+            { reason: "emergency stop" },
             actor,
-            () => this.d.archon.cancel(runId),
           );
-          results.push(`${runId}: ${r.ok ? "cancelled" : r.error} (${backup.text})`);
+          results.push(`${runId}: ${r.ok ? "cancelled" : r.error} (${backup})`);
         }
         return results.length ? results.join("; ") : "no Mission Control runs were active";
       }
@@ -1882,7 +2130,7 @@ export class Orchestrator {
   }
 
   private async runAction(
-    action: Extract<OperatorAction, { runId: string }>,
+    action: Exclude<Extract<OperatorAction, { runId: string }>, { type: "recover" }>,
     actor: Actor,
   ): Promise<string> {
     const itemId =
@@ -1892,35 +2140,29 @@ export class Orchestrator {
     const target = { runId: action.runId, itemId };
     let r: ActResult;
     switch (action.type) {
-      case "resume":
-        r = await this.act("resume", "resume", target, {}, actor, () =>
-          this.d.archon.resume(action.runId),
+      case "resume": {
+        const stored = this.storedRun(action.runId);
+        r = await this.act(
+          "resume",
+          "resume",
+          target,
+          stored ? { idempotencyKey: resumeKey(stored) } : {},
+          actor,
+          () => this.d.archon.resume(action.runId),
         );
-        if (r.ok && itemId) {
-          const item = this.d.queue.item(itemId);
-          if (item.state === "needs_decision" && item.currentRunId === action.runId) {
-            this.d.queue.lifecycle(
-              {
-                type: "started",
-                itemId,
-                runId: action.runId,
-                conversationId: item.conversationId ?? "",
-              },
-              actor,
-            );
-          }
-        }
+        if (r.ok) this.relinkResumed(itemId, action.runId, actor);
         break;
+      }
       case "abandon": {
         if (!action.confirm) throw new ActionError("abandoning a run must be confirmed");
         const abandoned = await this.abandonAfterBackup(
           target,
           {},
           actor,
-          `${actor.name} abandoned the run after Mission Control backed up its uncommitted work. Its worktree and branch stay in Archon; requeue the item to adopt them.`,
+          `${actor.name} abandoned the run after Mission Control backed it up. Its branch stays in Archon; requeue the item to adopt it.`,
         );
         if (abandoned.ok)
-          return `abandon sent for run ${action.runId}; uncommitted work backed up to ${abandoned.backup}`;
+          return `abandon sent for run ${action.runId}; backed up to ${abandoned.backup}`;
         r = abandoned;
         break;
       }

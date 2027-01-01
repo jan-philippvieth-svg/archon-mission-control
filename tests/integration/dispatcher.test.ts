@@ -586,6 +586,7 @@ describe("GitHub rate limit", () => {
       node: "review__publish",
       error: "gh: HTTP 403: API rate limit exceeded for user",
     });
+    const failedAt = run.completed_at;
     const resumes = () => h.archonPosts().filter((p) => p.path.endsWith("/resume"));
 
     h.advance(10_000);
@@ -605,6 +606,7 @@ describe("GitHub rate limit", () => {
     expect(intents(h.app.db, { runId: run.id }).find((i) => i.kind === "resume")?.params).toEqual({
       reason: "GitHub rate limit",
       attempt: 1,
+      idempotencyKey: `resume:${run.id}:${failedAt}`,
     });
 
     h.advance(30_000);

@@ -12,6 +12,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join } from "node:path";
+import { ArchonError } from "../../src/archon/client.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { intents } from "../../src/orchestrator/intents.ts";
 import { readState, setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
@@ -359,8 +360,11 @@ describe("backup before abandon and cancel", () => {
     const dir = String(intent?.params.backup);
     expect(dir).toStartWith(join(data, "recovery", run.id));
     expect(existsSync(join(dir, "manifest.json"))).toBe(true);
-    const shown = `${dir} (uncommitted.patch, untracked/, manifest.json; 1 untracked files not copied, listed in manifest.json)`;
-    expect(result).toBe(`abandon sent for run ${run.id}; uncommitted work backed up to ${shown}`);
+    const hash = createHash("sha256")
+      .update(readFileSync(join(dir, "manifest.json")))
+      .digest("hex");
+    const shown = `${dir} (manifest.json sha256 ${hash}; 1 files not copied, listed in manifest.json)`;
+    expect(result).toBe(`abandon sent for run ${run.id}; backed up to ${shown}`);
     const abandon = recentAudit(h.app.db).find(
       (e) => e.action === "archon.abandon" && e.outcome === "ok",
     );
@@ -396,7 +400,7 @@ describe("backup before abandon and cancel", () => {
       { type: "pauseRunning", itemId, confirm: true },
       operator,
     );
-    expect(result).toContain(`uncommitted work backed up to ${join(data, "recovery", run.id)}`);
+    expect(result).toContain(`backed up to ${join(data, "recovery", run.id)}`);
     expect(h.archonPosts().at(-1)?.path).toBe(`/api/workflows/runs/${run.id}/cancel`);
   });
 });
@@ -445,9 +449,11 @@ describe("an orphaned run with unpushed work (the 2026-12-31 loss)", () => {
       "untracked/notes/new.txt",
     ]);
     for (const f of manifest.files) {
-      expect(createHash("sha256").update(readFileSync(join(dir, f.path))).digest("hex")).toBe(
-        f.sha256,
-      );
+      expect(
+        createHash("sha256")
+          .update(readFileSync(join(dir, f.path)))
+          .digest("hex"),
+      ).toBe(f.sha256);
       expect(statSync(join(dir, f.path)).mode & 0o777, f.path).toBe(0o600);
     }
     for (const d of [join(data, "recovery"), dir, join(dir, "untracked"), join(dir, "artifacts")])
@@ -471,6 +477,259 @@ describe("an orphaned run with unpushed work (the 2026-12-31 loss)", () => {
         operator,
       ),
     ).rejects.toThrow(/Mission Control abandons only after a backup/);
+    expect(abandonPosts(h)).toEqual([]);
+  });
+});
+
+const recoveryLog = (h: Harness) =>
+  recentAudit(h.app.db, 200, { prefix: "recovery." }).map((e) => ({
+    action: e.action,
+    target: e.target,
+    outcome: e.outcome,
+    actorKind: e.actor_kind,
+    detail: JSON.parse(e.detail) as Record<string, unknown>,
+  }));
+
+/** A run whose foreground continuation was killed: Archon marks it failed, its worktree stays. */
+async function killedContinuation(h: Harness, workspaces: string) {
+  const { itemId, run } = await launched(h);
+  const { worktree } = linkedWorktree(workspaces);
+  run.working_path = worktree;
+  run.status = "failed";
+  run.outcome = "failed";
+  run.owner_observation = null;
+  run.completed_at = new Date(h.now()).toISOString();
+  run.nodes = [
+    { node_id: "plan", state: "completed" },
+    { node_id: "implement", state: "failed", error: "continuation process killed" },
+  ];
+  await h.app.orchestrator.tick();
+  expect(h.app.queue.item(itemId).state).toBe("needs_decision");
+  return { itemId, run, worktree };
+}
+
+const resumePosts = (h: Harness) => h.archonPosts().filter((p) => p.path.endsWith("/resume"));
+
+describe("run classes and the controlled recovery", () => {
+  test("a paused run with an open attention item is waiting: no owner-died decision, no backup, no abandon, and Recover refuses it", async () => {
+    const { config, data, workspaces } = recoveryConfig(true);
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.status = "paused";
+    run.owner_observation = "unreachable";
+    const { run: limited } = await launched(h);
+    limited.owner_observation = "unreachable";
+    h.archon.usageLimits.push({ runId: limited.id, workflow: limited.workflow_name });
+    for (let i = 0; i < 3; i++) {
+      await h.app.orchestrator.tick();
+      h.advance(20 * 60_000);
+    }
+    expect(ownerDied(h, run.id)).toBeUndefined();
+    expect(ownerDied(h, limited.id)).toBeUndefined();
+    expect(abandonPosts(h)).toEqual([]);
+    expect(existsSync(join(data, "recovery"))).toBe(false);
+
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(
+      `run ${run.id} is waiting (status paused; attention item awaiting_response at plan); only an orphaned, failed or cancelled run is recovered`,
+    );
+    expect(h.archonPosts().filter((p) => p.path.includes(run.id))).toEqual([]);
+    expect(recoveryLog(h)[0]).toMatchObject({
+      action: "recovery.recover",
+      target: run.id,
+      outcome: "refused",
+      actorKind: "operator",
+      detail: { class: "waiting" },
+    });
+  });
+
+  test("a long-running run with a live owner and old activity is silent-but-alive: a warning, never an owner-died recovery", async () => {
+    const { config, data } = recoveryConfig(true);
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.owner_observation = "reachable";
+    run.last_activity_at = new Date(h.now()).toISOString();
+    h.advance(3 * 60 * 60_000);
+    await h.app.orchestrator.tick();
+    h.advance(20 * 60_000);
+    await h.app.orchestrator.tick();
+
+    const warning = listDecisions(h.app.db).find(
+      (d) => d.category === "recovery" && d.runId === run.id,
+    );
+    expect(warning?.why).toContain("This is a warning only; Mission Control does not act on it.");
+    expect(warning?.evidence.find((e) => e.label === "class silent-but-alive")).toBeDefined();
+    expect(ownerDied(h, run.id)).toBeUndefined();
+    expect(abandonPosts(h)).toEqual([]);
+    expect(existsSync(join(data, "recovery"))).toBe(false);
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(`run ${run.id} is silent-but-alive`);
+  });
+
+  test("a killed foreground continuation is resumable: Recover backs it up completely, then resumes it once", async () => {
+    const { config, data, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { itemId, run } = await killedContinuation(h, workspaces);
+
+    const result = await h.app.orchestrator.operatorAction(
+      { type: "recover", runId: run.id, confirm: true },
+      operator,
+    );
+    expect(result).toStartWith(
+      `resume sent for run ${run.id} after a complete backup to ${join(data, "recovery", run.id)}`,
+    );
+    expect(resumePosts(h).map((p) => p.path)).toEqual([`/api/workflows/runs/${run.id}/resume`]);
+    expect(h.app.queue.item(itemId)).toMatchObject({ state: "active", currentRunId: run.id });
+    const [entry] = recoveryLog(h);
+    expect(entry).toMatchObject({
+      action: "recovery.resume",
+      target: run.id,
+      outcome: "ok",
+      actorKind: "operator",
+      detail: {
+        class: "ended",
+        verdict: "resumable",
+        reasons: expect.arrayContaining(["resume skips the completed nodes plan"]),
+      },
+    });
+    const dir = String(entry?.detail.backup);
+    expect(entry?.detail.manifestSha256).toBe(
+      createHash("sha256")
+        .update(readFileSync(join(dir, "manifest.json")))
+        .digest("hex"),
+    );
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8"))).toMatchObject({
+      status: "failed",
+      nodes: [
+        { node_id: "plan", state: "completed" },
+        { node_id: "implement", state: "failed" },
+      ],
+    });
+  });
+
+  test("a second resume of the same failure, by the operator or a retried tick, sends nothing", async () => {
+    const { config, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { run } = await killedContinuation(h, workspaces);
+    const failedAt = run.completed_at;
+    await h.app.orchestrator.operatorAction(
+      { type: "recover", runId: run.id, confirm: true },
+      operator,
+    );
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "resume", runId: run.id }, operator),
+    ).rejects.toThrow(`resume:${run.id}:${failedAt} is already done`);
+    expect(resumePosts(h)).toHaveLength(1);
+  });
+
+  test("Archon's 'already continuing in another process' is recorded as skipped, in flight, not as a failure", async () => {
+    const { config, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { itemId, run } = await killedContinuation(h, workspaces);
+    h.app.archon.resume = () =>
+      Promise.reject(
+        new ArchonError(
+          `POST /api/workflows/runs/${run.id}/resume → 409: Workflow run is already continuing in another process`,
+          409,
+          `/api/workflows/runs/${run.id}/resume`,
+        ),
+      );
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(
+      `skipped, in flight: run ${run.id} is already continuing in another process; nothing was started`,
+    );
+    expect(intents(h.app.db, { runId: run.id }).find((i) => i.kind === "resume")?.outcome).toBe(
+      "skipped",
+    );
+    expect(recoveryLog(h)[0]).toMatchObject({ action: "recovery.resume", outcome: "refused" });
+    expect(h.app.queue.item(itemId).state).toBe("needs_decision");
+  });
+
+  test("a recovery tick and a concurrent operator Recover abandon an orphaned run once, and a retried tick does not again", async () => {
+    const { config, workspaces } = recoveryConfig(true);
+    const h = harness({ config });
+    const { itemId, run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    h.advance(16 * 60_000);
+
+    const [, recovered] = await Promise.allSettled([
+      h.app.orchestrator.tick(),
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ]);
+    await h.app.orchestrator.tick();
+    expect(abandonPosts(h)).toHaveLength(1);
+    if (recovered.status === "rejected")
+      expect(String(recovered.reason)).toMatch(/in flight|already done|is ended|abandon:/);
+
+    await h.app.orchestrator.tick();
+    expect(runPosts(h).at(-1)?.body).toMatchObject({ adopt_run_id: run.id });
+    expect(h.app.queue.item(itemId).state).toBe("active");
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow();
+    expect(
+      runPosts(h).filter((p) => (p.body as { adopt_run_id?: string }).adopt_run_id),
+    ).toHaveLength(1);
+  });
+
+  test("an orphaned run of an item: Recover backs it up, abandons it, and the item's next launch adopts it", async () => {
+    const { config, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { itemId, run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    const result = await h.app.orchestrator.operatorAction(
+      { type: "recover", runId: run.id, confirm: true },
+      operator,
+    );
+    expect(result).toContain("abandoned; its item is released once Archon reports it cancelled");
+    expect(recoveryLog(h)[0]).toMatchObject({
+      action: "recovery.abandon",
+      outcome: "ok",
+      detail: { class: "orphaned", verdict: "adopt", reason: "recovery" },
+    });
+    await h.app.orchestrator.tick();
+    expect(runPosts(h).at(-1)?.body).toMatchObject({ adopt_run_id: run.id });
+    expect(h.app.queue.item(itemId).state).toBe("active");
+  });
+
+  test("an orphaned run whose checkout Mission Control cannot read needs a manual recovery", async () => {
+    const { config } = recoveryConfig();
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.working_path = "/elsewhere/worktrees/task";
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(
+      `run ${run.id} needs a manual recovery: status running; worktree unreadable; branch unknown; Mission Control cannot read the checkout; inspect it on the Archon host`,
+    );
     expect(abandonPosts(h)).toEqual([]);
   });
 });

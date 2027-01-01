@@ -24,7 +24,7 @@ import { LedgerError, recordConfirmation } from "../ci/ledger.ts";
 import { sampleHistory } from "../health/monitor.ts";
 import {
   backupArchonDatabase,
-  backupUncommittedWork,
+  backupRun,
   checkoutInventory,
   type RecoveryRun,
   verifyAfterRestart,
@@ -159,6 +159,7 @@ const operatorActionSchema: z.ZodType<OperatorAction> = z.discriminatedUnion("ty
   z.object({ type: z.literal("pauseRunning"), itemId: z.string().min(1), confirm: z.boolean() }),
   z.object({ type: z.literal("resume"), runId: z.string().min(1) }),
   z.object({ type: z.literal("abandon"), runId: z.string().min(1), confirm: z.boolean() }),
+  z.object({ type: z.literal("recover"), runId: z.string().min(1), confirm: z.boolean() }),
   z.object({
     type: z.literal("approve"),
     runId: z.string().min(1),
@@ -768,7 +769,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
   });
 
   action("/actions/runbook/patch", (c, form, model) => {
-    if (!flag(form.confirm)) throw new ActionError("the patch backup must be confirmed");
+    if (!flag(form.confirm)) throw new ActionError("the backup must be confirmed");
     requireRun(model, form.runId);
     const entry = checkoutInventory(recoveryRuns(model), config.archon).find(
       (e) => e.runId === form.runId,
@@ -776,14 +777,19 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     if (!entry) throw new ActionError(`run ${form.runId} has no unfinished checkout`);
     const actor = operatorActor(c.get("user"));
     try {
-      const { dir, manifest } = backupUncommittedWork(entry, config.dataDir, new Date(app.clock()));
+      const { dir, manifest, manifestSha256 } = backupRun(
+        entry,
+        config.dataDir,
+        { record: model.storedRun(entry.runId)?.run },
+        new Date(app.clock()),
+      );
       audit(db, actor, "runbook.patch-backup", entry.runId, "ok", {
         dir,
-        patchBytes: manifest.patch.bytes,
-        copied: manifest.copied.length,
+        manifestSha256,
+        files: manifest.files.length,
         skipped: manifest.skipped.length,
       });
-      return `patch backup of ${entry.runId} written to ${dir} (${manifest.patch.bytes} bytes of diff, ${manifest.copied.length} untracked files copied, ${manifest.skipped.length} skipped; see manifest.json)`;
+      return `backup of ${entry.runId} written to ${dir} (${manifest.files.length} files, ${manifest.skipped.length} skipped; manifest.json sha256 ${manifestSha256})`;
     } catch (err) {
       audit(db, actor, "runbook.patch-backup", entry.runId, "failed", { error: message(err) });
       throw err;

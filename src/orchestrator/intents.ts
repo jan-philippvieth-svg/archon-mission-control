@@ -14,7 +14,9 @@ export type IntentKind =
   | "approve"
   | "reject"
   | "answer";
-export type IntentOutcome = "pending" | "accepted" | "done" | "failed" | "lost" | "unknown";
+/** `skipped`: Archon answered that the run already continues in another process; nothing was started. */
+export type IntentOutcome =
+  "pending" | "accepted" | "done" | "failed" | "lost" | "unknown" | "skipped";
 
 export interface Intent {
   id: string;
@@ -58,12 +60,17 @@ const toIntent = (r: Row): Intent => ({
   result: json(r.result, {}),
 });
 
-/** Refuses a launch while another launch of the same item is open or has already started it. */
+/**
+ * Refuses a launch while another launch of the same item is open or has already started it, and
+ * an action whose idempotency key an open or completed intent already holds.
+ */
 export class IntentConflict extends Error {}
 
 /**
- * A launch is claimed in one immediate transaction, so two processes sharing a database cannot
- * both record a launch of the same item.
+ * A launch and an action carrying `params.idempotencyKey` are claimed in one immediate
+ * transaction, so two processes sharing a database cannot both record them. A key is free again
+ * only once its intent failed, was skipped or its launch was lost: then nothing was started. An
+ * `unknown` outcome may have reached Archon, so it keeps the key.
  */
 export function beginIntent(
   db: Db,
@@ -89,19 +96,34 @@ export function beginIntent(
         JSON.stringify(params),
         new Date(now).toISOString(),
       );
-  if (kind !== "launch" || !target.itemId) {
+  const itemId = kind === "launch" ? target.itemId : null;
+  const key = typeof params.idempotencyKey === "string" ? params.idempotencyKey : null;
+  if (!itemId && !key) {
     insert();
     return id;
   }
-  const itemId = target.itemId;
   db.transaction(() => {
-    const claimed = db
-      .query<{ id: string }, [string, string]>(
-        `SELECT id FROM action_intents WHERE kind = 'launch' AND item_id = ? AND outcome IN ('pending', 'accepted')
-         UNION ALL SELECT id FROM work_items WHERE id = ? AND state != 'queued'`,
-      )
-      .get(itemId, itemId);
+    const claimed =
+      itemId &&
+      db
+        .query<{ id: string }, [string, string]>(
+          `SELECT id FROM action_intents WHERE kind = 'launch' AND item_id = ? AND outcome IN ('pending', 'accepted')
+           UNION ALL SELECT id FROM work_items WHERE id = ? AND state != 'queued'`,
+        )
+        .get(itemId, itemId);
     if (claimed) throw new IntentConflict("another launch of this item is in progress");
+    const holder =
+      key &&
+      db
+        .query<{ id: string; outcome: string }, [string]>(
+          `SELECT id, outcome FROM action_intents
+           WHERE json_extract(params, '$.idempotencyKey') = ? AND outcome NOT IN ('failed', 'skipped', 'lost')`,
+        )
+        .get(key);
+    if (holder)
+      throw new IntentConflict(
+        `${key} is already ${holder.outcome === "pending" || holder.outcome === "accepted" ? "in flight" : "done"} (intent ${holder.id}); nothing was sent again`,
+      );
     insert();
   }).immediate();
   return id;
