@@ -671,6 +671,35 @@ describe("GitHub rate limit", () => {
   });
 });
 
+describe("failure decisions", () => {
+  test("a resumed run that fails again raises a new failure decision after the first was resolved", async () => {
+    const h = dispatcher();
+    const id = createItem(h, "Fails twice");
+    continuous(h);
+    await h.app.orchestrator.tick();
+    const run = runOf(h, id);
+    await finish(h, run.id, { node: "implement", error: "synthetic failure" });
+    await h.app.orchestrator.tick();
+    const [first] = open(h, "failure:");
+    if (!first) throw new Error("no failure decision");
+
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: first.id, note: "resuming" },
+      operator,
+    );
+    await h.app.orchestrator.operatorAction({ type: "resume", runId: run.id }, operator);
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    await finish(h, run.id, { node: "implement", error: "synthetic failure" });
+    await h.app.orchestrator.tick();
+
+    const reopened = open(h, "failure:");
+    expect(reopened).toHaveLength(1);
+    expect(reopened[0]?.id).not.toBe(first.id);
+    expect(h.app.queue.item(id).state).toBe("needs_decision");
+  });
+});
+
 describe("publish recovery and status reports", () => {
   test("a push refused for the workflow scope is never resumed; the decision names the recovery steps", async () => {
     const h = dispatcher();
