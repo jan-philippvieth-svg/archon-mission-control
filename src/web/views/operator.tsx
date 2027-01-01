@@ -2,6 +2,7 @@ import type { Child } from "hono/jsx";
 import { REQUIRED_OPERATIONS } from "../../archon/compat.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import { readState } from "../../orchestrator/state.ts";
+import { recentAudit } from "../../store/audit.ts";
 import { atLeast } from "../auth.ts";
 import { activeModeLabel, autonomySummary } from "../data.ts";
 import { archonRunUrl } from "./dashboard.tsx";
@@ -23,6 +24,9 @@ function ModeForms(props: { ctx: PageContext }) {
   const config = ctx.model.app.config;
   const s = readState(ctx.model.app.db);
   const summary = autonomySummary(ctx.model);
+  const stop = s.emergencyStop
+    ? recentAudit(ctx.model.app.db, 1, { prefix: "emergency-stop.engage" })[0]
+    : undefined;
   const allowed = config.autonomy.allowedModes;
   const notOffered = (
     [
@@ -37,10 +41,18 @@ function ModeForms(props: { ctx: PageContext }) {
     <>
       <p>
         <Pill text={summary.label} tone={summary.tone} />{" "}
-        {s.modeSetBy && (
-          <span class="muted">
-            set by {s.modeSetBy} <When at={s.modeSetAt} />
-          </span>
+        {s.emergencyStop ? (
+          stop && (
+            <span class="muted">
+              set by {stop.actor} <When at={stop.at} />
+            </span>
+          )
+        ) : (
+          s.modeSetBy && (
+            <span class="muted">
+              set by {s.modeSetBy} <When at={s.modeSetAt} />
+            </span>
+          )
         )}
       </p>
       {summary.pausedBy && <p class="muted">Paused: {summary.pausedBy}</p>}
