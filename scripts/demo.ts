@@ -64,8 +64,15 @@ function simulatedSample(at: number): HostSample {
       current: Math.round(820 + 160 * wave),
       max: 8192,
       source: "simulated (synthetic demo)",
+      scope: "archon-cgroup",
+    },
+    hostTasks: {
+      current: Math.round(1900 + 300 * wave),
+      max: 4_194_304,
+      source: "simulated (synthetic demo)",
     },
     processes: {
+      scope: "host",
       total: Math.round(140 + 20 * wave),
       zombies,
       zombieGroups: zombies
@@ -79,8 +86,9 @@ function simulatedSample(at: number): HostSample {
       limitMiB: 16384,
       availableMiB: Math.round(11184 - 900 * wave),
       source: "simulated (synthetic demo)",
+      scope: "host",
     },
-    cpu: { cores: 8, load1: Math.round((2.1 + wave) * 100) / 100 },
+    cpu: { cores: 8, coresScope: "host", load1: Math.round((2.1 + wave) * 100) / 100 },
     disks: [{ path: "/var/lib/archon-mission-control", freeMiB: 61_440, totalMiB: 102_400 }],
     errors: [],
   };

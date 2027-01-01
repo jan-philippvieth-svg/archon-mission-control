@@ -264,6 +264,7 @@ export const configSchema = z.object({
     .object({
       procRoot: z.string().default("/proc"),
       cgroupRoot: z.string().default("/sys/fs/cgroup"),
+      cgroupPath: z.string().min(1).optional(),
       intervalSeconds: z.number().int().min(1).default(15),
       minPidHeadroomRatio: z.number().min(0).max(1).default(0.2),
       minPidHeadroomAbsolute: z.number().int().min(0).default(500),

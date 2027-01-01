@@ -1,4 +1,4 @@
-import type { HostSample } from "../../health/reader.ts";
+import { type HostSample, SCOPE_LABELS } from "../../health/reader.ts";
 import {
   type InventoryEntry,
   restartInstructions,
@@ -11,6 +11,7 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
   const { ctx, history } = props;
   const h = ctx.model.app.health();
   const operator = atLeast(ctx.user, "operator");
+  const scope = h ? SCOPE_LABELS[h.sample.tasks.scope] : "";
   const points = (pick: (s: HostSample) => number | null) =>
     history.map((s) => ({ x: Date.parse(s.at), y: pick(s) }));
   return (
@@ -22,13 +23,13 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
           <Card title="Processes and PIDs">
             <dl class="stats">
               <div>
-                <dt>tasks (cgroup pids.current)</dt>
+                <dt>tasks ({scope} pids.current)</dt>
                 <dd>
                   <Num v={h.sample.tasks.current} />
                 </dd>
               </div>
               <div>
-                <dt>limit (pids.max)</dt>
+                <dt>limit ({scope} pids.max)</dt>
                 <dd>
                   <Num v={h.sample.tasks.max} />
                 </dd>
@@ -49,11 +50,17 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
                 </dd>
               </div>
               <div>
-                <dt>processes</dt>
+                <dt>host threads / kernel limit</dt>
+                <dd>
+                  <Num v={h.sample.hostTasks.current} /> / <Num v={h.sample.hostTasks.max} />
+                </dd>
+              </div>
+              <div>
+                <dt>processes ({SCOPE_LABELS[h.sample.processes.scope]})</dt>
                 <dd>{h.sample.processes.total}</dd>
               </div>
               <div>
-                <dt>zombies</dt>
+                <dt>zombies ({SCOPE_LABELS[h.sample.processes.scope]})</dt>
                 <dd>{h.sample.processes.zombies}</dd>
               </div>
             </dl>
@@ -92,7 +99,7 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
             <p class="muted">Mission Control never restarts or reconfigures the host.</p>
             {operator && <a href="/health/runbook">Open the recovery runbook</a>}
           </Card>
-          <Card title="Zombies by command">
+          <Card title={`Zombies by command (${SCOPE_LABELS[h.sample.processes.scope]})`}>
             {h.sample.processes.zombieGroups.length === 0 ? (
               <Empty text="no zombie processes" />
             ) : (
@@ -130,7 +137,7 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
           <Card title="Memory, CPU and disk">
             <dl class="stats small">
               <div>
-                <dt>memory used / limit</dt>
+                <dt>memory used / limit ({SCOPE_LABELS[h.sample.memory.scope]})</dt>
                 <dd>
                   <Num v={h.sample.memory.usedMiB} /> /{" "}
                   <Num v={h.sample.memory.limitMiB} unit="MiB" />
@@ -143,13 +150,13 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
                 </dd>
               </div>
               <div>
-                <dt>load (1 min)</dt>
+                <dt>load (1 min, host)</dt>
                 <dd>
                   <Num v={h.sample.cpu.load1} digits={2} />
                 </dd>
               </div>
               <div>
-                <dt>cores</dt>
+                <dt>cores ({SCOPE_LABELS[h.sample.cpu.coresScope]})</dt>
                 <dd>
                   <Num v={h.sample.cpu.cores} />
                 </dd>
@@ -169,7 +176,7 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
       )}
       <Card title={`History (last ${ctx.model.app.config.health.historyHours} h)`} wide>
         <LineChart
-          title="Tasks (cgroup pids.current)"
+          title="Tasks (monitored cgroup pids.current)"
           yLabel="tasks"
           series={[{ label: "tasks", tone: "a", points: points((s) => s.tasks.current) }]}
         />

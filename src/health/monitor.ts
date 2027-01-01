@@ -136,7 +136,10 @@ export function latestSample(db: Db): HostSample | null {
   const row = db
     .query<{ data: string }, []>("SELECT data FROM health_samples ORDER BY id DESC LIMIT 1")
     .get();
-  return row ? (JSON.parse(row.data) as HostSample) : null;
+  if (!row) return null;
+  const sample = JSON.parse(row.data) as HostSample;
+  // Samples recorded before source labels existed read as none; the next interval replaces them.
+  return sample.hostTasks ? sample : null;
 }
 
 /** The assessment of the newest recorded sample, read without taking a new one. */

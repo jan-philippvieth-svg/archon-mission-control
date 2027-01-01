@@ -207,7 +207,9 @@ describe("launching", () => {
   test("low PID headroom refuses the launch and stops nothing", async () => {
     const h = harness({
       sample: (at) =>
-        simulatedSample(at, { tasks: { current: 8100, max: 8192, source: "simulated" } }),
+        simulatedSample(at, {
+          tasks: { current: 8100, max: 8192, source: "simulated", scope: "archon-cgroup" },
+        }),
     });
     const id = createItem(h, "Task");
     enable(h);
@@ -1366,7 +1368,9 @@ describe("capacity strategy", () => {
     const crowded = harness({
       config: quota,
       sample: (now) =>
-        simulatedSample(now, { tasks: { current: 8000, max: 8192, source: "simulated" } }),
+        simulatedSample(now, {
+          tasks: { current: 8000, max: 8192, source: "simulated", scope: "archon-cgroup" },
+        }),
     });
     const other = crowded.app.queue.apply(
       { type: "create", projectId: "cb-demo-docs", title: "Host-held task" },

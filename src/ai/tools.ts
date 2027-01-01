@@ -427,6 +427,7 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
             usedMiB: s.memory.usedMiB,
             limitMiB: s.memory.limitMiB,
             availableMiB: s.memory.availableMiB,
+            scope: s.memory.scope,
           },
           disks: s.disks.map((d) => ({ path: d.path, freeMiB: d.freeMiB, totalMiB: d.totalMiB })),
           pids: {
@@ -434,8 +435,11 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
             max: s.tasks.max,
             headroom: h.headroom,
             requiredHeadroom: h.requiredHeadroom,
+            scope: s.tasks.scope,
           },
+          hostPids: { current: s.hostTasks.current, max: s.hostTasks.max },
           processes: {
+            scope: s.processes.scope,
             total: s.processes.total,
             zombies: s.processes.zombies,
             zombieGroups: s.processes.zombieGroups.slice(0, 20).map((g) => ({

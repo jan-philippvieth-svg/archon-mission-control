@@ -4,6 +4,7 @@ import { z } from "zod";
 import { quotaUnits, strategyModes, taskClasses } from "../config/schema.ts";
 import { HYGIENE_ACTIONS, HYGIENE_CLASSES } from "../github/hygiene.ts";
 import { freshnessLevels, readingSources, windowStatuses } from "../scheduler/capacity.ts";
+import { sampleScopes } from "../health/reader.ts";
 import { verdicts } from "../scheduler/strategy.ts";
 
 export const READ_API_VERSION = "1";
@@ -19,6 +20,7 @@ export const untrustedTextSchema = z.strictObject({
 
 const ut = untrustedTextSchema;
 const iso = z.string();
+const scope = z.enum(sampleScopes);
 
 export const sourceSchema = z.strictObject({
   name: z.string(),
@@ -282,17 +284,22 @@ export const CONTRACTS = {
     name: "get_host_health",
     title: "Host health",
     description:
-      "The latest host sample: CPU, memory, disks, PID headroom, zombie processes and the alerts they raise.",
+      "The latest host sample: CPU, memory, disks, PID headroom of the monitored cgroup and of the host, zombie processes and the alerts they raise. Each scope field says whose figures they are: the host, Archon's cgroup or Mission Control's container.",
     input: z.strictObject({}),
     data: z.strictObject({
       sample: z
         .strictObject({
           at: iso,
-          cpu: z.strictObject({ cores: z.number().nullable(), load1: z.number().nullable() }),
+          cpu: z.strictObject({
+            cores: z.number().nullable(),
+            coresScope: scope,
+            load1: z.number().nullable(),
+          }),
           memory: z.strictObject({
             usedMiB: z.number().nullable(),
             limitMiB: z.number().nullable(),
             availableMiB: z.number().nullable(),
+            scope,
           }),
           disks: z.array(
             z.strictObject({ path: z.string(), freeMiB: z.number(), totalMiB: z.number() }),
@@ -302,8 +309,11 @@ export const CONTRACTS = {
             max: z.number().nullable(),
             headroom: z.number().nullable(),
             requiredHeadroom: z.number().nullable(),
+            scope,
           }),
+          hostPids: z.strictObject({ current: z.number().nullable(), max: z.number().nullable() }),
           processes: z.strictObject({
+            scope,
             total: z.number().int(),
             zombies: z.number().int(),
             zombieGroups: z.array(
