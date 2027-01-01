@@ -300,11 +300,12 @@ export function classifyPulls(input: ClassifyInput): PrHygiene {
     const checks = p.checks ?? [];
     if (p.checks === null)
       evidence.push({ check: "checks", result: `unavailable: ${p.checksError ?? "not read"}` });
+    const blocked = input.blockedChecks(sha);
     const failing = checks.filter(
-      (c) => c.status === "completed" && FAILED.has(c.conclusion ?? ""),
+      (c) =>
+        c.status === "completed" && FAILED.has(c.conclusion ?? "") && !blocked.includes(c.name),
     );
     const pending = checks.filter((c) => c.status !== "completed");
-    const blocked = input.blockedChecks(sha);
     const checkCommands = [gh("checks", p.number)];
     if (failing.length) {
       evidence.push({

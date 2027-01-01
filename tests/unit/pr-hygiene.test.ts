@@ -173,6 +173,20 @@ describe("PR hygiene classification", () => {
     expect(of(1).evidence).toContainEqual({ check: "checks GitHub never ran", result: "e2e" });
   });
 
+  test("a check GitHub never ran is blocked, not failing", () => {
+    const checks = [
+      { name: "e2e", status: "completed", conclusion: "failure" },
+      { name: "unit", status: "completed", conclusion: "success" },
+    ] as const;
+    const of = classify(
+      [pull(1, sha("1"), { checks: [...checks] })],
+      ancestry({ [sha("1")]: ahead(sha("1")) }),
+      ["e2e"],
+    );
+    expect(of(1).classification).toBe("checks-blocked");
+    expect(of(1).evidence.map((e) => e.check)).not.toContain("checks failing");
+  });
+
   test("precedence: stack base over containment, integration over superseded, closing over checks", () => {
     const [h1, h2, h3] = [sha("1"), sha("2"), sha("3")];
     const stack = classify(
