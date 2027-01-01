@@ -13,7 +13,6 @@ import type { HealthAssessment } from "../health/monitor.ts";
 import { backupUncommittedWork, checkoutInventory } from "../health/runbook.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
-import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
 import {
   latestReadingId,
   leftExhaustionSince,
@@ -54,6 +53,7 @@ import {
   type QueueEntry,
   type QueueView,
   strategyContext,
+  strategyOverridable,
 } from "./planner.ts";
 import {
   ITEM_MARKER,
@@ -1448,13 +1448,12 @@ export class Orchestrator {
         if (this.launching.has(entry.item.id))
           throw new ActionError("a launch of this item is already in progress");
         const reasons = operatorStartReasons(entry);
-        const hard = reasons.filter((r) => !r.startsWith(STRATEGY_PREFIX));
-        const strategyOnly = reasons.length > 0 && hard.length === 0;
-        if (hard.length > 0 || (strategyOnly && !action.overrideStrategy))
+        const overridable = strategyOverridable(entry);
+        if (reasons.length > 0 && !(overridable && action.overrideStrategy))
           throw new ActionError(
-            `cannot start now: ${reasons.join("; ")}${hard.length === 0 ? "; start with the strategy override to decide otherwise" : ""}`,
+            `cannot start now: ${reasons.join("; ")}${overridable ? "; start with the strategy override to decide otherwise" : ""}`,
           );
-        if (strategyOnly)
+        if (overridable)
           audit(this.d.db, actor, "strategy.override", entry.item.id, "ok", {
             mode: readStrategy(this.d.db).mode,
             reasons,

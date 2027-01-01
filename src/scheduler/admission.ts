@@ -199,6 +199,7 @@ function preferCompletable(
     reasons: [...(skipped.strategy?.reasons ?? []), reason],
     limit: "nearest reset",
     until: resetAt,
+    paid: false,
   };
   return better.itemId;
 }

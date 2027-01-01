@@ -1396,7 +1396,15 @@ describe("capacity strategy", () => {
     expect(entry?.admission?.strategy).toMatchObject({
       verdict: "wait",
       limit: "GitHub Actions minutes (demo-org): larger runners",
+      paid: true,
     });
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "start", itemId: id, overrideStrategy: true },
+        operator,
+      ),
+    ).rejects.toThrow(/^cannot start now: .*runs on larger runners[^;]*; no paid overage$/);
+    expect(h.archonPosts()).toEqual([]);
   });
 
   describe("in-flight Actions reservation", () => {
@@ -1436,6 +1444,7 @@ describe("capacity strategy", () => {
         taskClass: "light",
         ...(first.branch ? { branch: first.branch } : {}),
       });
+      h.advance(1_000);
       const b = createItem(h, "Second", "cb-demo-docs", { taskClass: "light" });
       enable(h, 600);
       const reasons = () =>

@@ -46,7 +46,9 @@ function Countdown(props: { at: string | null; now: number }) {
 function Windows(props: { c: Capacity; now: number }) {
   if (props.c.windows.length === 0)
     return (
-      <Empty text="No quota windows configured (quota.windows); AI subscription usage is not tracked and does not hold work." />
+      <Empty
+        text={`No quota windows configured (quota.windows); AI subscription usage is not tracked${props.c.unconfiguredHold ? ", so autonomous launches wait until it is configured." : " and does not hold work."}`}
+      />
     );
   return (
     <div class="scroll">
@@ -359,11 +361,19 @@ export function CapacityPage(props: { ctx: PageContext }) {
           autonomy runs: {c.autonomy.label}
           {c.autonomy.pausedBy ? ` (${c.autonomy.pausedBy})` : ""}.
         </p>
-        {c.windows.length === 0 && (
+        {c.unconfiguredHold ? (
           <p class="muted">
-            No quota windows are configured, so the mode holds no AI work; only enforced GitHub
-            Actions minutes and host limits apply.
+            Included usage is not fully configured, so every autonomous launch waits (no paid
+            overage); an operator can still start an item from Backlog. See the admission list for
+            what is missing.
           </p>
+        ) : (
+          c.windows.length === 0 && (
+            <p class="muted">
+              No quota windows are configured, so the mode holds no AI work; only enforced GitHub
+              Actions minutes and host limits apply.
+            </p>
+          )
         )}
         {atLeast(ctx.user, "operator") && <Controls ctx={ctx} c={c} />}
       </Card>

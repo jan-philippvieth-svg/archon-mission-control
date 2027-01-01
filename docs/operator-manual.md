@@ -134,7 +134,8 @@ or should be downsized.
   [capacity](capacity.md#no-paid-overage-what-has-to-be-configured).
 - **Override.** An item held only by the strategy shows **Start (override strategy)** in Backlog.
   The start is audited as `strategy.override`; host, security, budget and queue reasons still
-  refuse it.
+  refuse it, and so does a GitHub Actions hold (larger runners, minutes beyond the included
+  allowance, usage unknown), because that start could spend paid minutes.
 - **Downsize** is advice only: change the item's class yourself if a smaller package fits.
 - **Exhausted.** New work waits for the reset, running work continues (Mission Control never
   cancels it), and a `capacity` decision records the window and reset. The hold releases by
