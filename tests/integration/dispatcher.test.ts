@@ -391,6 +391,33 @@ describe("attention gates", () => {
     expect(open(h, "gate:").map((d) => d.runId)).toEqual(["run-outside"]);
   });
 
+  test("a Draft gate Archon keeps listing after an accepted finish goes to the operator, unanswered", async () => {
+    const h = dispatcher();
+    const run = await pausedAtGate(h, draftGate);
+    const listed = await h.app.archon.attention();
+    const attention = h.app.archon.attention.bind(h.app.archon);
+    h.app.archon.attention = () => Promise.resolve(listed);
+    continuous(h);
+    await h.app.orchestrator.tick();
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    expect(open(h, "gate:")).toEqual([]);
+
+    h.advance(5 * 60_000);
+    await h.app.orchestrator.tick();
+    expect(answers(h)).toHaveLength(1);
+    const [stuck] = open(h, "gate:");
+    expect(stuck).toMatchObject({ kind: "operator", runId: run.id });
+    expect(stuck?.evidence.find((e) => e.label === 'Automatic "finish"')?.detail).toContain(
+      'Archon accepted "finish" at',
+    );
+
+    h.app.archon.attention = attention;
+    await h.app.orchestrator.tick();
+    expect(open(h, "gate:")).toEqual([]);
+    expect(answers(h)).toHaveLength(1);
+  });
+
   test("an emergency stop engaged during the tick stops the answer", async () => {
     const h = dispatcher();
     await pausedAtGate(h, draftGate);
