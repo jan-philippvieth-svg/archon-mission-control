@@ -187,11 +187,14 @@ replace_database() {
   run compose run --rm --no-deps -T mission-control amc restore --stdin <"$1" || return 1
 }
 
+# What a failed replace_database left, for the caller's error message.
+UNRESTORED="amc restore replaces the database only with a complete, verified copy, so it is unchanged unless the error above says it is incomplete; if it does not, start the service on it with: docker compose up -d"
+
 # restore_database FILE: stops the service, restores FILE with the configured image, starts it.
 restore_database() {
   check_backup "$1"
   replace_database "$1" ||
-    die "restore of $1 failed; the service is stopped and a database it replaced is kept under pre-restore/ in the data volume"
+    die "restore of $1 failed and the service is not started; $UNRESTORED"
   start_service
 }
 

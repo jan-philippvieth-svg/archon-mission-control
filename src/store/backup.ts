@@ -1,5 +1,16 @@
 import { Database } from "bun:sqlite";
-import { copyFileSync, existsSync, mkdirSync, renameSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  closeSync,
+  copyFileSync,
+  existsSync,
+  fsyncSync,
+  mkdirSync,
+  openSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+} from "node:fs";
 import { join } from "node:path";
 import { DB_FILE, DB_FILES } from "./db.ts";
 import { MIGRATIONS } from "./migrations.ts";
@@ -47,20 +58,71 @@ function checkBackup(file: string): void {
 }
 
 /**
- * Replaces the database with a checked backup. The current files move to
- * `pre-restore/<timestamp>/` and are never deleted. The service must be stopped.
+ * Replaces the database with a checked backup. The backup is first copied next to the database,
+ * synced and verified; only then do the current files move to `pre-restore/<timestamp>/` (never
+ * deleted) and the copy is renamed into place. A restore that fails leaves the database as it
+ * was. The service must be stopped.
  */
-export function restoreFrom(dataDir: string, file: string, now: Date): string {
+export function restoreFrom(
+  dataDir: string,
+  file: string,
+  now: Date,
+  copy: (from: string, to: string) => void = copyFileSync,
+): string {
   checkBackup(file);
-  const keep = join(dataDir, "pre-restore", now.toISOString().replace(/[:.]/g, "-"));
-  const current = DB_FILES.filter((f) => existsSync(join(dataDir, f)));
-  if (current.length > 0) {
-    mkdirSync(keep, { recursive: true });
-    for (const f of current) renameSync(join(dataDir, f), join(keep, f));
-  }
   mkdirSync(dataDir, { recursive: true });
-  copyFileSync(file, join(dataDir, DB_FILE));
+  const target = join(dataDir, DB_FILE);
+  const staged = `${target}.restoring`;
+  try {
+    copy(file, staged);
+    fsync(staged, "r+");
+    if (sha256(staged) !== sha256(file))
+      throw new BackupError(`the copy of ${file} differs from the backup`);
+    checkBackup(staged);
+  } catch (err) {
+    removeStaged(staged);
+    throw new BackupError(`restore failed; the database is unchanged: ${(err as Error).message}`);
+  }
+  const keep = join(dataDir, "pre-restore", now.toISOString().replace(/[:.]/g, "-"));
+  const moved: string[] = [];
+  try {
+    const current = DB_FILES.filter((f) => existsSync(join(dataDir, f)));
+    if (current.length > 0) mkdirSync(keep, { recursive: true });
+    for (const f of current) {
+      renameSync(join(dataDir, f), join(keep, f));
+      moved.push(f);
+    }
+    renameSync(staged, target);
+    fsync(dataDir, "r");
+  } catch (err) {
+    removeStaged(staged);
+    try {
+      for (const f of moved) renameSync(join(keep, f), join(dataDir, f));
+    } catch (undo) {
+      throw new BackupError(
+        `restore failed (${(err as Error).message}) and the replaced files could not be moved back (${(undo as Error).message}); the database is incomplete: move every file in ${keep} back into ${dataDir} before starting the service`,
+      );
+    }
+    throw new BackupError(`restore failed; the database is unchanged: ${(err as Error).message}`);
+  }
   return keep;
+}
+
+function fsync(path: string, flags: "r" | "r+"): void {
+  const fd = openSync(path, flags);
+  try {
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function sha256(file: string): string {
+  return createHash("sha256").update(readFileSync(file)).digest("hex");
+}
+
+function removeStaged(staged: string): void {
+  for (const f of [staged, `${staged}-wal`, `${staged}-shm`]) rmSync(f, { force: true });
 }
 
 /** The audit log as JSON Lines, oldest first. */

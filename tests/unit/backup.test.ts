@@ -1,6 +1,13 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { audit, SYSTEM } from "../../src/store/audit.ts";
@@ -19,6 +26,28 @@ function auditCount(dir: string): number {
     db.close();
   }
 }
+
+/** A database with rows, a backup of it, and the database's bytes as they were before a restore. */
+function restoreSetup() {
+  const dir = dataDir();
+  const db = openDatabase(dir);
+  audit(db, SYSTEM, "synthetic.kept", null, "ok");
+  const backup = join(dataDir(), "backup.db");
+  backupTo(join(dir, "mission-control.db"), backup);
+  audit(db, SYSTEM, "synthetic.after-backup", null, "ok");
+  db.close();
+  const original = readFileSync(join(dir, "mission-control.db"));
+  const unchanged = () => {
+    expect(readFileSync(join(dir, "mission-control.db")).equals(original)).toBe(true);
+    expect(readdirSync(dir).sort()).toEqual(["mission-control.db"]);
+  };
+  return { dir, backup, unchanged };
+}
+
+const halfCopy = (from: string, to: string) => {
+  const bytes = readFileSync(from);
+  writeFileSync(to, bytes.subarray(0, bytes.length / 2));
+};
 
 describe("backup and restore", () => {
   test("a restore brings back exactly the backed-up state and keeps the replaced files", () => {
@@ -55,6 +84,69 @@ describe("backup and restore", () => {
     expect(() => restoreFrom(dir, bad, new Date())).toThrow(BackupError);
     expect(existsSync(join(dir, "pre-restore"))).toBe(false);
     expect(auditCount(dir)).toBe(0);
+  });
+
+  test("a copy that fails partway leaves the database byte-identical and no copy behind", () => {
+    const { dir, backup, unchanged } = restoreSetup();
+    const noSpace = (from: string, to: string) => {
+      halfCopy(from, to);
+      throw Object.assign(new Error("ENOSPC: no space left on device, copyfile"), {
+        code: "ENOSPC",
+      });
+    };
+    expect(() => restoreFrom(dir, backup, new Date(), noSpace)).toThrow(
+      /restore failed; the database is unchanged: ENOSPC/,
+    );
+    unchanged();
+  });
+
+  test("a copy that comes out short is refused before anything is moved", () => {
+    const { dir, backup, unchanged } = restoreSetup();
+    expect(() => restoreFrom(dir, backup, new Date(), halfCopy)).toThrow(
+      /the database is unchanged: the copy of .* differs from the backup/,
+    );
+    unchanged();
+  });
+
+  test("a truncated or corrupt backup is refused before anything is moved", () => {
+    const { dir, backup, unchanged } = restoreSetup();
+    const truncated = join(dataDir(), "truncated.db");
+    halfCopy(backup, truncated);
+    expect(() => restoreFrom(dir, truncated, new Date())).toThrow(BackupError);
+    unchanged();
+    const corrupt = join(dataDir(), "corrupt.db");
+    const bytes = readFileSync(backup);
+    bytes.fill(0x5a, 4096, 8192);
+    writeFileSync(corrupt, bytes);
+    expect(() => restoreFrom(dir, corrupt, new Date())).toThrow(BackupError);
+    unchanged();
+  });
+
+  test("a restore that fails while moving the current files puts them back", () => {
+    const { dir, backup } = restoreSetup();
+    const wal = join(dir, "mission-control.db-wal");
+    writeFileSync(wal, "synthetic wal bytes");
+    const before = readFileSync(join(dir, "mission-control.db"));
+    const now = new Date("2026-06-01T10:00:00.000Z");
+    mkdirSync(join(dir, "pre-restore", "2026-06-01T10-00-00-000Z", "mission-control.db-wal"), {
+      recursive: true,
+    });
+    expect(() => restoreFrom(dir, backup, now)).toThrow(
+      /restore failed; the database is unchanged/,
+    );
+    expect(readFileSync(join(dir, "mission-control.db")).equals(before)).toBe(true);
+    expect(readFileSync(wal, "utf8")).toBe("synthetic wal bytes");
+    expect(readdirSync(dir).sort()).toEqual([
+      "mission-control.db",
+      "mission-control.db-wal",
+      "pre-restore",
+    ]);
+  });
+
+  test("a restore leaves no copy behind", () => {
+    const { dir, backup } = restoreSetup();
+    restoreFrom(dir, backup, new Date());
+    expect(readdirSync(dir).sort()).toEqual(["mission-control.db", "pre-restore"]);
   });
 
   test("a backup from a newer schema is refused", () => {

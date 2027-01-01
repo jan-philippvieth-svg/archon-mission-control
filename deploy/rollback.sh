@@ -46,7 +46,7 @@ CURRENT=$(current_version)
 env_set AMC_VERSION "$PREVIOUS"
 if ! replace_database "$SNAPSHOT"; then
   env_set AMC_VERSION "$CURRENT"
-  die "rollback failed: AMC_VERSION is $CURRENT again, the service is stopped, and a database the restore replaced is kept under pre-restore/ in the data volume; start it with: docker compose up -d"
+  die "rollback failed: AMC_VERSION is $CURRENT again and the service is not started; $UNRESTORED"
 fi
 start_service || die "the database is restored, but $PREVIOUS did not become healthy; see: docker compose logs mission-control"
 done_dir="$STATE_DIR/rolled-back-$(date -u +%Y%m%dT%H%M%SZ)"
