@@ -50,7 +50,7 @@ import {
 } from "../github/hygiene.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import { computeMetrics, costTrend } from "../metrics/metrics.ts";
-import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
+import { type Decision, getDecision, listDecisions } from "../orchestrator/decisions.ts";
 import { type Intent, intents } from "../orchestrator/intents.ts";
 import type { QueueEntry, QueueView } from "../orchestrator/planner.ts";
 import type { PullWithChecks } from "../orchestrator/poller.ts";
@@ -923,12 +923,6 @@ export class ReadModel {
     const projects = new Set(this.app.config.projects.map((p) => p.codebaseId));
     const repoProjects = (repo: string) =>
       this.app.config.projects.filter((p) => p.repo === repo).map((p) => p.codebaseId);
-    const decisionProject = (id: string) =>
-      this.app.db
-        .query<{ project_id: string | null }, [string]>(
-          "SELECT project_id FROM decisions WHERE id = ?",
-        )
-        .get(id);
     return recentAudit(this.app.db, limit * 3, filter)
       .filter((a) => {
         if (a.target === null) return true;
@@ -940,8 +934,8 @@ export class ReadModel {
         // GitHub targets are `owner/repo` or `owner/repo#number`.
         const repo = repoProjects(a.target.replace(/#\d+$/, ""));
         if (repo.length) return repo.some((id) => this.canSee(id));
-        const decision = decisionProject(a.target);
-        if (decision) return this.canSee(decision.project_id);
+        const decision = getDecision(this.app.db, a.target);
+        if (decision) return this.decisionVisible(decision);
         return true;
       })
       .slice(0, limit);
