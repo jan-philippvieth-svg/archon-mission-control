@@ -732,6 +732,42 @@ describe("failure handling", () => {
     }
   });
 
+  test("a resume skipped for an earlier failure does not mark a later failure as still continuing", async () => {
+    const { h, checkout } = withCheckouts();
+    const { id, runId } = await failedPublish(h, checkout);
+    const path = `/api/workflows/runs/${runId}/resume`;
+    h.app.archon.resume = () =>
+      Promise.reject(
+        new ArchonError(
+          `POST ${path} → 409: Workflow run is already continuing in another process`,
+          409,
+          path,
+        ),
+      );
+    await h.app.orchestrator.tick();
+    expect(h.app.queue.item(id).state).toBe("active");
+    // The other process's continuation runs, then fails again at another node.
+    const run = h.archon.runs.find((r) => r.id === runId);
+    if (!run) throw new Error("run missing");
+    run.status = "running";
+    run.completed_at = null as never;
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    h.advance(600_000);
+    await h.archon.app.request(`/__mock/runs/${runId}/finish`, {
+      method: "POST",
+      body: JSON.stringify({ outcome: "failed", failedNode: "implement" }),
+    });
+    await h.app.orchestrator.tick();
+    expect(h.app.queue.item(id).state).toBe("needs_decision");
+    const failure = listDecisions(h.app.db, { status: "open" }).find(
+      (d) => d.category === "failure" && d.runId === runId,
+    );
+    expect(failure?.evidence.some((e) => e.label === "last resume")).toBe(false);
+    expect(failure?.why).not.toContain("do not requeue yet");
+    expect(failure?.why).toContain("the next launch adopts");
+  });
+
   test("success writes a completion report and counts in the metrics", async () => {
     const h = harness();
     const id = createItem(h, "Succeeding task");
