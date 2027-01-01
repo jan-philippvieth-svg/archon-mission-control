@@ -4,7 +4,12 @@
 import type { ArchonClient } from "../archon/client.ts";
 import { ArchonError } from "../archon/client.ts";
 import { actionAvailable, type CompatReport, type OperationId } from "../archon/compat.ts";
-import type { ArchonRun, AttentionItem, RunDetail } from "../archon/types.ts";
+import {
+  type ArchonRun,
+  type AttentionItem,
+  type RunDetail,
+  TERMINAL_STATUSES,
+} from "../archon/types.ts";
 import { unverifiedForSha } from "../ci/ledger.ts";
 import type { CiMonitor } from "../ci/monitor.ts";
 import type { Config } from "../config/schema.ts";
@@ -1858,7 +1863,8 @@ export class Orchestrator {
   /**
    * Sends an abandon only after the run's complete backup, and records the backup on the intent,
    * the audit entry, the recovery log and an autonomous recovery decision. Archon's own UI stays
-   * the way to abandon without a backup.
+   * the way to abandon without a backup. An abandon whose outcome stayed unknown frees its key once
+   * Archon still reports the run unfinished.
    */
   private async abandonAfterBackup(
     target: { itemId: string | null; runId: string },
@@ -1870,21 +1876,37 @@ export class Orchestrator {
     (Extract<ActResult, { ok: true }> & { backup: string }) | Extract<ActResult, { ok: false }>
   > {
     const runId = target.runId;
+    const key = `abandon:${runId}`;
     const available = this.availability("abandon");
-    const backup = available.ok ? await this.backupForIntervention(runId, { live }) : null;
+    const current =
+      live ??
+      (available.ok
+        ? await this.d.archon.runDetail(runId).then(
+            (d) => d.run,
+            () => undefined,
+          )
+        : undefined);
+    if (current && !TERMINAL_STATUSES.has(current.status))
+      releaseUnknown(
+        this.d.db,
+        key,
+        `Archon still reports run ${runId} ${current.status}, so the abandon did not take effect`,
+        this.now(),
+      );
+    const backup = available.ok ? await this.backupForIntervention(runId, { live: current }) : null;
     if (!backup?.ok) {
       const reason = backup
         ? `no backup possible: ${backup.reason}; Mission Control abandons only after a backup. Back up by hand and abandon in Archon if you accept the loss`
         : available.reason;
       audit(this.d.db, actor, "archon.abandon", runId, "refused", { ...params, reason });
-      this.logRecovery(actor, "abandon", runId, "refused", { ...params, reason }, live);
+      this.logRecovery(actor, "abandon", runId, "refused", { ...params, reason }, current);
       return { ok: false, error: reason, status: null };
     }
     const r = await this.act(
       "abandon",
       "abandon",
       target,
-      { ...params, ...backupDetail(backup), idempotencyKey: `abandon:${runId}` },
+      { ...params, ...backupDetail(backup), idempotencyKey: key },
       actor,
       () => this.d.archon.abandon(runId),
     );
