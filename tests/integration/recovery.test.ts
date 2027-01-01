@@ -134,6 +134,11 @@ describe("restart of Mission Control, Archon and the host", () => {
     h.advance(20 * 60_000);
     await h.app.orchestrator.tick();
     expect(ownerDied(h, run.id)?.status).toBe("open");
+    expect(ownerDied(h, run.id)?.why).toContain("Recover run backs up the run completely");
+    // No item launched this one, so nothing adopts it and Recover is not offered.
+    expect(ownerDied(h, "run-docs-0005")?.why).toContain(
+      "nothing adopts its branch: Abandon run backs it up completely",
+    );
     expect(abandonPosts(h)).toEqual([]);
     expect(h.app.queue.item(itemId).state).toBe("active");
     expect(existsSync(join(data, "recovery"))).toBe(false);
@@ -925,6 +930,32 @@ describe("run classes and the controlled recovery", () => {
     await h.app.orchestrator.tick();
     expect(runPosts(h).at(-1)?.body).toMatchObject({ adopt_run_id: run.id });
     expect(h.app.queue.item(itemId).state).toBe("active");
+  });
+
+  test("an adopting launch Archon refuses is retried on the backup taken after the run ended, not a new one each tick", async () => {
+    const { config, workspaces, data } = recoveryConfig();
+    const h = harness({ config });
+    const { itemId, run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    await h.app.orchestrator.operatorAction(
+      { type: "recover", runId: run.id, confirm: true },
+      operator,
+    );
+    const path = "/api/workflows/demo/run";
+    h.app.archon.launch = () =>
+      Promise.reject(new ArchonError(`POST ${path} → 500: refused`, 500, path));
+    for (let tick = 0; tick < 3; tick++) {
+      h.advance(60_000);
+      await h.app.orchestrator.tick();
+    }
+    expect(h.app.queue.item(itemId).state).toBe("queued");
+    const adopts = recoveryLog(h).filter((e) => e.action === "recovery.adopt");
+    expect(adopts).toHaveLength(3);
+    expect(new Set(adopts.map((e) => e.detail.manifestSha256)).size).toBe(1);
+    // The backup before the abandon, and one after the run ended.
+    expect(readdirSync(join(data, "recovery", run.id))).toHaveLength(2);
   });
 
   test("an orphaned run whose checkout Mission Control cannot read needs a manual recovery", async () => {

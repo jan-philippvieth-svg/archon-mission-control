@@ -401,7 +401,7 @@ export function recoveryCheck(
     return resumeCheck({
       status: run.status,
       nodes,
-      ...checkoutFacts(entry, latestBackup(dataDir, run.id)),
+      ...checkoutFacts(entry, latestBackup(dataDir, run.id)?.manifest ?? null),
     });
   } catch (err) {
     return {
@@ -415,14 +415,16 @@ export function recoveryCheck(
   }
 }
 
-/** The newest backup manifest of a run, for the branch and repository it recorded. */
-export function latestBackup(dataDir: string, runId: string): BackupManifest | null {
+/** The newest backup of a run, for the branch and repository it recorded. */
+export function latestBackup(dataDir: string, runId: string): RunBackup | null {
   if (!SAFE_ID.test(runId)) return null;
   const runDir = join(dataDir, "recovery", runId);
   if (!existsSync(runDir)) return null;
   for (const stamp of readdirSync(runDir).sort().reverse()) {
+    const dir = join(runDir, stamp);
     try {
-      return JSON.parse(readFileSync(join(runDir, stamp, "manifest.json"), "utf8"));
+      const data = readFileSync(join(dir, "manifest.json"));
+      return { dir, manifest: JSON.parse(data.toString("utf8")), manifestSha256: sha256(data) };
     } catch {}
   }
   return null;
