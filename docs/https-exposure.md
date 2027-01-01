@@ -115,7 +115,8 @@ The session cookie behind the overlay is `__Host-amc_session; Secure; HttpOnly; 
 - **Full**: `AMC_HTTPS_OVERLAY=off`;
   `docker compose -f compose.yaml -f compose.https.yaml rm -sf caddy`; set `ai.http.exposure`
   back to `"loopback"` and remove `server.trustedProxies` in a reviewed change;
-  `docker compose up -d`. Remove the
+  `docker compose -f compose.yaml [-f compose.host.yaml] up -d` (the host overlay while
+  `AMC_HOST_OVERLAY=on`). Remove the
   certificate volumes if you will not come back:
   `docker volume rm archon-mission-control_amc-caddy-data archon-mission-control_amc-caddy-config`.
 - Browsers that visited the public address remember HSTS for a year; that only matters if you

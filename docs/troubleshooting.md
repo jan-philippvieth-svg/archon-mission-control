@@ -38,7 +38,7 @@ run from the Decisions page. Mission Control's own tokens never need it
 
 ## State lost after recreating the container (`/tmp`)
 
-**Symptom:** after `docker compose up --force-recreate` the queue, history and settings are gone,
+**Symptom:** after the container was recreated the queue, history and settings are gone,
 or Archon's runs lost their working files.
 
 **Cause:** everything under `/tmp` (and any path not on a volume) lives in the container's
