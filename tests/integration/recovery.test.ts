@@ -373,6 +373,31 @@ describe("backup before abandon and cancel", () => {
     expect(page).toContain(`[backup] ${shown}`);
   });
 
+  test("an abandon whose outcome stayed unknown frees its key once Archon still reports the run running", async () => {
+    const { config, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    const abandon = h.app.archon.abandon.bind(h.app.archon);
+    h.app.archon.abandon = () => Promise.reject(new Error("the request timed out"));
+    const act = () =>
+      h.app.orchestrator.operatorAction(
+        { type: "abandon", runId: run.id, confirm: true },
+        operator,
+      );
+    await expect(act()).rejects.toThrow("the request timed out");
+    h.app.archon.abandon = abandon;
+    expect(await act()).toStartWith(`abandon sent for run ${run.id}`);
+    expect(abandonPosts(h)).toHaveLength(1);
+    expect(
+      intents(h.app.db, { runId: run.id })
+        .filter((i) => i.kind === "abandon")
+        .map((i) => i.outcome),
+    ).toEqual(["done", "lost"]);
+  });
+
   test("a cancel during an emergency stop goes through without a backup and records why", async () => {
     const { config } = recoveryConfig();
     const h = harness({ config });

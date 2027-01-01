@@ -326,10 +326,10 @@ continuation ends with its process and leaves the run `failed`.
   `abandon:<run>`, every adopting launch `adopt:<run>`. The key is claimed in the same database
   transaction that records the intent, so a retried tick, a second instance or an operator acting
   at the same moment gets "already in flight" or "already done" and sends nothing. A key is free
-  again when Archon refused the action or it never reached Archon. A resume whose answer never
-  came (a timeout) holds its key until the next resume reads the run from Archon: if Archon still
-  reports the same failure, that resume never took effect, its intent is marked `lost` and the key
-  is free.
+  again when Archon refused the action or it never reached Archon. A resume or abandon whose answer
+  never came (a timeout) holds its key until the next attempt reads the run from Archon: if Archon
+  still reports the same failure, or the run still unfinished, the action never took effect, its
+  intent is marked `lost` and the key is free.
 - When Archon answers that a run is **already continuing in another process**, the intent is
   recorded as `skipped` and the result says "skipped, in flight"; nothing is started a second time
   and the item is not marked failed.
