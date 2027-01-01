@@ -206,7 +206,8 @@ inserted in an immediate transaction only while no other launch of the item is o
 is still queued. A tick skipped because the previous one has run longer than the lease raises an
 `orchestrator-hung` decision that resolves when that tick finishes; no parallel tick starts. A
 non-terminal run whose item marker names an item this database does not know raises
-`foreign-item:<run>` and holds autonomous launches until it is dismissed or the run ends. Runs
+`foreign-item:<run>` and holds autonomous launches until it is dismissed or the run ends; a tick
+whose runs list could not be read resolves none of them and launches nothing. Runs
 without a marker in a configured project, open or started within
 `orchestrator.competingLookbackHours`, come from another launcher (`outsideLaunches` in
 `src/orchestrator/planner.ts`, read from the `runs` table): a `competingWorkflows` run is a hard

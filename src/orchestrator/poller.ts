@@ -67,6 +67,8 @@ export function recordRun(
 export interface ArchonView {
   compat: CompatReport;
   runs: ArchonRun[];
+  /** False when Archon answered but its runs list could not be read: `runs` is then empty, not known. */
+  runsRead: boolean;
   attention: AttentionItem[];
 }
 
@@ -104,7 +106,7 @@ export class Poller {
       for (const key of ["archon:runs", "archon:codebases", "archon:attention"]) {
         putSnapshot(this.db, key, "Archon", { error }, now);
       }
-      return { compat, runs: [], attention: [] };
+      return { compat, runs: [], runsRead: false, attention: [] };
     }
     const runs = await this.capture("archon:runs", "Archon /api/dashboard/runs", async () => {
       const result = await this.archon.dashboardRuns({ limit: 200 });
@@ -120,7 +122,7 @@ export class Poller {
       : null;
     const list = runs?.runs ?? [];
     this.recordRuns(list, now);
-    return { compat, runs: list, attention: attention ?? [] };
+    return { compat, runs: list, runsRead: runs !== null, attention: attention ?? [] };
   }
 
   private async capture<T>(key: string, source: string, fn: () => Promise<T>): Promise<T | null> {

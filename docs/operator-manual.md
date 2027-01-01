@@ -90,7 +90,8 @@ else. A run counts while it is open or started within `orchestrator.competingLoo
   false` turns this hold off.
 - A run whose marker names an item this database does not know (another Mission Control instance,
   or a restored database) holds all autonomous launches until you dismiss its `foreign-item`
-  decision or the run ends.
+  decision or the run ends. A tick whose read of Archon's runs list fails holds all autonomous
+  launches and keeps that decision open.
 
 Dismissing a `competing`, `merge-outside` or `foreign-launcher` decision does not lift its hold;
 the hold ends once the lookback holds no such run. Two Mission Control processes on one database
