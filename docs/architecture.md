@@ -192,7 +192,7 @@ consecutive failure or when no run succeeded within `actions.draftGuard.staleAft
 resolve on the next success. A failed read skips only its repository or pull request; the run
 still guards the others and then counts as failed. A run that outlives its lease TTL is treated as hung: the next run
 takes a new lease token, and the hung run's renewal fails before a write, a decision or its
-final record, so it writes nothing more: no failure, no counts, no decision.
+final record, so it writes nothing more: no failure, no counts, no decision, no per-repository backoff.
 Under the emergency stop or `access.readOnly` it keeps reading and records how many governed pull
 requests are not Draft, but writes nothing and raises no decision. A pull request is **governed**
 only with positive provenance in Mission Control's own database: its head branch is in the
