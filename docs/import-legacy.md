@@ -80,8 +80,8 @@ The import stores and shows them; it does not enforce them.
 whatever status the file gives it. The file names checks, not workflow files, so no run verifies
 such an entry: it stays unverified until the pull request's head moves or it closes. Meanwhile
 the CI monitor lists it with the reason `unrecognised` and keeps that reason's `ci-blocked`
-decision open, although there is no cause to fix; its replay step has no rerun command and links
-the pull request. The decision closes once the entry is superseded and no other unrecognised entry
+decision open, although there is no cause to fix; its replay step has no rerun command and
+nothing to confirm, and links the pull request. The decision closes once the entry is superseded and no other unrecognised entry
 of that repository remains. An entry listed in two files is recorded once. An abbreviated SHA
 cannot be matched against GitHub, so it becomes an open operator decision instead; resolve it
 once CI ran on that head.

@@ -356,6 +356,8 @@ export function recordConfirmation(db: Db, id: string, actor: Actor, now: number
   if (!e) throw new LedgerError("unknown entry");
   if (e.status !== "unverified") throw new LedgerError(`entry is ${e.status}, not unverified`);
   if (e.confirmedAt) throw new LedgerError(`already confirmed by ${e.confirmedBy}`);
+  if (e.workflowPath === IMPORTED_WORKFLOW_PATH)
+    throw new LedgerError("an imported entry has no run to re-run; check its pull request");
   db.query("UPDATE ci_ledger SET confirmed_by = ?, confirmed_at = ? WHERE id = ?").run(
     actor.name,
     new Date(now).toISOString(),
