@@ -70,6 +70,8 @@ export interface ArchonView {
   /** False when Archon answered but its runs list could not be read: `runs` is then empty, not known. */
   runsRead: boolean;
   attention: AttentionItem[];
+  /** False when the attention list could not be read: no run can then be ruled out as waiting. */
+  attentionRead: boolean;
 }
 
 export interface PullWithChecks extends PullRequest {
@@ -106,7 +108,7 @@ export class Poller {
       for (const key of ["archon:runs", "archon:codebases", "archon:attention"]) {
         putSnapshot(this.db, key, "Archon", { error }, now);
       }
-      return { compat, runs: [], runsRead: false, attention: [] };
+      return { compat, runs: [], runsRead: false, attention: [], attentionRead: false };
     }
     const runs = await this.capture("archon:runs", "Archon /api/dashboard/runs", async () => {
       const result = await this.archon.dashboardRuns({ limit: 200 });
@@ -122,7 +124,13 @@ export class Poller {
       : null;
     const list = runs?.runs ?? [];
     this.recordRuns(list, now);
-    return { compat, runs: list, runsRead: runs !== null, attention: attention ?? [] };
+    return {
+      compat,
+      runs: list,
+      runsRead: runs !== null,
+      attention: attention ?? [],
+      attentionRead: attention !== null,
+    };
   }
 
   private async capture<T>(key: string, source: string, fn: () => Promise<T>): Promise<T | null> {

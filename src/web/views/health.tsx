@@ -235,7 +235,7 @@ export function RunbookPage(props: {
           </>
         )}
       </Card>
-      <Card title="2. Checkout inventory and patch backup of uncommitted work" wide>
+      <Card title="2. Checkout inventory and backup of each run" wide>
         {props.inventory.length === 0 ? (
           <Empty text="no unfinished or orphaned runs with a working path" />
         ) : (
@@ -257,7 +257,7 @@ export function RunbookPage(props: {
                     <label>
                       <input type="checkbox" name="confirm" value="true" required /> confirm
                     </label>
-                    <button type="submit">Save patch backup</button>
+                    <button type="submit">Save backup</button>
                   </Form>
                 ) : (
                   <>
