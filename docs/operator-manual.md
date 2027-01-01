@@ -288,8 +288,8 @@ tells an orphaned run from one that waits or works quietly.
 
 ### Recover: the resume check
 
-The Recovery page shows, for each orphaned run and each failed or cancelled run an item waits on,
-what a continuation can do and why:
+The Recovery page shows, for each orphaned run, each failed run with a working path and each
+cancelled run an item waits on, what a continuation can do and why:
 
 - **`resumable`** — the run failed, its worktree is present and its branch intact, and Archon's
   node states are known: Archon's resume skips the completed nodes (they are listed). This is
@@ -297,9 +297,12 @@ what a continuation can do and why:
   worktree untouched.
 - **`adopt`** — the branch is kept but the run cannot be resumed: the worktree is gone, the run was
   cancelled, or it is an orphaned `running` run (Archon resumes only failed runs, and its abandon
-  removes the worktree while keeping the branch). A new run adopts the branch.
-- **`manual`** — neither: Mission Control cannot read the checkout, or the branch is missing or
-  unknown. Inspect it on the Archon host.
+  removes the worktree while keeping the branch). A new run adopts the branch: the next launch of
+  the Mission Control item the run belongs to.
+- **`manual`** — neither: Mission Control cannot read the checkout (a checkout or backup directory
+  it cannot read names the error), the branch is missing or unknown, or an adopt would need an
+  item and the run has none that waits on it. Inspect it on the Archon host. Recover is not
+  offered.
 
 **Recover** (Recovery page, or the `owner-died` and failure decisions) reads the run and Archon's
 attention list again first and refuses a run that is waiting, alive, of unknown owner or
@@ -316,19 +319,26 @@ continuation ends with its process and leaves the run `failed`.
 
 ### No second continuation
 
-- Every resume carries the idempotency key `resume:<run>:<when the run last ended>`, every abandon
+- Mission Control resumes only a run Archon reports `failed`, read live from Archon before every
+  resume; a run that is already running again is refused with nothing sent.
+- Every resume carries the idempotency key `resume:<run>:<the end Archon recorded>` (the run's
+  `completed_at`, the same for Resume, Recover and the automatic resumes), every abandon
   `abandon:<run>`, every adopting launch `adopt:<run>`. The key is claimed in the same database
   transaction that records the intent, so a retried tick, a second instance or an operator acting
   at the same moment gets "already in flight" or "already done" and sends nothing. A key is free
-  again only when Archon refused the action or it never reached Archon.
+  again when Archon refused the action or it never reached Archon. A resume whose answer never
+  came (a timeout) holds its key until the next resume reads the run from Archon: if Archon still
+  reports the same failure, that resume never took effect, its intent is marked `lost` and the key
+  is free.
 - When Archon answers that a run is **already continuing in another process**, the intent is
   recorded as `skipped` and the result says "skipped, in flight"; nothing is started a second time
   and the item is not marked failed.
 
 ### Backups before every intervention
 
-Before Mission Control abandons, cancels, recovers (resume or adopt) a run it writes a complete
-backup into a new `dataDir/recovery/<run>/<UTC stamp>/` directory in the data volume (directory
+Before Mission Control abandons, cancels, resumes or adopts a run — by an operator, through
+Recover, or on its own (the failure policy's automatic resumes, the adopting launch after a requeue
+or a pause, `autoAdopt`) — it writes a complete backup into a new `dataDir/recovery/<run>/<UTC stamp>/` directory in the data volume (directory
 `0700`, files `0600`). An earlier backup is never overwritten:
 
 | File                | Content                                                                                                        |
@@ -347,10 +357,13 @@ runs `reset`, `clean`, `checkout` or `stash`. This needs the worktree mount at A
 30 s: a hung mount or a locked checkout fails the backup with `git <command> timed out after 30 s`,
 writes nothing, and the intervention is refused or the cancel goes ahead as below.
 
-- **Abandon and Recover** are refused when no backup can be written; the error says why. Back up by
-  hand on the Archon host and act in Archon's UI if you accept the loss. A worktree that is gone
-  fails the backup before an abandon; before an adopt it is recorded as absent, and the branch is
-  bundled from the repository an earlier backup recorded.
+- **Abandon, resume, adopt and Recover** are refused when no backup can be written; the error says
+  why. Back up by hand on the Archon host and act in Archon's UI if you accept the loss. Without
+  the worktree mount no backup can be written, so Mission Control then resumes and adopts nothing.
+  A refused automatic resume hands the failure to an operator as a failure decision; a refused
+  adopting launch raises a launch decision and the item stays queued. A worktree that is gone fails
+  the backup before an abandon or a resume; before an adopt it is recorded as absent, and the
+  branch is bundled from the repository an earlier backup recorded.
 - **Cancel** (Pause running item, Cancel launched runs) tries the backup and always goes ahead;
   the intent and the audit entry record the directory or `no backup: <reason>`, and the result
   says `backed up to <dir>` or `not backed up: <reason>`.

@@ -155,7 +155,8 @@ Archon's worktrees are linked worktrees: their `.git` file names the absolute pa
 mount Archon's workspaces root (the repositories, their `worktrees/` and `artifacts/` directories) read-only at
 the **identical** path in the Mission Control container and set `archon.worktreesMount` and
 `archon.worktreesPrefix` to that path. Under any other path git answers `fatal: not a git
-repository`, no backup can be written, and Mission Control refuses to abandon or recover. The
+repository`, no backup can be written, and Mission Control refuses to abandon, resume, adopt or
+recover. Without the mount it refuses them as well; only a cancel goes ahead without a backup. The
 run's artifacts are read from `artifacts/runs/<run>/` beside the first `worktrees/` directory below
 the mounted path.
 

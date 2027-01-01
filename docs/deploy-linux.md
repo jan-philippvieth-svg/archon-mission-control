@@ -158,8 +158,9 @@ SQLite file read-only and set `archon.sqlitePath`.
 
 ### Reading Archon's worktrees for backups
 
-Mission Control backs up a run completely before it cancels, abandons or recovers it, and refuses
-to abandon or recover without a backup. It reads the worktree with git, read-only, and never changes it.
+Mission Control backs up a run completely before it cancels, abandons, resumes or adopts it, and
+refuses everything but the cancel without a backup, so without this mount it resumes and adopts
+nothing. It reads the worktree with git, read-only, and never changes it.
 Archon's worktrees are linked worktrees whose `.git` file holds the absolute path of
 `<repository>/.git/worktrees/<name>`, so git can read them only at the path Archon uses. Mount
 Archon's workspaces root (repositories and worktrees) read-only at the **identical** path and set
