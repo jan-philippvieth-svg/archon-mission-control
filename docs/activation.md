@@ -296,8 +296,8 @@ Accept:
 - When the time box ends, the Operator shows "Autonomy disabled" and the audit `mode.expired`.
 
 Rollback: Disable autonomy, or the emergency stop; then "Cancel launched runs" with confirmation,
-which backs up each run's uncommitted work first when its worktree is readable
-([backups](operator-manual.md#backups-before-cancel-and-abandon)). Resume the paused projects.
+which backs up each run first when its worktree is readable
+([backups](operator-manual.md#backups-before-every-intervention)). Resume the paused projects.
 
 ## Stage 1-cutover: from the chat sessions
 

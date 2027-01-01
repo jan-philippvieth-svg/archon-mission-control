@@ -68,7 +68,7 @@ Compose also reads these from `.env` (they are not Mission Control settings):
 | `projects[].mandate.restrictedKeywords` / `confirmKeywords`        | `[]` / `[]`                                                      | a work order naming a restricted keyword is refused and never launched; one naming a confirm keyword waits until an operator confirms it ([dispatcher](dispatcher.md#mandate-boundaries))                                                    |
 | `projects[].statusIssue`                                           | unset                                                            | issue number that receives status reports when `actions.statusReports` is on                                                                                                                                                                 |
 | `orchestrator.tickSeconds`                                         | `30`                                                             | refresh and decision interval                                                                                                                                                                                                                |
-| `orchestrator.staleRunAfterMinutes`                                | `60`                                                             | a running run without activity for this long becomes a decision                                                                                                                                                                              |
+| `orchestrator.staleRunAfterMinutes`                                | `60`                                                             | a running run without activity for this long is `silent-but-alive` (a warning) with a reachable owner and raises a decision with an unknown one; never an action                                                                             |
 | `orchestrator.timezone` / `operatingHours[]`                       | `UTC` / `[]`                                                     | windows `{ days: [0-6], start: "HH:MM", end: "HH:MM" }` for `hours` mode                                                                                                                                                                     |
 | `orchestrator.failurePolicy`                                       | `publish, push, pr, create-pr`; `maxAutoResumes: 1`              | which failed steps are resumed automatically, and how often; resumes after a GitHub rate limit count against `maxAutoResumes` too                                                                                                            |
 | `orchestrator.budgets`                                             | 240 min/item, 20 launches/day                                    | plus optional `perItemMaxCostUsd`, `perDayMaxCostUsd` (reported cost)                                                                                                                                                                        |
@@ -152,10 +152,12 @@ realm no project uses, the all-zero placeholder token hash, Archon auth without
 
 Archon's worktrees are linked worktrees: their `.git` file names the absolute path of
 `<repository>/.git/worktrees/<name>`. Git reads a worktree only where that path resolves, so
-mount Archon's workspaces root (the repositories and their `worktrees/` directory) read-only at
+mount Archon's workspaces root (the repositories, their `worktrees/` and `artifacts/` directories) read-only at
 the **identical** path in the Mission Control container and set `archon.worktreesMount` and
 `archon.worktreesPrefix` to that path. Under any other path git answers `fatal: not a git
-repository`, no backup can be written, and Mission Control refuses to abandon.
+repository`, no backup can be written, and Mission Control refuses to abandon or recover. The
+run's artifacts are read from `artifacts/runs/<run>/` beside the first `worktrees/` directory below
+the mounted path.
 
 ## Commands
 

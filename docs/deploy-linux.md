@@ -158,8 +158,8 @@ SQLite file read-only and set `archon.sqlitePath`.
 
 ### Reading Archon's worktrees for backups
 
-Mission Control backs up a run's uncommitted work before it cancels or abandons it, and refuses
-to abandon without a backup. It reads the worktree with git, read-only, and never changes it.
+Mission Control backs up a run completely before it cancels, abandons or recovers it, and refuses
+to abandon or recover without a backup. It reads the worktree with git, read-only, and never changes it.
 Archon's worktrees are linked worktrees whose `.git` file holds the absolute path of
 `<repository>/.git/worktrees/<name>`, so git can read them only at the path Archon uses. Mount
 Archon's workspaces root (repositories and worktrees) read-only at the **identical** path and set
@@ -178,8 +178,11 @@ mission-control:
 Under any other path git fails with `fatal: not a git repository`; `amc validate` warns when the
 two keys differ. Backups go to `dataDir/recovery/<run>/<UTC stamp>/` in the data volume:
 `uncommitted.patch` (`git diff --binary HEAD`), `untracked/` (copies of untracked, not ignored
-files up to 50 MiB in total; symlinks are not followed) and `manifest.json` (HEAD, branch, the
-patch's SHA-256 and size, and every copied or skipped file).
+files; with the artifacts up to 50 MiB in total; symlinks are not followed), `unpushed.bundle`
+(the commits on no remote), `artifacts/` (the run's `<project>/artifacts/runs/<run>/`, read through
+the same mount), `run.json` (the run as Archon reports it) and `manifest.json` (HEAD, branch, and
+the SHA-256 and size of every file, with every skipped one). The directory is `0700`, its files
+`0600` ([operator manual](operator-manual.md#backups-before-every-intervention)).
 
 ## systemd
 

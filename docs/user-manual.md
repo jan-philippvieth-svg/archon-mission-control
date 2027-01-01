@@ -25,8 +25,12 @@ the Operator view and every action). You only ever see projects in your realms.
   sources), open decisions, cost trend, delivered work packages, PR quality (Draft, CI) and the
   metrics table. Each metric shows how it is measured and its sample size `n`.
 - **Developer** — all runs with current step, last activity, cost and tokens; failures; PRs with
-  CI and recent commits; completion reports with artifacts; recovery history (resume, abandon,
-  adopt).
+  CI and recent commits; completion reports with artifacts; each run's recovery class; the
+  latest recovery log entries.
+- **Recovery** — unfinished runs by class (active, waiting, silent-but-alive, orphaned, unknown)
+  with the evidence, the resume check of orphaned and failed runs (resumable, adopt, manual) with
+  its reasons and, for operators, Recover; and the recovery log: every resume, abandon, cancel and
+  adopt with the backup and its manifest hash.
 - **CI & limits** — GitHub Actions usage and budgets against the operator-entered limits, the
   billing period and its reset, measured and billable minutes and forecasts per workflow (public
   repositories run standard runners for free), the blocked verification queue, the replay plan

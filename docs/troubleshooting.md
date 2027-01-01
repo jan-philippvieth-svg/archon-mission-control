@@ -16,7 +16,7 @@ zombie limit, it refuses new starts. It does not restart anything.
 **Fix:**
 
 1. Follow the [recovery runbook](operator-manual.md#recovery-runbook): back up Archon's database,
-   save patch backups of unfinished checkouts.
+   save backups of unfinished checkouts.
 2. Run Archon with an init: `init: true` in Compose, `docker run --init`, or `tini`/`dumb-init` as
    entrypoint. Recreate the container (`docker compose up -d --force-recreate <archon-service>`).
 3. Verify in the runbook's step 4, then abandon orphaned runs and requeue their items so the next

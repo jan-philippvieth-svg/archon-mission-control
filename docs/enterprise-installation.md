@@ -225,7 +225,7 @@ Schedule backups and copy them off the host, for example:
 Restore drill, at least quarterly: on a spare host, install the same version, then
 `./deploy/restore.sh backups/<file>.db --yes` and compare the Activity view with production. A
 restore keeps the replaced database under `pre-restore/` in the volume. The runbook's own Archon
-backups and patch backups (`backups/` and `recovery/` inside the volume) are not part of a
+backups and run backups (`backups/` and `recovery/` inside the volume) are not part of a
 Mission Control backup; copy them separately if you rely on them.
 
 ## Upgrade policy
