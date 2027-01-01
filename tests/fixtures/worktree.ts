@@ -59,3 +59,57 @@ export function treeState(dir: string): Record<string, string> {
   walk(dir);
   return state;
 }
+
+/**
+ * Gives the repository of `linkedWorktree` a remote that has `main`, then commits in the worktree
+ * without pushing and leaves uncommitted and untracked work on top, as an orphaned run leaves it.
+ */
+export function unpushedWork(root: string, repo: string, worktree: string) {
+  const origin = join(root, "origin.git");
+  git(root, "clone", "-q", "--bare", "--single-branch", "-b", "main", repo, origin);
+  git(repo, "remote", "add", "origin", origin);
+  git(repo, "fetch", "-q", "origin");
+  writeFileSync(join(worktree, "committed.txt"), "fix for R1\n");
+  git(worktree, "add", "a.txt", "committed.txt");
+  git(worktree, "commit", "-q", "-m", "unpushed fix");
+  writeFileSync(join(worktree, "a.txt"), "three\n");
+  writeFileSync(join(worktree, "notes", "new.txt"), "untracked R2\n");
+  return { origin };
+}
+
+/** Rebuilds a worktree's content from a fresh clone of `origin` and a recovery backup directory. */
+export function restoreFromBackup(origin: string, backup: string, target: string): void {
+  git(join(target, ".."), "clone", "-q", origin, target);
+  git(target, "fetch", "-q", join(backup, "unpushed.bundle"), "HEAD:refs/heads/recovered");
+  git(target, "checkout", "-q", "recovered");
+  git(target, "apply", "--binary", join(backup, "uncommitted.patch"));
+  const walk = (dir: string) => {
+    for (const name of readdirSync(dir)) {
+      const from = join(dir, name);
+      const to = join(target, relative(join(backup, "untracked"), from));
+      if (lstatSync(from).isDirectory()) {
+        mkdirSync(to, { recursive: true });
+        walk(from);
+      } else writeFileSync(to, readFileSync(from));
+    }
+  };
+  walk(join(backup, "untracked"));
+}
+
+/** Every file below `dir` except git's own data and ignored files, with its content. */
+export function workContent(dir: string): Record<string, string> {
+  const files: Record<string, string> = {};
+  const r = Bun.spawnSync([
+    "git",
+    "-C",
+    dir,
+    "ls-files",
+    "-z",
+    "--cached",
+    "--others",
+    "--exclude-standard",
+  ]);
+  for (const path of r.stdout.toString().split("\0").filter(Boolean))
+    files[path] = readFileSync(join(dir, path), "utf8");
+  return files;
+}

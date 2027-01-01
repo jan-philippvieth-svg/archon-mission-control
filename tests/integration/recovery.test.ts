@@ -1,5 +1,16 @@
 import { afterAll, describe, expect, test } from "bun:test";
-import { existsSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { intents } from "../../src/orchestrator/intents.ts";
@@ -7,7 +18,13 @@ import { readState, setEmergencyStop, setMode } from "../../src/orchestrator/sta
 import { type Actor, recentAudit } from "../../src/store/audit.ts";
 import { createServer } from "../../src/web/server.ts";
 import { type Harness, harness } from "../fixtures/harness.ts";
-import { linkedWorktree, treeState } from "../fixtures/worktree.ts";
+import {
+  linkedWorktree,
+  restoreFromBackup,
+  treeState,
+  unpushedWork,
+  workContent,
+} from "../fixtures/worktree.ts";
 
 const operator: Actor = { name: "ops", kind: "operator" };
 
@@ -381,5 +398,79 @@ describe("backup before abandon and cancel", () => {
     );
     expect(result).toContain(`uncommitted work backed up to ${join(data, "recovery", run.id)}`);
     expect(h.archonPosts().at(-1)?.path).toBe(`/api/workflows/runs/${run.id}/cancel`);
+  });
+});
+
+describe("an orphaned run with unpushed work (the 2026-12-31 loss)", () => {
+  test("the recovery flow backs up the patch, untracked files, a bundle of unpushed commits, artifacts and the run record, and they restore the exact content", async () => {
+    const { root, config, data, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { run } = await launched(h);
+    const { repo, worktree } = linkedWorktree(workspaces);
+    const { origin } = unpushedWork(root, repo, worktree);
+    const artifacts = join(workspaces, "artifacts", "runs", run.id);
+    mkdirSync(join(artifacts, "review"), { recursive: true });
+    writeFileSync(join(artifacts, "review", "report.md"), "R1-R5 findings\n");
+    run.working_path = worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    const before = { repo: treeState(repo), worktree: treeState(worktree) };
+    const content = workContent(worktree);
+
+    await h.app.orchestrator.operatorAction(
+      { type: "abandon", runId: run.id, confirm: true },
+      operator,
+    );
+
+    expect(abandonPosts(h)).toHaveLength(1);
+    expect({ repo: treeState(repo), worktree: treeState(worktree) }).toEqual(before);
+    const [stamp] = readdirSync(join(data, "recovery", run.id));
+    const dir = join(data, "recovery", run.id, stamp ?? "");
+    for (const f of ["uncommitted.patch", "unpushed.bundle", "run.json", "manifest.json"])
+      expect(existsSync(join(dir, f)), f).toBe(true);
+    expect(readFileSync(join(dir, "artifacts/review/report.md"), "utf8")).toBe("R1-R5 findings\n");
+    expect(JSON.parse(readFileSync(join(dir, "run.json"), "utf8"))).toMatchObject({
+      id: run.id,
+      status: "running",
+      owner_observation: "unreachable",
+    });
+    const manifest = JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8")) as {
+      files: { path: string; sha256: string }[];
+    };
+    expect(manifest.files.map((f) => f.path).sort()).toEqual([
+      "artifacts/review/report.md",
+      "run.json",
+      "uncommitted.patch",
+      "unpushed.bundle",
+      "untracked/notes/new.txt",
+    ]);
+    for (const f of manifest.files) {
+      expect(createHash("sha256").update(readFileSync(join(dir, f.path))).digest("hex")).toBe(
+        f.sha256,
+      );
+      expect(statSync(join(dir, f.path)).mode & 0o777, f.path).toBe(0o600);
+    }
+    for (const d of [join(data, "recovery"), dir, join(dir, "untracked"), join(dir, "artifacts")])
+      expect(statSync(d).mode & 0o777, d).toBe(0o700);
+
+    const restored = join(root, "restored");
+    restoreFromBackup(origin, dir, restored);
+    expect(workContent(restored)).toEqual(content);
+  });
+
+  test("abandon without a backup is refused", async () => {
+    const { config } = recoveryConfig();
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.working_path = "/elsewhere/worktrees/task";
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "abandon", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(/Mission Control abandons only after a backup/);
+    expect(abandonPosts(h)).toEqual([]);
   });
 });
