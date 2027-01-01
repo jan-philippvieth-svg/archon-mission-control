@@ -60,6 +60,11 @@ export function includedUsageGaps(config: Config): string[] {
   return gaps;
 }
 
+/** The gaps that hold autonomous work until included usage is configured; empty when none do. */
+export function unconfiguredHoldGaps(config: Config): string[] {
+  return config.quota.holdUntilConfigured ? includedUsageGaps(config) : [];
+}
+
 /** Checks the schema cannot express. Secret-dependent warnings run only when `secrets` is given. */
 export function configIssues(config: Config, secrets?: Secrets): ConfigIssues {
   const errors: string[] = [];

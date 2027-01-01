@@ -177,7 +177,9 @@ rules, operator decisions (pause, defer, dependencies) and host limits refuse a 
 strategy says. It never launches anything: launches happen only in the orchestrator's tick while
 autonomy is active, or when an operator starts an item. An operator may start an item held only by
 the strategy (**Start (override strategy)** in Backlog, audited as `strategy.override`); the
-override never lifts any other reason.
+override never lifts any other reason. It never lifts a GitHub Actions hold either (larger
+runners, minutes beyond the included allowance, or usage unknown this period): those starts could
+spend paid minutes, so Backlog offers no override for them and the server refuses one.
 
 ## Exhaustion, checkpoint and resume
 

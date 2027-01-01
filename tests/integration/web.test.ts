@@ -728,10 +728,52 @@ describe("capacity & strategy", () => {
     await ops.login(TOKENS.operator);
     const page = await (await ops.get("/queue")).text();
     expect(page).toContain("included usage not configured (no paid overage)");
+    const capacity = await (await ops.get("/capacity")).text();
+    expect(capacity).toContain("Included usage is not fully configured, so every autonomous");
+    expect(capacity).not.toContain("holds no AI work");
     const row = page.slice(page.indexOf(`id="${itemId}"`));
     expect(row.slice(0, row.indexOf("Start now") + 9)).toContain('<button type="submit">Start now');
     const start = { type: "start", itemId, csrf: await ops.csrf("/queue") };
     expect(flash(await ops.post("/actions/orchestrator", start), "ok")).toBe(`launched ${itemId}`);
+  });
+
+  test("an item held for paid larger-runner minutes offers no strategy override", async () => {
+    const { h, web } = setup({
+      ...quota,
+      quota: { ...quota.quota, githubActions: { enforce: true } },
+      ci: { accounts: { "demo-org": { includedMinutes: 3000 } } },
+    });
+    h.github.ci.usage["demo-org"] = [];
+    h.github.ci.addRun({
+      repo: "demo-org/demo-docs",
+      sha: "e".repeat(40),
+      branch: "main",
+      jobs: [{ name: "build", conclusion: "success", minutes: 3, labels: ["ubuntu-24.04-16core"] }],
+    });
+    const itemId = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-docs", title: "Docs task", taskClass: "light" },
+      operatorActor,
+    ) as string;
+    h.app.sampleHealth();
+    await h.app.orchestrator.tick();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const page = await (await ops.get("/queue")).text();
+    expect(page).toContain("runs on larger runners");
+    expect(page).not.toContain("Start (override strategy)");
+    const row = page.slice(page.indexOf(`id="${itemId}"`));
+    expect(row.slice(0, row.indexOf("Start now") + 9)).toContain(
+      '<button type="submit" disabled="">Start now',
+    );
+    const refused = await ops.post("/actions/orchestrator", {
+      type: "start",
+      itemId,
+      overrideStrategy: "true",
+      csrf: await ops.csrf("/queue"),
+    });
+    expect(flash(refused)).toContain("runs on larger runners");
+    expect(flash(refused)).not.toContain("strategy override");
+    expect(h.archonPosts()).toEqual([]);
   });
 
   test("without quota windows the panel says the mode holds no AI work", async () => {

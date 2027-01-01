@@ -32,6 +32,8 @@ export interface StrategyVerdict {
   limit: string | null;
   /** When the hold is expected to lift; null when nothing known lifts it by itself. */
   until: string | null;
+  /** Starting could spend paid GitHub Actions minutes, so no strategy override lifts the hold. */
+  paid: boolean;
 }
 
 const DOWNSIZE_HINT = "an operator can change its class in Backlog";
@@ -101,6 +103,7 @@ interface Outcome {
   reason: string;
   limit: string;
   until: string | null;
+  paid?: true;
 }
 
 function judgeWindow(
@@ -223,6 +226,7 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
         "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage",
       limit: `${limit}: larger runners`,
       until: null,
+      paid: true,
     };
   const reported = state.figures.reportedMinutes;
   if (reported === null)
@@ -233,6 +237,7 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
           reason: `GitHub Actions usage for ${state.owner} is unknown this period; needs ${need.value} min (${need.basis})`,
           limit,
           until: null,
+          paid: true,
         };
   const reserved = running
     .filter((r) => r.projectId !== null && ctx.owners.get(r.projectId) === state.owner)
@@ -244,6 +249,7 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
     reason: `GitHub Actions ${state.owner}: ${reported} of ${state.includedMinutes} included minutes used, ${reserved} reserved for running work, needs ${need.value} (${need.basis})${margin ? ", keeps a 20% reserve" : ""}; no paid overage`,
     limit,
     until: state.period.end,
+    paid: true,
   };
 }
 
@@ -253,7 +259,8 @@ export function judge(c: Candidate, running: RunningWork[], ctx: StrategyContext
     ...ctx.windows.map((w) => judgeWindow(c, w, running, ctx)),
     judgeActions(c, running, ctx),
   ].filter((o): o is Outcome => o !== null);
-  if (outcomes.length === 0) return { verdict: "start", reasons: [], limit: null, until: null };
+  if (outcomes.length === 0)
+    return { verdict: "start", reasons: [], limit: null, until: null, paid: false };
   const waits = outcomes.filter((o) => o.verdict === "wait");
   const binding = waits.length > 0 ? waits : outcomes;
   const known = binding.flatMap((o) => (o.until ? [Date.parse(o.until)] : []));
@@ -263,6 +270,7 @@ export function judge(c: Candidate, running: RunningWork[], ctx: StrategyContext
     reasons: [...new Set(outcomes.map((o) => o.reason))],
     limit: [...new Set(binding.map((o) => o.limit))].join(", "),
     until,
+    paid: outcomes.some((o) => o.paid),
   };
 }
 

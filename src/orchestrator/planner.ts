@@ -5,7 +5,7 @@ import type { ArchonRun, AttentionItem } from "../archon/types.ts";
 import { TERMINAL_STATUSES } from "../archon/types.ts";
 import { unverifiedForBranch } from "../ci/ledger.ts";
 import type { Config, TaskClass } from "../config/schema.ts";
-import { includedUsageGaps, repoOwner } from "../config/semantics.ts";
+import { repoOwner, unconfiguredHoldGaps } from "../config/semantics.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import { computePriority, type Priority, queueBlockers } from "../queue/priority.ts";
 import type { Project, Queue, WorkItem } from "../queue/queue.ts";
@@ -14,6 +14,7 @@ import {
   admit,
   type Candidate,
   type RunningWork,
+  STRATEGY_PREFIX,
 } from "../scheduler/admission.ts";
 import { actionsStates, readStrategy, windowStates } from "../scheduler/capacity.ts";
 import {
@@ -92,10 +93,22 @@ export function operatorStartReasons(e: QueueEntry): string[] {
   return (e.admission?.reasons ?? ["not admitted"]).filter((r) => !isAutonomousOnlyReason(r));
 }
 
+/**
+ * Whether the strategy override lets an operator start this entry: only strategy reasons hold
+ * it, and none of them means paid GitHub Actions minutes.
+ */
+export function strategyOverridable(e: QueueEntry): boolean {
+  const reasons = operatorStartReasons(e);
+  return (
+    reasons.length > 0 &&
+    reasons.every((r) => r.startsWith(STRATEGY_PREFIX)) &&
+    !e.admission?.strategy?.paid
+  );
+}
+
 /** Autonomous starts wait rather than guess whether a start would be paid. */
 function unconfiguredQuotaBlockers(config: Config): string[] {
-  if (!config.quota.holdUntilConfigured) return [];
-  const gaps = includedUsageGaps(config);
+  const gaps = unconfiguredHoldGaps(config);
   return gaps.length === 0
     ? []
     : [

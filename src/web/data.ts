@@ -22,7 +22,7 @@ import { type LedgerEntry, type LedgerStatus, listLedger, unverifiedForSha } fro
 import { ciKeys, type RunHistory } from "../ci/monitor.ts";
 import { type Probe, planReplay, type ReplayPlan } from "../ci/replay.ts";
 import type { Config, TaskClass } from "../config/schema.ts";
-import { actionsEnforced } from "../config/semantics.ts";
+import { actionsEnforced, repoOwner, unconfiguredHoldGaps } from "../config/semantics.ts";
 import type {
   BillingUsageItem,
   Budget,
@@ -171,6 +171,8 @@ export interface Capacity {
   /** Launches after a reset happen only while this reads as running. */
   autonomy: ReturnType<typeof autonomySummary>;
   windows: WindowState[];
+  /** Autonomous launches wait because included usage is not fully configured. */
+  unconfiguredHold: boolean;
   actions: Array<CiAccount & { enforced: boolean }>;
   host: HealthAssessment | null;
   forecast: WindowForecast[];
@@ -353,7 +355,7 @@ export class ReadModel {
       if (!repo || seen.has(repo)) continue;
       seen.add(repo);
       const meta = this.ciSourced<Repository>(ciKeys.meta(repo), `GitHub repository ${repo}`);
-      const owner = repo.split("/")[0] as string;
+      const owner = repoOwner(repo);
       repos.push({
         project,
         repo,
@@ -423,6 +425,7 @@ export class ReadModel {
       strategy,
       autonomy: autonomySummary(this),
       windows,
+      unconfiguredHold: unconfiguredHoldGaps(config).length > 0,
       actions: this.ciAccounts().map((a) => ({
         ...a,
         enforced: actionsEnforced(config, a.owner),

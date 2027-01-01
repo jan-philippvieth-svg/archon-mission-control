@@ -2,8 +2,8 @@ import {
   operatorStartReasons,
   type QueueEntry,
   type QueueView,
+  strategyOverridable,
 } from "../../orchestrator/planner.ts";
-import { STRATEGY_PREFIX } from "../../scheduler/admission.ts";
 import type { Figure } from "../../scheduler/estimate.ts";
 import { atLeast } from "../auth.ts";
 import { Card, Empty, Form, Layout, Num, type PageContext, Pill, When } from "./ui.tsx";
@@ -152,8 +152,7 @@ function ItemRow(props: {
   const item = e.item;
   const reasons = e.admission?.reasons ?? e.blockers;
   const startReasons = operatorStartReasons(e);
-  const heldByStrategyOnly =
-    startReasons.length > 0 && startReasons.every((r) => r.startsWith(STRATEGY_PREFIX));
+  const heldByStrategyOnly = strategyOverridable(e);
   const strategy = e.admission?.strategy;
   return (
     <li
