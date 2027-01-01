@@ -516,8 +516,9 @@ export function countNew(plan: ImportPlan): ImportCounts {
     plan.files.reduce((sum, f) => sum + pick(f).filter((x) => !x.exists).length, 0);
   return {
     items: count((f) => f.items),
-    decisions: count((f) => f.decisions),
-    ci: count((f) => f.ci),
+    // An abbreviated-SHA entry becomes an open decision, not a ledger entry.
+    decisions: count((f) => [...f.decisions, ...f.ci.filter((c) => !c.inLedger)]),
+    ci: count((f) => f.ci.filter((c) => c.inLedger)),
   };
 }
 

@@ -94,7 +94,7 @@ describe("amc import-legacy", () => {
     const dry = await amc("import-legacy", "--manifest", manifest, "--dry-run");
     expect(dry.code).toBe(0);
     expect(dry.stderr).toBe(
-      "dry run, nothing written; would create 4 paused item(s), 4 operator decision(s), 2 unverified CI record(s)\n",
+      "dry run, nothing written; would create 4 paused item(s), 5 operator decision(s), 1 unverified CI record(s)\n",
     );
     app = open();
     expect(counts(app)).toEqual(before);
@@ -104,8 +104,13 @@ describe("amc import-legacy", () => {
     expect(real.code).toBe(0);
     expect(real.stdout).toBe(dry.stdout);
     expect(real.stderr).toBe(
-      "created 4 paused item(s), 4 operator decision(s), 2 unverified CI record(s)\n",
+      "created 4 paused item(s), 5 operator decision(s), 1 unverified CI record(s)\n",
     );
+    app = open();
+    const after = counts(app);
+    app.db.close();
+    expect(after.items).toBe((before.items ?? 0) + 4);
+    expect(after.ledger).toBe((before.ledger ?? 0) + 1);
     expect(dry.stdout).toContain("demo-api/operator-prompts/ws-c.md  work-order  project demo-api");
     expect(dry.stdout).toContain(
       "+ item (paused): Demo API – Workstream C: synthetic rate-limit settings",
@@ -301,7 +306,7 @@ describe("amc import-legacy", () => {
 
     const dry = await amc("import-legacy", "--manifest", twice, "--dry-run");
     expect(dry.stderr).toBe(
-      "dry run, nothing written; would create 2 paused item(s), 1 operator decision(s), 2 unverified CI record(s)\n",
+      "dry run, nothing written; would create 2 paused item(s), 2 operator decision(s), 1 unverified CI record(s)\n",
     );
     expect(dry.stdout).toContain(
       "! the operator decision of 2026-12-28 repeats one planned earlier in this import; recorded once",
@@ -313,7 +318,7 @@ describe("amc import-legacy", () => {
     expect(real.code).toBe(0);
     expect(real.stdout).toBe(dry.stdout);
     expect(real.stderr).toBe(
-      "created 2 paused item(s), 1 operator decision(s), 2 unverified CI record(s)\n",
+      "created 2 paused item(s), 2 operator decision(s), 1 unverified CI record(s)\n",
     );
     const app = open();
     expect(listLedger(app.db)).toHaveLength(1);
