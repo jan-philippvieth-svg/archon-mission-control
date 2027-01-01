@@ -152,11 +152,11 @@ The evidence list names which comparisons were read. Its checks and age stay lis
 
 ## Other
 
-| Symptom                                     | Check                                                                                                                                                                           |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| "Unavailable — Archon …"                    | `archon.baseUrl` from inside the Mission Control container; Archon auth settings                                                                                                |
-| actions disabled, "untested version"        | acknowledge the version in the Operator view after reading [compatibility](compatibility.md)                                                                                    |
-| GitHub blocks stale                         | token permissions and rate limits; the error is shown next to the block                                                                                                         |
-| CI usage "unavailable: … 404/403/410"       | the token cannot read billing usage, or the account is not on the enhanced billing platform ([github-auth](github-auth.md#billing-usage-optional)); measured minutes still work |
-| health panel "unreadable"                   | PID namespace and cgroup mount ([deploy-linux](deploy-linux.md#seeing-archons-processes)); admission refuses starts while unreadable                                            |
-| start refused: "auth.mode local … loopback" | use `token` or `proxy` when listening on another address                                                                                                                        |
+| Symptom                                     | Check                                                                                                                                                                                            |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| "Unavailable — Archon …"                    | `archon.baseUrl` from inside the Mission Control container; Archon auth settings                                                                                                                 |
+| actions disabled, "untested version"        | acknowledge the version in the Operator view after reading [compatibility](compatibility.md)                                                                                                     |
+| GitHub blocks stale                         | token permissions and rate limits; the error is shown next to the block                                                                                                                          |
+| CI usage "unavailable: … 404/403/410"       | the token cannot read billing usage, or the account is not on the enhanced billing platform ([github-auth](github-auth.md#billing-usage-optional)); measured minutes still work                  |
+| health panel "unreadable"                   | `health.cgroupPath` no longer names Archon's cgroup, e.g. after Archon was recreated ([deploy-linux](deploy-linux.md#monitoring-archon-and-the-host)); admission refuses starts while unreadable |
+| start refused: "auth.mode local … loopback" | use `token` or `proxy` when listening on another address                                                                                                                                         |

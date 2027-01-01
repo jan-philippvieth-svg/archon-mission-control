@@ -30,11 +30,8 @@ services:
     ports:
       # Loopback by default; put an authenticating reverse proxy in front for remote use.
       - ${AMC_PUBLISH_ADDRESS:-127.0.0.1}:${AMC_PUBLISH_PORT:-4310}:4310
-    # No Docker socket and no privileges. To see Archon's processes in the host health panel,
-    # share its PID namespace and mount its cgroup read-only (docs/deploy-linux.md):
-    # pid: "container:archon"
-    # volumes:
-    #   - /sys/fs/cgroup:/host-cgroup:ro
+    # No Docker socket and no privileges. To monitor Archon's cgroup and the host, add the
+    # read-only compose.host.yaml (AMC_HOST_OVERLAY=on; docs/deploy-linux.md).
 
 volumes:
   amc-data:

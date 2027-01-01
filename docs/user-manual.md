@@ -44,8 +44,9 @@ the Operator view and every action). You only ever see projects in your realms.
 - **Completion report** — outcome, runtime, cost, attempts, interventions, and every decision
   Mission Control took on its own with what, why and evidence.
 - **Backlog** — the queue the orchestrator works from; see the [operator manual](operator-manual.md).
-- **Host health** — tasks against the cgroup limit, headroom, growth, zombies by command and age,
-  PID 1, memory, CPU, disk and their history.
+- **Host health** — tasks against the cgroup limit, headroom, growth, host threads against the
+  kernel limit, zombies by command and age, PID 1, memory, CPU, disk and their history. Each figure
+  names its source: the host, Archon's cgroup or the Mission Control container.
 - **Decisions** — what waits for an operator, what Mission Control decided by itself, and what was
   resolved recently.
 - **Activity** — every queue change, audited action and decision in time order. Reads by AI

@@ -164,6 +164,10 @@ jobs:
           docker run --rm -e AMC_PUBLIC_HOST -e AMC_CONSENT_USER -e AMC_CONSENT_PASSWORD_HASH \
             -v "$PWD/deploy/https/Caddyfile:/etc/caddy/Caddyfile:ro" "$CADDY" \
             caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: host monitoring overlay (compose config; synthetic path)
+        env:
+          AMC_ARCHON_WORKSPACES: /srv/archon/workspaces
+        run: docker compose -f compose.yaml -f compose.host.yaml config --quiet
 
   compose-smoke:
     name: docker compose smoke test (synthetic data)
