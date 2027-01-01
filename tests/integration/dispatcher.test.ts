@@ -389,6 +389,23 @@ describe("attention gates", () => {
     expect(answers(h).map((p) => p.path)).toEqual([`/api/workflows/runs/${run.id}/answer`]);
     expect(open(h, "gate:").map((d) => d.runId)).toEqual(["run-outside"]);
   });
+
+  test("an emergency stop engaged during the tick stops the answer", async () => {
+    const h = dispatcher();
+    await pausedAtGate(h, draftGate);
+    continuous(h);
+    // The tick reads GitHub after it has checked autonomy and before it reaches the gates.
+    const requests = h.github.requests;
+    const record = requests.push.bind(requests);
+    requests.push = (...r) => {
+      setEmergencyStop(h.app.db, true, "drill", operator, h.now());
+      return record(...r);
+    };
+    await h.app.orchestrator.tick();
+    expect(requests.length).toBeGreaterThan(0);
+    expect(answers(h)).toHaveLength(0);
+    expect(open(h, "gate:")).toHaveLength(1);
+  });
 });
 
 describe("GitHub rate limit", () => {
@@ -398,16 +415,21 @@ describe("GitHub rate limit", () => {
     body: { message: "You have exceeded a secondary rate limit. Please wait a few minutes." },
   };
 
-  test("a secondary limit holds every request of the shared client, then it sends again", async () => {
-    let now = Date.parse("2026-06-01T10:00:00.000Z");
-    const mock = createMockGitHub(() => now);
+  function sharedClient() {
+    const clock = { now: Date.parse("2026-06-01T10:00:00.000Z") };
+    const mock = createMockGitHub(() => clock.now);
     const client = new GitHubClient({
       apiUrl: "https://api.github.com",
       readToken: "synthetic-read",
       writeToken: "synthetic-write",
       fetch: fetchInto(mock.app),
-      clock: () => now,
+      clock: () => clock.now,
     });
+    return { clock, mock, client };
+  }
+
+  test("a secondary limit holds every request of the shared client, then it sends again", async () => {
+    const { clock, mock, client } = sharedClient();
     mock.failures.push(secondary);
     const limited = (await client.openPulls("demo-org/demo-api").catch((e) => e)) as GitHubError;
     expect(limited.rateLimited).toBe(true);
@@ -423,9 +445,39 @@ describe("GitHub rate limit", () => {
     expect(mock.requests.length).toBe(sent);
     expect(mock.writes).toEqual([]);
 
-    now += 61_000;
+    clock.now += 61_000;
     expect(await client.openIssues("demo-org/demo-api")).toHaveLength(3);
     expect(client.rateLimitHold()).toBeNull();
+  });
+
+  test("the hold lasts as long as GitHub names, else doubles to 15 min until a request succeeds", async () => {
+    const { clock, mock, client } = sharedClient();
+    const limitedFor = async (failure: (typeof mock.failures)[number]) => {
+      mock.failures.splice(0, mock.failures.length, failure);
+      const start = clock.now;
+      await client.openPulls("demo-org/demo-api").catch((e) => e);
+      const hold = client.rateLimitHold();
+      if (!hold) throw new Error("no hold");
+      clock.now = Date.parse(hold);
+      return (clock.now - start) / 1000;
+    };
+
+    expect(await limitedFor({ ...secondary, status: 429, headers: { "retry-after": "120" } })).toBe(
+      120,
+    );
+    mock.rateLimit.remaining = 0;
+    mock.rateLimit.reset = clock.now / 1000 + 1_800;
+    expect(await limitedFor({ path: /\/pulls$/, status: 403 })).toBe(1_800);
+    mock.rateLimit.remaining = 4_000;
+
+    mock.failures.length = 0;
+    await client.openPulls("demo-org/demo-api");
+    const backoff: number[] = [];
+    for (let i = 0; i < 6; i++) backoff.push(await limitedFor(secondary));
+    expect(backoff).toEqual([60, 120, 240, 480, 900, 900]);
+    mock.failures.length = 0;
+    await client.openPulls("demo-org/demo-api");
+    expect(await limitedFor(secondary)).toBe(60);
   });
 
   test("the hold is visible, launches wait, and they resume on their own once it ends", async () => {
@@ -506,6 +558,36 @@ describe("GitHub rate limit", () => {
     expect(h.app.queue.item(id).state).toBe("done");
     expect(listReports(h.app.db).map((r) => r.outcome)).toEqual(["succeeded"]);
   });
+
+  test("rate-limit resumes use the failure policy's automatic resumes and stop at the cost budget", async () => {
+    const limited = {
+      node: "review__publish",
+      error: "gh: HTTP 403: API rate limit exceeded for user",
+    };
+    // The mock run costs 0.5 USD; the default policy allows one automatic resume.
+    for (const budget of [undefined, 0.4]) {
+      const h = dispatcher({ orchestrator: { budgets: { perItemMaxCostUsd: budget } } });
+      const id = createItem(h, "Keeps meeting the limit");
+      continuous(h);
+      await h.app.orchestrator.tick();
+      const run = runOf(h, id);
+      const resumes = () => h.archonPosts().filter((p) => p.path.endsWith("/resume"));
+      await finish(h, run.id, limited);
+      h.advance(70_000);
+      await h.app.orchestrator.tick();
+      if (budget === undefined) {
+        expect(resumes()).toHaveLength(1);
+        expect(h.app.queue.item(id).autoResumes).toBe(1);
+        await finish(h, run.id, limited);
+        h.advance(70 * 60_000);
+        await h.app.orchestrator.tick();
+      }
+      expect(resumes()).toHaveLength(budget === undefined ? 1 : 0);
+      expect(h.app.queue.item(id).state).toBe("needs_decision");
+      expect(open(h, "failure:")).toHaveLength(1);
+      expect(open(h, "github-rate-limit-run:")).toHaveLength(0);
+    }
+  });
 });
 
 describe("publish recovery and status reports", () => {
@@ -560,6 +642,34 @@ describe("publish recovery and status reports", () => {
         target: "demo-org/demo-docs#40",
         outcome: "ok",
       });
+    }
+  });
+
+  test("an enabled status report is refused and audited under read-only, the emergency stop or without a write token", async () => {
+    const cases = [
+      { reason: "read-only", writeToken: true, stop: false, readOnly: true },
+      { reason: "emergency stop engaged", writeToken: true, stop: true, readOnly: false },
+      {
+        reason: "no GitHub write token configured",
+        writeToken: false,
+        stop: false,
+        readOnly: false,
+      },
+    ];
+    for (const c of cases) {
+      const h = dispatcher(reporting(true), c.writeToken);
+      const id = createItem(h, "Reported task");
+      continuous(h);
+      await h.app.orchestrator.tick();
+      await finish(h, runOf(h, id).id);
+      if (c.stop) setEmergencyStop(h.app.db, true, "drill", operator, h.now());
+      h.app.config.access.readOnly = c.readOnly;
+      await h.app.orchestrator.tick();
+      expect(listReports(h.app.db)).toHaveLength(1);
+      expect(h.github.writes).toEqual([]);
+      const entry = recentAudit(h.app.db).find((e) => e.action === "github.status-report");
+      expect(entry).toMatchObject({ target: "demo-org/demo-docs#40", outcome: "refused" });
+      expect(JSON.stringify(entry)).toContain(c.reason);
     }
   });
 });

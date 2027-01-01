@@ -79,7 +79,8 @@ Mission Control, Archon's runs and any chat session or script. Inside Mission Co
 GitHub client per process, used by the poller, the CI monitor, the Draft guard and the
 orchestrator, so there is one poller and no per-run watcher.
 
-- A 429, or a 403 carrying rate-limit headers or a message naming the rate limit, starts a
+- A 429, or a 403 carrying rate-limit headers or GitHub's wording ("API rate limit exceeded",
+  "secondary rate limit"), starts a
   **hold**: no GitHub request is sent until the reset or `retry-after` GitHub named, else for a
   backoff that starts at one minute and doubles up to 15. An open `capacity` decision shows it
   and resolves on its own. The hold lives in memory; after a restart the first refused request
@@ -89,7 +90,10 @@ orchestrator, so there is one poller and no per-run watcher.
 - **A run that fails on the rate limit is not a failed item.** Its item keeps the run and its slot,
   an open `auto-resume` decision says so, and while autonomy is active the run is resumed once no
   hold is left and the backoff since the failure or the last attempt has passed (one minute,
-  doubling per attempt, up to an hour). Resume it from that decision to go earlier.
+  doubling per attempt, up to an hour). Resume it from that decision to go earlier. The same
+  wording decides which run failures count. Each resume uses one of the item's
+  `orchestrator.failurePolicy.maxAutoResumes`; once they are used up, or the item has spent
+  `orchestrator.budgets.perItemMaxCostUsd`, the failure goes to an operator like any other.
 
 ## What replaces `watch.sh`
 

@@ -25,6 +25,12 @@ function rateLimitOf(headers: Headers): RateLimit | null {
   return Object.values(limit).every((v) => v === null) ? null : limit;
 }
 
+/**
+ * GitHub's primary ("API rate limit exceeded") and secondary ("exceeded a secondary rate limit")
+ * rate-limit wording, in its answers and in the errors of tools that relay them.
+ */
+export const GITHUB_RATE_LIMIT_WORDING = /API rate limit exceeded|secondary rate limit/i;
+
 export class GitHubError extends Error {
   constructor(
     message: string,
@@ -38,12 +44,12 @@ export class GitHubError extends Error {
 
   /**
    * GitHub answers a primary or secondary rate limit with 429, or with 403 plus these headers or
-   * a message naming the rate limit ("API rate limit exceeded", "secondary rate limit").
+   * its {@link GITHUB_RATE_LIMIT_WORDING}.
    */
   get rateLimited(): boolean {
     if (this.held || this.status === 429) return true;
     if (this.status !== 403) return false;
-    if (/rate limit/i.test(this.message)) return true;
+    if (GITHUB_RATE_LIMIT_WORDING.test(this.message)) return true;
     return this.rateLimit?.remaining === 0 || (this.rateLimit?.retryAfterSeconds ?? null) !== null;
   }
 }

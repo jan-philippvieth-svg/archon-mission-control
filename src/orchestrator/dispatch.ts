@@ -1,6 +1,7 @@
 // What the dispatcher reads from Archon's gates and failed runs, and the text it writes for the
 // operator. Everything here is pure; the orchestrator acts on it.
 import type { AttentionItem } from "../archon/types.ts";
+import { GITHUB_RATE_LIMIT_WORDING } from "../github/client.ts";
 import type { CompletionReport } from "./reports.ts";
 
 /** The one answer Mission Control gives on its own: finish with the pull request still Draft. */
@@ -21,12 +22,9 @@ export function isDraftExitGate(a: AttentionItem): a is AttentionItem & { occurr
   );
 }
 
-/**
- * GitHub's primary ("API rate limit exceeded") and secondary ("exceeded a secondary rate limit")
- * wording; an AI provider's own rate limit reads differently and stays a failure.
- */
+/** GitHub's rate-limit wording; an AI provider's own rate limit reads differently and stays a failure. */
 export function isRateLimitFailure(error: string | null): boolean {
-  return error !== null && /API rate limit exceeded|secondary rate limit/i.test(error);
+  return error !== null && GITHUB_RATE_LIMIT_WORDING.test(error);
 }
 
 /**
