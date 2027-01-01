@@ -6,6 +6,8 @@ export default defineConfig({
   testDir: "tests/e2e",
   timeout: 60_000,
   retries: 0,
+  // Every spec drives the one demo instance; its autonomy mode and emergency stop are global.
+  workers: 1,
   reporter: [["list"]],
   use: { baseURL: `http://127.0.0.1:${E2E_PORTS.app}`, viewport: { width: 1280, height: 900 } },
   webServer: {

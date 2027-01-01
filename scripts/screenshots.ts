@@ -7,11 +7,18 @@ import { chromium } from "@playwright/test";
 const base = process.argv[2] ?? "http://127.0.0.1:4310";
 const out = process.argv[3] ?? "screenshots-out";
 
+const queued = (await (await fetch(`${base}/api/queue`)).json()) as {
+  entries: Array<{ id: string }>;
+};
+const item = queued.entries[0]?.id;
+if (!item) throw new Error("the demo queue is empty; no item trace to capture");
+
 const VIEWS = [
   ["overview", "/"],
   ["management", "/management"],
   ["developer", "/developer"],
   ["ci", "/ci"],
+  ["capacity", "/capacity"],
   ["operator", "/operator"],
   ["backlog", "/queue"],
   ["health", "/health"],
@@ -19,6 +26,7 @@ const VIEWS = [
   ["decisions", "/decisions"],
   ["activity", "/activity"],
   ["run", "/runs/run-api-0001"],
+  ["item", `/items/${item}`],
   ["ai", "/ai"],
 ] as const;
 
