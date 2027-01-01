@@ -67,6 +67,12 @@ export function harness(
     access: { readOnly: false },
     projects: SYNTHETIC_PROJECTS,
     ...options.config,
+    // Every synthetic project has runs Archon started without Mission Control; holding on them
+    // would keep every other test from launching.
+    orchestrator: {
+      holdForeignLaunches: false,
+      ...(options.config?.orchestrator as Record<string, unknown> | undefined),
+    },
   });
   const app = createApp({
     config,

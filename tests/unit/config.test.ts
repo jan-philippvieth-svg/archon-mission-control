@@ -141,6 +141,7 @@ describe("semantic validation", () => {
       { orchestrator: { operatingHours: [{ days: [1], start: "09:00", end: "09:00" }] } },
     ],
     ["archon.authHeader", { archon: { auth: "header" } }],
+    ["projects.0.workflow", { projects: [{ ...project("cb-a"), workflow: "archon-merge-queue" }] }],
   ])("refuses a configuration with an error at %s", (path, raw) => {
     expect(() => parseConfig(raw)).toThrow(ConfigError);
     expect(() => parseConfig(raw)).toThrow(path);

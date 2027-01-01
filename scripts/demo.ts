@@ -146,7 +146,8 @@ const config = parseConfig({
   archon: { baseUrl: `http://127.0.0.1:${archonPort}` },
   github: { apiUrl: `http://127.0.0.1:${githubPort}`, webUrl: "https://github.example.com" },
   projects: PROJECTS,
-  orchestrator: { tickSeconds: 10 },
+  // The synthetic runs were started outside Mission Control in every project.
+  orchestrator: { tickSeconds: 10, holdForeignLaunches: false },
   billing: { monthlyUsd: 100, label: "synthetic subscription" },
   ci: { accounts: { "demo-org": { includedMinutes: 3000, resetDay: 1 } } },
   ai: { http: { publicUrl: `http://127.0.0.1:${port}` } },

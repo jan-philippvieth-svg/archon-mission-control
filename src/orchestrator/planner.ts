@@ -57,6 +57,80 @@ function pendingLaunches(db: Db): Set<string> {
   );
 }
 
+/** An Archon run in a governed project that carries no Mission Control item marker. */
+export interface OutsideRun {
+  id: string;
+  workflow: string;
+  status: string;
+  startedAt: string;
+}
+
+/** What launched or merged in one project outside Mission Control, newest first. */
+export interface OutsideLaunches {
+  /** Runs of `orchestrator.competingWorkflows`: they hold every start in the project. */
+  competing: OutsideRun[];
+  /** Runs of `orchestrator.mergeWorkflows`: only observed. */
+  merges: OutsideRun[];
+  /** Runs of any other workflow: another launcher is active, so autonomous starts wait. */
+  foreign: OutsideRun[];
+}
+
+/** Prefix of the reason a foreign launcher adds; it holds autonomous starts, not an operator's. */
+export const FOREIGN_LAUNCH_PREFIX = "another launcher (";
+
+/**
+ * Runs without an item marker in a configured project that are still open or started within
+ * `orchestrator.competingLookbackHours`. Mission Control marks every run it launches, so an
+ * unmarked run was started by something else.
+ */
+export function outsideLaunches(db: Db, config: Config, now: number): Map<string, OutsideLaunches> {
+  const o = config.orchestrator;
+  const since = new Date(now - o.competingLookbackHours * 3_600_000).toISOString();
+  const governed = new Set(config.projects.map((p) => p.codebaseId));
+  const terminal = [...TERMINAL_STATUSES];
+  const rows = db
+    .query<
+      { id: string; codebase_id: string; workflow: string; status: string; started_at: string },
+      string[]
+    >(
+      `SELECT id, codebase_id, workflow, status, started_at FROM runs
+       WHERE item_id IS NULL AND codebase_id IS NOT NULL
+       AND (started_at >= ? OR status NOT IN (${terminal.map(() => "?").join(", ")}))
+       ORDER BY started_at DESC`,
+    )
+    .all(since, ...terminal);
+  const byProject = new Map<string, OutsideLaunches>();
+  for (const r of rows) {
+    if (!governed.has(r.codebase_id)) continue;
+    const entry = byProject.get(r.codebase_id) ?? { competing: [], merges: [], foreign: [] };
+    byProject.set(r.codebase_id, entry);
+    const run = { id: r.id, workflow: r.workflow, status: r.status, startedAt: r.started_at };
+    if (o.competingWorkflows.includes(r.workflow)) entry.competing.push(run);
+    else if (o.mergeWorkflows.includes(r.workflow)) entry.merges.push(run);
+    else if (o.holdForeignLaunches) entry.foreign.push(run);
+  }
+  return byProject;
+}
+
+function outsideBlockers(outside: OutsideLaunches | undefined, lookbackHours: number): string[] {
+  if (!outside) return [];
+  const blockers: string[] = [];
+  const named = new Set<string>();
+  for (const run of outside.competing) {
+    if (named.has(run.workflow)) continue;
+    named.add(run.workflow);
+    blockers.push(
+      `${run.workflow} active on this project: run ${run.id} at ${run.startedAt}; disable its trigger binding before Mission Control launches here`,
+    );
+  }
+  const [foreign] = outside.foreign;
+  if (foreign)
+    blockers.push(
+      `${FOREIGN_LAUNCH_PREFIX}no Mission Control marker): run ${foreign.id} of ${foreign.workflow} started ${foreign.startedAt}; autonomous launches here wait until no such run is open or started within ${lookbackHours} h`,
+    );
+  return blockers;
+}
+
 /**
  * Archon runs that hold capacity: running ones of any origin, except runs whose owner Archon
  * reports unreachable (no live process; they wait for recovery), plus every other active item:
@@ -160,11 +234,15 @@ export function buildQueueView(
     for (const d of i.dependsOn) dependents.set(d, (dependents.get(d) ?? 0) + 1);
   }
   const launching = pendingLaunches(db);
+  const outside = outsideLaunches(db, config, now);
   const entryFor = (item: WorkItem): QueueEntry => {
     const project = projects.get(item.projectId);
     const blockers = queueBlockers(item, project, byId, now);
     blockers.push(...externalCiBlockers(db, item, byId, projects));
     if (launching.has(item.id)) blockers.push("launch in progress");
+    blockers.push(
+      ...outsideBlockers(outside.get(item.projectId), config.orchestrator.competingLookbackHours),
+    );
     const workflow = item.workflow ?? project?.workflow ?? "";
     return {
       item,

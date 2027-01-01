@@ -46,7 +46,7 @@ const seeds: RunSeed[] = [
     active_nodes: ["implement"],
     owner_observation: "reachable",
     working_path: "/srv/archon/worktrees/demo-api/run-api-0001",
-    user_message: "Add pagination to the list endpoint\nmission-control-item: wi-demo-1",
+    user_message: "Add pagination to the list endpoint",
     metadata: { total_cost_usd: 0.42, total_tokens_in: 120000, total_tokens_out: 18000 },
     nodes: [
       { node_id: "plan", state: "completed" },
