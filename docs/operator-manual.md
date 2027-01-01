@@ -321,14 +321,16 @@ leave them.
 
 The **Draft guard** card on the Operator page shows its state (active, paused: emergency stop,
 inactive: read-only, inactive: no write token, off), its last run and success, consecutive
-failures, the last error, the next attempt, the lease holder and, per repository, how many
-governed pull requests and how many with ambiguous provenance were not Draft at its last read. A
-pill ending in "failing" means the last run failed: one repository or pull request that could not
-be read is skipped, the others are still guarded, and the last error names it. A repository whose
-read failed backs off on its own (doubling from twice the interval up to 15 minutes) while the
-others keep the normal interval; its row keeps its last counts, marked **stale** ("not read by the
-last run"). When the guard is
-off (no GitHub token, or both Draft rules off) the card says so and nothing else.
+failures, the last error, the next attempt, the lease holder and a row for every configured
+repository: how many governed pull requests and how many with ambiguous provenance were not Draft
+at its last read, marked **ok**, **stale** (not read by the last run), **failing** (its last read
+failed; the row shows the error and when it is read next) or **never read**. A pill ending in
+"failing" means a run failed since the last success: one repository or pull request that could
+not be read is skipped, the others are still guarded, and the last error names it. A repository
+whose read failed backs off on its own (doubling from twice the interval up to 15 minutes) while
+the others keep the normal interval; a run that only skips it while reading the others does not
+count as another failure. When the guard is off (no GitHub token, or both Draft rules off) the
+card says so and nothing else.
 
 ## Limits and permissions
 
