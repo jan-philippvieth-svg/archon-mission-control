@@ -449,8 +449,8 @@ export class Queue {
             );
           }
           this.set(cmd.itemId, { paused: cmd.paused ? 1 : 0 });
-          if (item.paused && !cmd.paused)
-            this.resumeWaiting(item, this.lastPausedAt("item_id", item.id, "pause"));
+          if (item.paused && !cmd.paused && !this.project(item.projectId)?.paused)
+            this.resumeWaiting(item);
           break;
         }
         case "defer":
@@ -507,11 +507,9 @@ export class Queue {
         case "pauseProject": {
           const project = this.project(cmd.projectId);
           if (!project) throw new QueueError(`unknown project ${cmd.projectId}`);
-          if (project.paused && !cmd.paused) {
-            const pausedAt = this.lastPausedAt("project_id", project.id, "pauseProject");
+          if (project.paused && !cmd.paused)
             for (const item of this.items({ states: ["queued"] }))
-              if (item.projectId === project.id && !item.paused) this.resumeWaiting(item, pausedAt);
-          }
+              if (item.projectId === project.id && !item.paused) this.resumeWaiting(item);
           this.db
             .query("UPDATE projects SET paused = ?, updated_at = ? WHERE id = ?")
             .run(cmd.paused ? 1 : 0, this.now(), cmd.projectId);
@@ -586,26 +584,33 @@ export class Queue {
     })();
   }
 
-  private lastPausedAt(
-    column: "item_id" | "project_id",
-    id: string,
-    command: "pause" | "pauseProject",
-  ): string | null {
-    return (
-      this.db
-        .query<{ at: string }, [string, string]>(
-          `SELECT at FROM queue_events WHERE ${column} = ? AND command = ?
-           AND json_extract(payload, '$.paused') = 1 ORDER BY id DESC LIMIT 1`,
-        )
-        .get(id, command)?.at ?? null
-    );
+  /** Start of the item's current hold; overlapping item and project pauses are one hold. */
+  private heldSince(item: WorkItem): string | null {
+    const events = this.db
+      .query<{ at: string; command: string; paused: number }, [string, string]>(
+        `SELECT at, command, json_extract(payload, '$.paused') AS paused FROM queue_events
+         WHERE (command = 'pause' AND item_id = ?) OR (command = 'pauseProject' AND project_id = ?)
+         ORDER BY id`,
+      )
+      .all(item.id, item.projectId);
+    let itemPaused = false;
+    let projectPaused = false;
+    let since: string | null = null;
+    for (const e of events) {
+      const held = itemPaused || projectPaused;
+      if (e.command === "pause") itemPaused = e.paused === 1;
+      else projectPaused = e.paused === 1;
+      if (!held && (itemPaused || projectPaused)) since = e.at;
+    }
+    return since;
   }
 
-  /** Time paused is not time waiting: aging continues from where the pause stopped it. */
-  private resumeWaiting(item: WorkItem, pausedAt: string | null): void {
-    if (!pausedAt) return;
+  /** Time paused is not time waiting: aging continues from where the hold stopped it. */
+  private resumeWaiting(item: WorkItem): void {
+    const heldAt = this.heldSince(item);
+    if (!heldAt) return;
     const waiting = Date.parse(item.waitingSince);
-    const paused = Date.parse(this.now()) - Math.max(waiting, Date.parse(pausedAt));
+    const paused = Date.parse(this.now()) - Math.max(waiting, Date.parse(heldAt));
     this.set(item.id, { waiting_since: new Date(waiting + paused).toISOString() });
   }
 
