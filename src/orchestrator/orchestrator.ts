@@ -316,7 +316,7 @@ export class Orchestrator {
       const runs = new Map(archon.runs.map((r) => [r.id, r]));
       await this.reconcileIntents(runs, report);
       await this.syncItems(runs, archon.runsRead, report);
-      await this.syncGates(archon.attention, report.autonomy.active, report);
+      await this.syncGates(archon.attention, report);
       this.syncCapacity(report.autonomy.active);
       if (archon.runsRead) this.syncRunHealth(archon.runs);
       if (report.autonomy.active) await this.recoverOwnerDiedRuns(runs, report);
@@ -1008,20 +1008,17 @@ export class Orchestrator {
       }
     }
 
-    if (run.status === "failed" && isRateLimitFailure(error))
+    const policy = this.d.config.orchestrator.failurePolicy;
+    const maxCost = this.d.config.orchestrator.budgets.perItemMaxCostUsd;
+    const mayAutoResume =
+      item.autoResumes < policy.maxAutoResumes &&
+      (maxCost === undefined || this.itemCost(item.id) < maxCost);
+    if (run.status === "failed" && isRateLimitFailure(error) && mayAutoResume)
       return this.resumeAfterRateLimit(item, run, evidence, report);
     const workflowScope = run.status === "failed" && isWorkflowScopeFailure(error);
     if (run.status === "failed" && !workflowScope) {
-      const policy = this.d.config.orchestrator.failurePolicy;
       const autonomy = autonomyActive(this.d.db, this.d.config, this.now());
-      const maxCost = this.d.config.orchestrator.budgets.perItemMaxCostUsd;
-      const withinCost = maxCost === undefined || this.itemCost(item.id) < maxCost;
-      if (
-        autonomy.active &&
-        this.isPublishFailure(failingNode) &&
-        item.autoResumes < policy.maxAutoResumes &&
-        withinCost
-      ) {
+      if (autonomy.active && this.isPublishFailure(failingNode) && mayAutoResume) {
         const resumed = await this.act(
           "resume",
           "resume",
@@ -1108,7 +1105,9 @@ export class Orchestrator {
    * A run that failed on GitHub's rate limit does not fail its item: the item keeps its run and
    * slot, an open decision shows the hold, and while autonomy is active the run is resumed once
    * this process holds no rate-limit hold and the backoff since the failure or the last attempt
-   * has passed (one minute, doubling per attempt, at most an hour). Returns the decision key.
+   * has passed (one minute, doubling per attempt, at most an hour). Each resume counts against
+   * the failure policy's automatic resumes; once those or the item's cost budget are used up the
+   * failure is handled like any other. Returns the decision key.
    */
   private async resumeAfterRateLimit(
     item: WorkItem,
@@ -1136,7 +1135,7 @@ export class Orchestrator {
         runId: run.id,
         projectId: item.projectId,
         title: `Run ${run.id} of "${item.title}" stopped at GitHub's rate limit; it is resumed, not failed`,
-        why: `A node failed on GitHub's rate limit, a budget everything using the same GitHub identity shares. The item keeps its run and its slot. While autonomy is active, Mission Control resumes the run once it holds no rate-limit hold itself, at ${due} at the earliest; each further attempt waits twice as long, up to an hour. Resume it here to go earlier.`,
+        why: `A node failed on GitHub's rate limit, a budget everything using the same GitHub identity shares. The item keeps its run and its slot. While autonomy is active, Mission Control resumes the run once it holds no rate-limit hold itself, at ${due} at the earliest; each further attempt waits twice as long, up to an hour. The item has used ${item.autoResumes} of ${this.d.config.orchestrator.failurePolicy.maxAutoResumes} automatic resumes; once they or its cost budget are used up, the failure goes to an operator. Resume it here to go earlier.`,
         evidence,
         dedupeKey: key,
       },
@@ -1163,11 +1162,11 @@ export class Orchestrator {
       ORCHESTRATOR,
       () => this.d.archon.resume(run.id),
     );
-    report.notes.push(
-      resumed.ok
-        ? `resumed ${run.id} after GitHub's rate limit`
-        : `resuming ${run.id} after GitHub's rate limit failed: ${resumed.error}`,
-    );
+    if (resumed.ok) {
+      this.d.queue.lifecycle({ type: "autoResumed", itemId: item.id, runId: run.id }, ORCHESTRATOR);
+      report.notes.push(`resumed ${run.id} after GitHub's rate limit`);
+    } else
+      report.notes.push(`resuming ${run.id} after GitHub's rate limit failed: ${resumed.error}`);
     return key;
   }
 
@@ -1208,11 +1207,7 @@ export class Orchestrator {
    * Control launched, while autonomy is active, the gate that would take the pull request out of
    * Draft is answered `finish`, so the pull request stays Draft. No other answer is ever sent.
    */
-  private async syncGates(
-    attention: AttentionItem[],
-    autonomy: boolean,
-    report: TickReport,
-  ): Promise<void> {
+  private async syncGates(attention: AttentionItem[], report: TickReport): Promise<void> {
     const keep = new Set<string>();
     for (const a of attention) {
       if (a.kind === "usage_limit") continue;
@@ -1224,7 +1219,7 @@ export class Orchestrator {
       const evidence: Evidence[] = [{ label: `Archon run ${a.runId}`, url: this.runUrl(a.runId) }];
       if (a.options?.length) evidence.push({ label: "Options", detail: a.options.join(", ") });
       if (itemId && isDraftExitGate(a)) {
-        const answer = await this.answerDraftExitGate(a, itemId, autonomy, report);
+        const answer = await this.answerDraftExitGate(a, itemId, report);
         if (answer === null) continue;
         evidence.push({ label: `Automatic "${DRAFT_EXIT_FINISH}"`, detail: answer });
       }
@@ -1260,13 +1255,13 @@ export class Orchestrator {
   private async answerDraftExitGate(
     a: AttentionItem & { occurrence: string },
     itemId: string,
-    autonomy: boolean,
     report: TickReport,
   ): Promise<string | null> {
     const key = `gate-finish:${a.runId}:${a.occurrence}`;
     // Archon may still list a gate it has accepted an answer for; it is never answered twice.
     if (hasDecision(this.d.db, key)) return null;
-    if (!autonomy)
+    // Read now, not at the tick's start: an emergency stop engaged meanwhile stops the answer.
+    if (!autonomyActive(this.d.db, this.d.config, this.now()).active)
       return "sent only while autonomy is active and the emergency stop is clear; answer it yourself meanwhile";
     const r = await this.act(
       "answer",
