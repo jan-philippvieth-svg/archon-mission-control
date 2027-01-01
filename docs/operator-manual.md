@@ -184,7 +184,8 @@ The Draft guard keeps pull requests from Mission Control's own runs in Draft and
 rewrites closing keywords to `Refs`. It runs on its own every `actions.draftGuard.intervalSeconds`,
 whether Archon is up or not, and reads pull requests live from GitHub. It writes only to pull
 requests whose head branch Mission Control's database ties to a run it launched: the branch a
-launched work item records, or the branch a launched run's worktree is named after. A pull
+launched work item records, or the branch a launched run's worktree is checked out for (its
+whole path below `worktrees/`). A pull
 request a run opens from any other branch has no provenance unless its work item records that
 branch, and is left alone. A pull request with only hints (a `github.governedBranchPrefix` match,
 an Archon run Mission Control did not launch, a fork head) gets a decision listing the evidence
@@ -194,7 +195,10 @@ leave them.
 The **Draft guard** card on the Operator page shows its state (active, paused: emergency stop,
 inactive: read-only, inactive: no write token, off), its last run and success, consecutive
 failures, the last error, the next attempt, the lease holder and, per repository, how many
-governed pull requests were not Draft at its last read.
+governed pull requests and how many with ambiguous provenance were not Draft at its last read. A
+pill ending in "failing" means the last run failed: one repository or pull request that could not
+be read is skipped, the others are still guarded, and the last error names it. When the guard is
+off (no GitHub token, or both Draft rules off) the card says so and nothing else.
 
 ## Limits and permissions
 

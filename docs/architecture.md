@@ -171,17 +171,21 @@ switch (autonomy already authorises launches), and a plugin interface for source
 `DraftGuard` (`src/github/guard.ts`) runs in the service process on its own `setTimeout` chain
 (`actions.draftGuard.intervalSeconds`), with its own lease and state row (`draft_guard_state`,
 migration 5). It needs neither Archon nor the tick: it lists open pull requests live from GitHub
-(every page), re-reads each pull request and renews its lease right before a write, backs off
+(every page; a repository with more open pull requests than 20 pages hold fails the run), re-reads
+each pull request and renews its lease right before a write, backs off
 exponentially on failure (at most 15 minutes), and raises a `draft` decision from the second
 consecutive failure or when no run succeeded within `actions.draftGuard.staleAfterMinutes`; both
-resolve on the next success. A run that outlives its lease TTL is treated as hung: the next run
+resolve on the next success. A failed read skips only its repository or pull request; the run
+still guards the others and then counts as failed. A run that outlives its lease TTL is treated as hung: the next run
 takes a new lease token, and the hung run's pre-write renewal fails, so it writes nothing more.
 Under the emergency stop or `access.readOnly` it keeps reading and records how many governed pull
 requests are not Draft, but writes nothing and raises no decision. A pull request is **governed**
 only with positive provenance in Mission Control's own database: its head branch is in the
 project's repository and is either the recorded `branch` of a work item Mission Control launched
 (a launch intent that Archon accepted, or a run Mission Control launched or linked for the item),
-or the name of the worktree of such a run (Archon names a run's worktree after its branch). It is
+or exactly the path below `worktrees/` in such a run's `working_path` (Archon checks a run's branch
+out at `<root>/worktrees/<branch>`; a mere suffix match would tie a manual `login` branch to a run
+on `feat/login`). It is
 **ambiguous** when it only has hints — a `github.governedBranchPrefix` match, the worktree of an
 Archon run Mission Control only observed, a work item that records the branch but was never
 launched, or governed evidence on a fork head — and then gets a `draft` decision that lists the
