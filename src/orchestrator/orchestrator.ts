@@ -196,6 +196,7 @@ const AUTO_RECOVERY_SKIPPED = "automatic recovery skipped";
 
 /** Names the resumes of runs that failed on GitHub's rate limit, which back off between attempts. */
 const RATE_LIMIT_RESUME = "GitHub rate limit";
+const PUBLISH_RESUME = "publish-step failure";
 const RATE_LIMIT_RESUME_BASE_MS = 60_000;
 const RATE_LIMIT_RESUME_MAX_MS = 60 * 60_000;
 const RATE_LIMITED_RUN = "github-rate-limit-run:";
@@ -1116,12 +1117,15 @@ export class Orchestrator {
 
     const policy = this.d.config.orchestrator.failurePolicy;
     const maxCost = this.d.config.orchestrator.budgets.perItemMaxCostUsd;
-    // A rate-limit resume Archon did not accept counts too, or a run it refuses to resume would
-    // be retried forever.
-    const unacceptedRateLimitResumes = intents(this.d.db, { itemId: item.id }).filter(
-      (i) => i.kind === "resume" && i.params.reason === RATE_LIMIT_RESUME && i.outcome !== "done",
+    // An automatic resume Archon did not accept (refused, in flight, unanswered) counts too, or a
+    // run it never resumes would be retried forever.
+    const unacceptedAutoResumes = intents(this.d.db, { itemId: item.id }).filter(
+      (i) =>
+        i.kind === "resume" &&
+        (i.params.reason === RATE_LIMIT_RESUME || i.params.reason === PUBLISH_RESUME) &&
+        i.outcome !== "done",
     ).length;
-    const usedAutoResumes = item.autoResumes + unacceptedRateLimitResumes;
+    const usedAutoResumes = item.autoResumes + unacceptedAutoResumes;
     const mayAutoResume =
       usedAutoResumes < policy.maxAutoResumes &&
       (maxCost === undefined || this.itemCost(item.id) < maxCost);
@@ -1136,7 +1140,7 @@ export class Orchestrator {
       if (autonomy.active && this.isPublishFailure(failingNode) && mayAutoResume) {
         const resumed = await this.resumeAfterBackup(
           { itemId: item.id, runId: run.id },
-          { reason: "publish-step failure" },
+          { reason: PUBLISH_RESUME },
           ORCHESTRATOR,
           run,
         );
@@ -2017,7 +2021,11 @@ export class Orchestrator {
       `Archon still reports run ${live.id} failed at ${live.completed_at}, so the resume did not take effect`,
       this.now(),
     );
-    const backup = await this.backupForIntervention(live.id, { live });
+    // An operator's resume may follow a hand edit of the worktree, so it gets a fresh backup.
+    const backup = await this.backupForIntervention(live.id, {
+      live,
+      reuseAfterEnd: actor.kind === "orchestrator",
+    });
     if (!backup.ok)
       return {
         ...refused(
