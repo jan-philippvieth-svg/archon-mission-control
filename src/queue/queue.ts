@@ -449,6 +449,8 @@ export class Queue {
             );
           }
           this.set(cmd.itemId, { paused: cmd.paused ? 1 : 0 });
+          if (item.paused && !cmd.paused)
+            this.resumeWaiting(item, this.lastPausedAt("item_id", item.id, "pause"));
           break;
         }
         case "defer":
@@ -502,13 +504,20 @@ export class Queue {
             .run(cmd.priority, this.now(), cmd.projectId);
           this.event(actor, cmd.type, null, cmd.projectId, cmd);
           return;
-        case "pauseProject":
-          this.requireProject(cmd.projectId);
+        case "pauseProject": {
+          const project = this.project(cmd.projectId);
+          if (!project) throw new QueueError(`unknown project ${cmd.projectId}`);
+          if (project.paused && !cmd.paused) {
+            const pausedAt = this.lastPausedAt("project_id", project.id, "pauseProject");
+            for (const item of this.items({ states: ["queued"] }))
+              if (item.projectId === project.id && !item.paused) this.resumeWaiting(item, pausedAt);
+          }
           this.db
             .query("UPDATE projects SET paused = ?, updated_at = ? WHERE id = ?")
             .run(cmd.paused ? 1 : 0, this.now(), cmd.projectId);
           this.event(actor, cmd.type, null, cmd.projectId, cmd);
           return;
+        }
         case "moveProject": {
           const projects = this.projects();
           const index = projects.findIndex((p) => p.id === cmd.projectId);
@@ -575,6 +584,29 @@ export class Queue {
       }
       this.event(actor, cmd.type, item.id, item.projectId, cmd);
     })();
+  }
+
+  private lastPausedAt(
+    column: "item_id" | "project_id",
+    id: string,
+    command: "pause" | "pauseProject",
+  ): string | null {
+    return (
+      this.db
+        .query<{ at: string }, [string, string]>(
+          `SELECT at FROM queue_events WHERE ${column} = ? AND command = ?
+           AND json_extract(payload, '$.paused') = 1 ORDER BY id DESC LIMIT 1`,
+        )
+        .get(id, command)?.at ?? null
+    );
+  }
+
+  /** Time paused is not time waiting: aging continues from where the pause stopped it. */
+  private resumeWaiting(item: WorkItem, pausedAt: string | null): void {
+    if (!pausedAt) return;
+    const waiting = Date.parse(item.waitingSince);
+    const paused = Date.parse(this.now()) - Math.max(waiting, Date.parse(pausedAt));
+    this.set(item.id, { waiting_since: new Date(waiting + paused).toISOString() });
   }
 
   private requireOpen(itemId: string): void {
