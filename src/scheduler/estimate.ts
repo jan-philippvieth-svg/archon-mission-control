@@ -1,3 +1,4 @@
+import type { RunnerClass } from "../ci/detect.ts";
 import {
   type Config,
   type ResourceEstimate,
@@ -93,12 +94,15 @@ export interface CiHistory {
 export function measuredCiMinutes(db: Db, repo: string, now: number): CiHistory | null {
   const since = new Date(now - 30 * 86_400_000).toISOString();
   const r = db
-    .query<{ minutes: number | null; commits: number; larger: number | null }, [string, string]>(
+    .query<
+      { minutes: number | null; commits: number; larger: number | null },
+      [RunnerClass, string, string]
+    >(
       `SELECT SUM(billable_minutes) AS minutes, COUNT(DISTINCT head_sha) AS commits,
-         MAX(runner_class = 'larger') AS larger
+         MAX(runner_class = ?) AS larger
        FROM ci_job_timings WHERE repo = ? AND started_at >= ?`,
     )
-    .get(repo, since);
+    .get("larger", repo, since);
   if (!r || r.commits === 0) return null;
   return {
     minutesPerCommit: (r.minutes ?? 0) / r.commits,

@@ -22,6 +22,7 @@ import { type LedgerEntry, type LedgerStatus, listLedger, unverifiedForSha } fro
 import { ciKeys, type RunHistory } from "../ci/monitor.ts";
 import { type Probe, planReplay, type ReplayPlan } from "../ci/replay.ts";
 import type { Config, TaskClass } from "../config/schema.ts";
+import { actionsEnforced } from "../config/semantics.ts";
 import type {
   BillingUsageItem,
   Budget,
@@ -424,7 +425,7 @@ export class ReadModel {
       windows,
       actions: this.ciAccounts().map((a) => ({
         ...a,
-        enforced: config.quota.githubActions.enforce && a.limits?.includedMinutes !== undefined,
+        enforced: actionsEnforced(config, a.owner),
       })),
       host: this.app.health(),
       forecast,
