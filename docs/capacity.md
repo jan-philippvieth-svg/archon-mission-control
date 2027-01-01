@@ -180,6 +180,8 @@ the strategy (**Start (override strategy)** in Backlog, audited as `strategy.ove
 override never lifts any other reason. It never lifts a GitHub Actions hold either (larger
 runners, minutes beyond the included allowance, or usage unknown this period): those starts could
 spend paid minutes, so Backlog offers no override for them and the server refuses one.
+Conservative mode's 20 % Actions reserve alone is overridable: that start stays within the included
+minutes.
 
 ## Exhaustion, checkpoint and resume
 

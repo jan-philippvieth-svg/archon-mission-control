@@ -1407,6 +1407,69 @@ describe("capacity strategy", () => {
     expect(h.archonPosts()).toEqual([]);
   });
 
+  describe("GitHub Actions holds and the strategy override", () => {
+    function enforced(reportedMinutes: number | null) {
+      const h = harness({
+        config: {
+          ...quota,
+          quota: { ...quota.quota, githubActions: { enforce: true } },
+          ci: { accounts: { "demo-org": { includedMinutes: 100 } } },
+        },
+      });
+      recordManualReading(
+        h.app.db,
+        h.app.config,
+        { windowId: "five-hour", used: 10 },
+        operator,
+        h.now(),
+      );
+      if (reportedMinutes !== null)
+        h.github.ci.usage["demo-org"] = [
+          {
+            date: "2026-06-01",
+            product: "actions",
+            sku: "actions_linux",
+            quantity: reportedMinutes,
+            unitType: "minutes",
+            grossAmount: 0,
+            discountAmount: 0,
+            netAmount: 0,
+          },
+        ];
+      const id = createItem(h, "Docs task", "cb-demo-docs", { taskClass: "light" });
+      const strategy = () =>
+        h.app.orchestrator.view().entries.find((e) => e.item.id === id)?.admission?.strategy;
+      const start = () =>
+        h.app.orchestrator.operatorAction(
+          { type: "start", itemId: id, overrideStrategy: true },
+          operator,
+        );
+      return { h, strategy, start };
+    }
+
+    test("usage unknown this period refuses the override", async () => {
+      const { h, strategy, start } = enforced(null);
+      await h.app.orchestrator.tick();
+      expect(strategy()).toMatchObject({ verdict: "wait", paid: true });
+      await expect(start()).rejects.toThrow(/GitHub Actions usage for demo-org is unknown/);
+      expect(h.archonPosts()).toEqual([]);
+    });
+
+    /** 66 used + 15 reserved for the harness's running work + 15 needed fits 100, not 80. */
+    test("only the conservative reserve holds it: an operator may override", async () => {
+      const { h, strategy, start } = enforced(66);
+      setStrategyMode(h.app.db, "conservative", operator, h.now());
+      await h.app.orchestrator.tick();
+      expect(strategy()).toMatchObject({
+        verdict: "wait",
+        paid: false,
+        reasons: [expect.stringContaining("keeps a 20% reserve")],
+      });
+      await start();
+      expect(runPosts(h)).toHaveLength(1);
+    });
+  });
+
   describe("in-flight Actions reservation", () => {
     const held =
       "strategy (maximize-included-usage): GitHub Actions demo-org: 80 of 110 included minutes used, 20 reserved for running work, needs 15 (measured per commit (2 commits, last 30 days)); no paid overage";
@@ -1457,6 +1520,14 @@ describe("capacity strategy", () => {
       expect((await h.app.orchestrator.tick()).launched).toBe(a);
       expect(reasons()).toEqual([held]);
       expect((await h.app.orchestrator.tick()).launched).toBeNull();
+      const posts = h.archonPosts().length;
+      await expect(
+        h.app.orchestrator.operatorAction(
+          { type: "start", itemId: b, overrideStrategy: true },
+          operator,
+        ),
+      ).rejects.toThrow(/; no paid overage$/);
+      expect(h.archonPosts().length).toBe(posts);
 
       const runId = h.app.queue.item(a).currentRunId as string;
       await h.archon.app.request(`/__mock/runs/${runId}/finish`, { method: "POST", body: "{}" });

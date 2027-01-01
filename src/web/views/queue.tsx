@@ -296,6 +296,12 @@ function ItemRow(props: {
                 Start now
               </button>
             )}
+            {strategy?.paid && (
+              <span class="muted">
+                {" "}
+                no override: this start could spend paid GitHub Actions minutes
+              </span>
+            )}
           </Form>
           <Form ctx={ctx} action="/actions/queue" class="inline">
             <input type="hidden" name="type" value="drop" />

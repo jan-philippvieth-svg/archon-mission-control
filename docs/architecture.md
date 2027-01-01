@@ -159,9 +159,9 @@ by priority, except that in maximize mode a later admitted item that finishes be
 reset may go before one that would not. So security, budgets, gates, Draft rules, operator
 decisions and host limits keep precedence, launches still pass only through `tick`'s autonomy gate
 or an operator's start, and the operator may override a hold that is only the strategy's
-(audited), unless it is a GitHub Actions hold: `StrategyVerdict.paid` marks a start that could
-spend paid minutes, and `strategyOverridable` (`src/orchestrator/planner.ts`), shared by the
-server and Backlog, refuses the override for it. Quota readings and the mode live in migration 4 (`quota_readings`, `strategy_state`);
+(audited), unless it is a GitHub Actions hold other than conservative mode's reserve:
+`StrategyVerdict.paid` marks a start that could spend paid minutes, and `strategyOverridable`
+(`src/orchestrator/planner.ts`), shared by the server and Backlog, refuses the override for it. Quota readings and the mode live in migration 4 (`quota_readings`, `strategy_state`);
 manual entries and mode changes are audited. Only what the operator configured is judged:
 without `quota.windows` or Actions enforcement no strategy context exists. Mission Control does
 not guess instead: while a window or an owner's included Actions minutes is missing, a reason

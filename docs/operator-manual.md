@@ -135,7 +135,9 @@ or should be downsized.
 - **Override.** An item held only by the strategy shows **Start (override strategy)** in Backlog.
   The start is audited as `strategy.override`; host, security, budget and queue reasons still
   refuse it, and so does a GitHub Actions hold (larger runners, minutes beyond the included
-  allowance, usage unknown), because that start could spend paid minutes.
+  allowance, usage unknown), because that start could spend paid minutes. Conservative mode's 20 %
+  Actions reserve is not such a hold: a start that still fits the included minutes can be
+  overridden.
 - **Downsize** is advice only: change the item's class yourself if a smaller package fits.
 - **Exhausted.** New work waits for the reset, running work continues (Mission Control never
   cancels it), and a `capacity` decision records the window and reset. The hold releases by

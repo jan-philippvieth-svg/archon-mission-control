@@ -103,7 +103,7 @@ interface Outcome {
   reason: string;
   limit: string;
   until: string | null;
-  paid?: true;
+  paid?: boolean;
 }
 
 function judgeWindow(
@@ -249,7 +249,7 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
     reason: `GitHub Actions ${state.owner}: ${reported} of ${state.includedMinutes} included minutes used, ${reserved} reserved for running work, needs ${need.value} (${need.basis})${margin ? ", keeps a 20% reserve" : ""}; no paid overage`,
     limit,
     until: state.period.end,
-    paid: true,
+    paid: reported + reserved + need.value > state.includedMinutes,
   };
 }
 
