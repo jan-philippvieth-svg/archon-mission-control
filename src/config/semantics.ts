@@ -24,7 +24,7 @@ function validTimezone(timezone: string): boolean {
 }
 
 /** Whether autonomous work could launch at all once an operator switches autonomy on. */
-export function autonomyPossible(config: Config): boolean {
+function autonomyPossible(config: Config): boolean {
   return !config.access.readOnly && config.autonomy.allowedModes.length > 0;
 }
 
@@ -46,7 +46,7 @@ export function actionsEnforced(config: Config, owner: string): boolean {
  * What keeps Mission Control from holding autonomous work at every included limit; empty when
  * nothing does. Actions minutes matter only for owners of a configured repository.
  */
-export function includedUsageGaps(config: Config): string[] {
+function includedUsageGaps(config: Config): string[] {
   const gaps: string[] = [];
   if (config.quota.windows.length === 0)
     gaps.push("quota.windows is empty, so no AI subscription window is measured");
