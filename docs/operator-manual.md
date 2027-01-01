@@ -45,6 +45,16 @@ there is none.
   its value and source. A manual priority or a pin wins over the recommendation, and the item
   says which won and why. Resource limits and security rules win over both.
 - Each item's **trace** (its id links to `/items/<id>`) shows every step and why it waits now.
+- **New request** adds an item to a project; with `actions.createIssues` and a write token you
+  can also open a GitHub issue for it.
+- Reordering never touches a running item. **Pause running item** cancels its Archon run only
+  after you confirm; the worktree and branch stay and the next launch adopts them. Its
+  uncommitted work is backed up first when the worktree is readable (see
+  [Backups before cancel and abandon](#backups-before-cancel-and-abandon)).
+- Project priorities and project pause live in the Operator view.
+- Every change is stored in an append-only history with who and when.
+- `amc import-legacy --manifest FILE` brings a backlog that chat sessions kept in plain files
+  into the queue, every item paused; see [Importing a file-kept backlog](import-legacy.md).
 
 ### How priorities are decided
 
@@ -61,8 +71,8 @@ allows is the next to start. These rules hold, and each is covered by a test:
    host and slot limits, budgets and the capacity strategy. A held item keeps its place and the
    next startable one below it starts. An item whose aging is at its maximum and that waits only
    for capacity reserves that capacity: lower items wait until it starts.
-5. **Aging counts only time an item could have started.** Time paused (item or project) does not
-   count, and a deferred item ages from the end of its deferral.
+5. **Aging counts only time an item could have started.** Time paused (item or project, also
+   when the two overlap) does not count, and a deferred item ages from the end of its deferral.
 6. **Imported items** (`amc import-legacy`) arrive paused with a manual priority from the
    manifest or from their `ap<n>` / `ws-<letter>` order, so the pack's order holds between them;
    they start aging when you unpause them. Their manual priority is computed once, at import: a
@@ -76,16 +86,6 @@ Known limits:
 - **↑/↓** gives the item a manual priority half a point past its neighbour. When several
   neighbours share that priority, as new items of one project do, the item moves past all of
   them.
-- **New request** adds an item to a project; with `actions.createIssues` and a write token you
-  can also open a GitHub issue for it.
-- Reordering never touches a running item. **Pause running item** cancels its Archon run only
-  after you confirm; the worktree and branch stay and the next launch adopts them. Its
-  uncommitted work is backed up first when the worktree is readable (see
-  [Backups before cancel and abandon](#backups-before-cancel-and-abandon)).
-- Project priorities and project pause live in the Operator view.
-- Every change is stored in an append-only history with who and when.
-- `amc import-legacy --manifest FILE` brings a backlog that chat sessions kept in plain files
-  into the queue, every item paused; see [Importing a file-kept backlog](import-legacy.md).
 
 ## Decisions
 
