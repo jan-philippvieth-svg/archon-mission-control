@@ -326,7 +326,7 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
       pinned: e.item.pinned,
       paused: e.item.paused,
       isNext: e.isNext,
-      waiting: (e.admission?.reasons ?? e.blockers).map((w) => untrusted(w, BUDGET.text)),
+      waiting: (e.admission?.reasons ?? e.blockers).map((w) => untrusted(w.text, BUDGET.text)),
     }));
     return {
       data: {

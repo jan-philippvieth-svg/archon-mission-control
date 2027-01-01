@@ -237,7 +237,7 @@ describe("launching", () => {
     await h.app.orchestrator.tick();
     expect(h.archonPosts()).toEqual([]);
     const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
-    expect(entry?.admission?.reasons.join()).toContain("PID headroom");
+    expect(entry?.admission?.reasons.map((r) => r.text).join()).toContain("PID headroom");
   });
 });
 
@@ -472,7 +472,7 @@ describe("single orchestrator", () => {
     expect((await h.app.orchestrator.tick()).launched).toBe(docs);
     await h.app.orchestrator.tick();
     const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === api);
-    expect(entry?.blockers.join()).toContain(
+    expect(entry?.blockers.map((r) => r.text).join()).toContain(
       "archon-build-queue active on this project: run run-build-queue",
     );
     await expect(
@@ -533,7 +533,7 @@ describe("foreign launchers", () => {
     expect((await h.app.orchestrator.tick()).launched).toBeNull();
     expect(runPosts(h)).toHaveLength(1);
     const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === api);
-    expect(entry?.admission?.reasons.join()).toContain(
+    expect(entry?.admission?.reasons.map((r) => r.text).join()).toContain(
       "another launcher (no Mission Control marker): run run-chat-launched of demo-implement",
     );
     const decisions = listDecisions(h.app.db, { status: "open" }).filter((d) =>
@@ -572,7 +572,7 @@ describe("foreign launchers", () => {
     await h.app.orchestrator.tick();
     expect(openKeys(h, "foreign-launcher:")).toEqual([]);
     const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === api);
-    expect(entry?.admission?.reasons.join()).toContain("another launcher (");
+    expect(entry?.admission?.reasons.map((r) => r.text).join()).toContain("another launcher (");
 
     setMode(h.app.db, { mode: "continuous", confirm: true }, operator, h.app.config, h.now());
     await h.app.orchestrator.tick();
@@ -1052,7 +1052,9 @@ describe("slots", () => {
   test("a running run whose owner is reachable keeps its slot", async () => {
     const { view, waiting } = await besideLiveRun(harness(), "reachable");
     expect(view.running.map((w) => w.id).sort()).toEqual(["run-api-0001", "run-owned"]);
-    expect(waiting?.admission?.reasons.join()).toContain("medium slots full (2/2)");
+    expect(waiting?.admission?.reasons.map((r) => r.text).join()).toContain(
+      "medium slots full (2/2)",
+    );
   });
 
   test("a run paused at a gate keeps its slot", async () => {
@@ -1082,7 +1084,9 @@ describe("slots", () => {
     const view = h.app.orchestrator.view(true);
     expect(view.running.map((w) => w.id).sort()).toEqual(["run-slot-0", "run-slot-1"]);
     const third = view.entries.find((e) => e.item.id === ids[2]);
-    expect(third?.admission?.reasons.join()).toContain("medium slots full (2/2)");
+    expect(third?.admission?.reasons.map((r) => r.text).join()).toContain(
+      "medium slots full (2/2)",
+    );
   });
 });
 
@@ -1094,7 +1098,7 @@ describe("queue blockers", () => {
     enable(h, 600);
     expect((await h.app.orchestrator.tick()).launched).toBe(a);
     const blocked = h.app.orchestrator.view().entries.find((e) => e.item.id === b);
-    expect(blocked?.blockers.join()).toContain(`waits for ${a}`);
+    expect(blocked?.blockers.map((r) => r.text).join()).toContain(`waits for ${a}`);
     expect((await h.app.orchestrator.tick()).launched).toBeNull();
 
     const runId = h.app.queue.item(a).currentRunId as string;
@@ -1120,7 +1124,8 @@ describe("queue blockers", () => {
       h.app.orchestrator
         .view()
         .entries.find((e) => e.item.id === id)
-        ?.blockers.join();
+        ?.blockers.map((r) => r.text)
+        .join();
     expect(blockers(paused)).toContain("paused by operator");
     expect(blockers(inPausedProject)).toContain("project paused by operator");
     expect(blockers(deferred)).toContain(`deferred until ${until}`);
@@ -1187,7 +1192,7 @@ describe("external CI", () => {
     expect((await h.app.orchestrator.tick()).launched).toBeNull();
     expect(h.app.queue.item(a).state).toBe("done");
     const blocked = h.app.orchestrator.view().entries.find((e) => e.item.id === b);
-    expect(blocked?.blockers.join()).toContain(`waits for external CI of ${a}`);
+    expect(blocked?.blockers.map((r) => r.text).join()).toContain(`waits for external CI of ${a}`);
   });
 });
 
@@ -1571,7 +1576,7 @@ describe("capacity strategy", () => {
     test("a hold on unknown usage names the cause and what lifts it", async () => {
       const { h, strategy } = enforced(null);
       await h.app.orchestrator.tick();
-      const [reason] = strategy()?.reasons ?? [];
+      const reason = strategy()?.reasons[0]?.text;
       expect(reason).toContain("GitHub's billing usage report is unavailable (");
       expect(reason).toContain(
         "the hold lifts once Mission Control reads it, every 15 min (ci.refreshMinutes), which needs a GitHub read token allowed to read demo-org's billing usage",
@@ -1588,7 +1593,7 @@ describe("capacity strategy", () => {
     test("a billing period GitHub's calendar-month report cannot measure names resetDay, not the report", async () => {
       const { h, strategy } = enforced(5, 15);
       await h.app.orchestrator.tick();
-      const [reason] = strategy()?.reasons ?? [];
+      const reason = strategy()?.reasons[0]?.text;
       expect(reason).toContain(
         "ci.accounts.demo-org.resetDay starts this billing period on 2026-05-15T00:00:00.000Z, so no report measures it; the hold lasts until resetDay is 1 or quota.githubActions.enforce is off",
       );
@@ -1598,13 +1603,13 @@ describe("capacity strategy", () => {
     test("a report read last period, and failing since, names its date and the next read", async () => {
       const { h, strategy } = enforced(5);
       await h.app.orchestrator.tick();
-      expect(strategy()?.reasons ?? []).not.toContainEqual(
+      expect(strategy()?.reasons.map((r) => r.text) ?? []).not.toContainEqual(
         expect.stringContaining("GitHub Actions usage"),
       );
       delete h.github.ci.usage["demo-org"];
       h.advance(31 * 24 * 3_600_000);
       await h.app.orchestrator.tick();
-      const [reason] = strategy()?.reasons ?? [];
+      const reason = strategy()?.reasons[0]?.text;
       expect(reason).toContain(
         "the last billing usage read (2026-06-01T10:00:00.000Z) predates this period, which began 2026-07-01T00:00:00.000Z, and reading it again fails (",
       );
@@ -1622,7 +1627,9 @@ describe("capacity strategy", () => {
       expect(strategy()).toMatchObject({
         verdict: "wait",
         paid: false,
-        reasons: [expect.stringContaining("keeps a 20% reserve")],
+        reasons: [
+          expect.objectContaining({ text: expect.stringContaining("keeps a 20% reserve") }),
+        ],
       });
       await start();
       expect(runPosts(h)).toHaveLength(1);
@@ -1670,7 +1677,10 @@ describe("capacity strategy", () => {
       const b = createItem(h, "Second", "cb-demo-docs", { taskClass: "light" });
       enable(h, 600);
       const reasons = () =>
-        h.app.orchestrator.view().entries.find((e) => e.item.id === b)?.admission?.reasons;
+        h.app.orchestrator
+          .view()
+          .entries.find((e) => e.item.id === b)
+          ?.admission?.reasons.map((r) => r.text);
       return { h, a, b, reasons };
     }
 
@@ -1719,7 +1729,7 @@ describe("capacity strategy", () => {
     enable(h, 600);
     expect((await h.app.orchestrator.tick()).launched).toBeNull();
     const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
-    expect(entry?.admission?.reasons).toEqual([
+    expect(entry?.admission?.reasons.map((r) => r.text)).toEqual([
       "included usage not configured (no paid overage): quota.windows is empty, so no AI subscription window is measured; quota.githubActions.enforce is off, so GitHub Actions minutes are not checked; autonomous launches wait until it is configured",
     ]);
     expect(h.archonPosts()).toEqual([]);

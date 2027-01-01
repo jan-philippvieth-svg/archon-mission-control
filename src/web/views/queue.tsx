@@ -5,6 +5,7 @@ import {
   strategyOverridable,
 } from "../../orchestrator/planner.ts";
 import type { Figure } from "../../scheduler/estimate.ts";
+import { texts } from "../../scheduler/reason.ts";
 import { atLeast } from "../auth.ts";
 import { Card, Empty, Form, Layout, Num, type PageContext, Pill, When } from "./ui.tsx";
 
@@ -199,7 +200,7 @@ function ItemRow(props: {
           {heldByStrategyOnly && strategy?.verdict === "downsize"
             ? "Downsize suggested"
             : "Waiting"}
-          : {reasons.join("; ")}
+          : {texts(reasons).join("; ")}
           {strategy?.until && (
             <>
               {" "}

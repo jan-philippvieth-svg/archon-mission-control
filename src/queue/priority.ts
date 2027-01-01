@@ -1,4 +1,5 @@
 import type { Config } from "../config/schema.ts";
+import { type Reason, reason, restricted } from "../scheduler/reason.ts";
 import type { Project, WorkItem } from "./queue.ts";
 
 export interface ScoreComponent {
@@ -94,17 +95,24 @@ export function queueBlockers(
   project: Project | undefined,
   byId: Map<string, WorkItem>,
   now: number,
-): string[] {
-  const reasons: string[] = [];
-  if (!project) reasons.push("project is no longer configured");
-  if (project?.paused) reasons.push("project paused by operator");
-  if (item.paused) reasons.push("paused by operator");
+): Reason[] {
+  const reasons: Reason[] = [];
+  if (!project) reasons.push(reason("project is no longer configured"));
+  if (project?.paused) reasons.push(reason("project paused by operator"));
+  if (item.paused) reasons.push(reason("paused by operator"));
   if (item.deferredUntil && Date.parse(item.deferredUntil) > now)
-    reasons.push(`deferred until ${item.deferredUntil}`);
+    reasons.push(reason(`deferred until ${item.deferredUntil}`));
   for (const dep of item.dependsOn) {
     const d = byId.get(dep);
-    if (!d) reasons.push(`depends on unknown item ${dep}`);
-    else if (d.state !== "done") reasons.push(`waits for ${d.id} "${d.title}" (${d.state})`);
+    if (!d) reasons.push(reason(`depends on unknown item ${dep}`));
+    else if (d.state !== "done")
+      reasons.push(
+        restricted(
+          `waits for ${d.id} "${d.title}" (${d.state})`,
+          [d.projectId],
+          "waits for an item you cannot see",
+        ),
+      );
   }
   return reasons;
 }

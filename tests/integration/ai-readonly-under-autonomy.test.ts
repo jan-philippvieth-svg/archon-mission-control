@@ -18,6 +18,8 @@ import {
 } from "../../src/ai/contract.ts";
 import { mcpServer } from "../../src/ai/mcp.ts";
 import { ReadService } from "../../src/ai/service.ts";
+import { listLedger } from "../../src/ci/ledger.ts";
+import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { beginIntent, completeIntent } from "../../src/orchestrator/intents.ts";
 import { setMode } from "../../src/orchestrator/state.ts";
 import {
@@ -32,12 +34,16 @@ import { sha256Hex } from "../../src/web/auth.ts";
 import { ReadModel } from "../../src/web/data.ts";
 import { createServer } from "../../src/web/server.ts";
 import { connect, envelopeOf, OPERATOR, tokenOf } from "../fixtures/ai.ts";
-import { Browser } from "../fixtures/browser.ts";
+import { Browser, flash } from "../fixtures/browser.ts";
 import { harness, SYNTHETIC_PROJECTS } from "../fixtures/harness.ts";
 
 const PUBLIC = "https://amc.example.com";
 const LOCAL = "http://127.0.0.1:4310";
-const LOGINS = { ops: "synthetic-h-operator-login", biz: "synthetic-h-business-login" };
+const LOGINS = {
+  ops: "synthetic-h-operator-login",
+  biz: "synthetic-h-business-login",
+  priv: "synthetic-h-private-login",
+};
 const MANIFEST = join(import.meta.dir, "../fixtures/legacy-import/manifest.json");
 const DRAFT_GATE = { message: "Take the pull request out of Draft?", options: ["ready", "finish"] };
 /** Seeded in the mock GitHub as a non-Draft PR on demo-web. */
@@ -183,9 +189,12 @@ async function activeAutonomy() {
   });
 
   const state = h.app.orchestrator.view();
-  expect(state.entries.find((e) => e.item.id === held)?.blockers.join(" ")).toContain(
-    "another launcher (",
-  );
+  expect(
+    state.entries
+      .find((e) => e.item.id === held)
+      ?.blockers.map((r) => r.text)
+      .join(" "),
+  ).toContain("another launcher (");
   expect(h.app.orchestrator.launchBlockers().join(" ")).toContain("rate-limit hold");
   expect(guard.status()).toBe("active");
 
@@ -672,5 +681,232 @@ describe("instance-wide decisions under realm separation", () => {
       const text = JSON.stringify(out.envelope);
       for (const leak of leaks) expect(text, `${name} leaks ${leak}`).not.toContain(leak);
     }
+  });
+});
+
+describe("references across realms", () => {
+  const auth = {
+    mode: "token" as const,
+    users: [
+      {
+        name: "ops",
+        role: "operator" as const,
+        tokenSha256: sha256Hex(LOGINS.ops),
+        realms: ["private", "business"],
+      },
+      {
+        name: "biz-ops",
+        role: "operator" as const,
+        tokenSha256: sha256Hex(LOGINS.biz),
+        realms: ["business"],
+      },
+      {
+        name: "priv-ops",
+        role: "operator" as const,
+        tokenSha256: sha256Hex(LOGINS.priv),
+        realms: ["private"],
+      },
+    ],
+  };
+  /** A user and an AI connection limited to one realm, and a project of that realm. */
+  const BUSINESS = { login: LOGINS.biz, project: "cb-demo-web" };
+  const PRIVATE = { login: LOGINS.priv, project: "cb-demo-api" };
+  const readers = (h: ReturnType<typeof harness>) => ({
+    everyone: new ReadModel(h.app, { name: "ops", role: "operator", realms: "all" }),
+    business: new ReadModel(h.app, { name: "biz-ops", role: "operator", realms: ["business"] }),
+    private: new ReadModel(h.app, { name: "priv-ops", role: "operator", realms: ["private"] }),
+  });
+
+  /** Every page and read tool the reader reaches, checked for `leaks`. */
+  async function expectNoLeaks(
+    h: ReturnType<typeof harness>,
+    reader: typeof BUSINESS,
+    leaks: string[],
+    paths: string[],
+  ) {
+    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+    const browser = await signIn(web, reader.login);
+    for (const path of [...PAGES, ...paths]) {
+      const page = await browser.get(`${LOCAL}${path}`);
+      expect(page.status, path).toBe(200);
+      const text = await page.text();
+      for (const leak of leaks) expect(text, `${path} leaks ${leak}`).not.toContain(leak);
+    }
+    const service = new ReadService(h.app);
+    const scoped = connect(h, { scopes: [reader.project] }).connection;
+    const args = { ...ARGS(""), get_project_status: { project: reader.project } };
+    for (const name of TOOL_NAMES) {
+      if (name === "get_run_progress") continue;
+      const out = await service.call(scoped.id, name, args[name], "read-api");
+      expect(out.ok, name).toBe(true);
+      const text = JSON.stringify(out.envelope);
+      for (const leak of leaks) expect(text, `${name} leaks ${leak}`).not.toContain(leak);
+    }
+    return { browser, service, scoped };
+  }
+
+  test("a business item waiting for private work names neither that work nor its CI head in the business realm", async () => {
+    const h = harness({ config: { auth } });
+    const create = (title: string, projectId: string, extra: Record<string, unknown> = {}) =>
+      h.app.queue.apply({ type: "create", projectId, title, ...extra }, OPERATOR) as string;
+    const ciDep = create("Synthetic private headers", "cb-demo-api", {
+      branch: "archon/task-validate-headers",
+    });
+    const openDep = create("Synthetic private backlog item", "cb-demo-docs");
+    h.app.queue.apply({ type: "pause", itemId: openDep, paused: true }, OPERATOR);
+    const afterCi = create("Synthetic business after CI", "cb-demo-web", {
+      taskClass: "light",
+      dependsOn: [ciDep],
+    });
+    const afterOpen = create("Synthetic business after backlog", "cb-demo-web", {
+      taskClass: "light",
+      dependsOn: [openDep],
+    });
+    setMode(
+      h.app.db,
+      { mode: "timeboxed", until: new Date(h.now() + 3_600_000).toISOString() },
+      OPERATOR,
+      h.app.config,
+      h.now(),
+    );
+    expect((await h.app.orchestrator.tick()).launched).toBe(ciDep);
+    const runId = h.app.queue.item(ciDep).currentRunId as string;
+    await h.archon.app.request(`/__mock/runs/${runId}/finish`, { method: "POST", body: "{}" });
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    expect(h.app.queue.item(ciDep).state).toBe("done");
+    const [unverified] = listLedger(h.app.db, { statuses: ["unverified"] });
+    const sha = unverified?.headSha.slice(0, 7) ?? "";
+    expect(sha).toHaveLength(7);
+
+    const { everyone, business } = readers(h);
+    const waiting = (model: ReadModel, id: string) =>
+      model.itemTrace(id)?.waiting.join(" ") ?? "no trace";
+    expect(waiting(everyone, afterCi)).toContain(
+      `waits for external CI of ${ciDep} "Synthetic private headers" (${sha}: `,
+    );
+    expect(waiting(everyone, afterOpen)).toContain(
+      `waits for ${openDep} "Synthetic private backlog item" (queued)`,
+    );
+    expect(waiting(business, afterCi)).toContain("waits for external CI of an item you cannot see");
+    expect(waiting(business, afterOpen)).toContain("waits for an item you cannot see");
+
+    const leaks = [
+      ciDep,
+      openDep,
+      "Synthetic private headers",
+      "Synthetic private backlog item",
+      sha,
+    ];
+    const {
+      browser: biz,
+      service,
+      scoped,
+    } = await expectNoLeaks(h, BUSINESS, leaks, [
+      `/items/${afterCi}`,
+      `/items/${afterOpen}`,
+      "/api/queue",
+    ]);
+    expect(await (await biz.get(`${LOCAL}/queue`)).text()).toContain(
+      "waits for an item you cannot see",
+    );
+    const backlog = envelopeOf(
+      CONTRACTS.get_backlog,
+      (await service.call(scoped.id, "get_backlog", {}, "read-api")).envelope,
+    );
+    expect(backlog.data.items.flatMap((i) => i.waiting.map((w) => w.text))).toEqual(
+      expect.arrayContaining([
+        "waits for external CI of an item you cannot see",
+        "waits for an item you cannot see",
+      ]),
+    );
+    const start = await biz.post(`${LOCAL}/actions/orchestrator`, {
+      type: "start",
+      itemId: afterOpen,
+      csrf: await biz.csrf(`${LOCAL}/queue`),
+    });
+    expect(flash(start)).toContain("cannot start now: waits for an item you cannot see");
+    expect(flash(start)).not.toContain(openDep);
+  });
+
+  test("an owner's Actions budget alert and figures reach only readers who see all of its projects", async () => {
+    const h = harness({
+      config: {
+        auth,
+        quota: {
+          windows: [
+            { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+          ],
+          githubActions: { enforce: true },
+        },
+        ci: { accounts: { "demo-org": { includedMinutes: 1000 } } },
+      },
+    });
+    h.github.ci.usage["demo-org"] = [
+      {
+        date: "2026-06-01",
+        product: "actions",
+        sku: "actions_linux",
+        quantity: 920,
+        unitType: "minutes",
+        grossAmount: 7.36,
+        discountAmount: 7.36,
+        netAmount: 0,
+      },
+    ];
+    setStrategyMode(h.app.db, "conservative", OPERATOR, h.now());
+    recordManualReading(
+      h.app.db,
+      h.app.config,
+      { windowId: "five-hour", used: 10 },
+      OPERATOR,
+      h.now(),
+    );
+    const held = h.app.queue.apply(
+      {
+        type: "create",
+        projectId: "cb-demo-web",
+        title: "Synthetic business build",
+        taskClass: "light",
+      },
+      OPERATOR,
+    ) as string;
+    await h.app.orchestrator.tick();
+    h.advance(16 * 60_000);
+    await h.app.orchestrator.tick();
+    const title = "demo-org: 90% of the Actions included minutes reached";
+    expect(
+      listDecisions(h.app.db, { status: "open" }).filter((d) => d.category === "ci-budget"),
+    ).toMatchObject([{ title, projectId: null, owner: "demo-org" }]);
+
+    const { everyone, business, private: priv } = readers(h);
+    const reasons = (model: ReadModel) =>
+      model
+        .capacity()
+        .items.find((i) => i.itemId === held)
+        ?.reasons.join(" ") ?? "no item";
+    expect(reasons(everyone)).toContain(
+      "GitHub Actions demo-org: 920 of 1000 included minutes used",
+    );
+    expect(reasons(business)).toContain(
+      "GitHub Actions demo-org: included minutes would run out (its figures span projects you cannot see)",
+    );
+    expect(everyone.decisions({ status: "open" }).map((d) => d.title)).toContain(title);
+    // The alert was filed under demo-org's first project, demo-api, so a private reader read it.
+    for (const model of [business, priv])
+      expect(model.decisions({ status: "open" }).map((d) => d.title)).not.toContain(title);
+    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+    const ops = await signIn(web, LOGINS.ops);
+    expect(await (await ops.get(`${LOCAL}/decisions`)).text()).toContain(title);
+
+    const figures = ["90% of the Actions", "920"];
+    await expectNoLeaks(h, BUSINESS, figures, [`/items/${held}`, "/api/queue"]);
+    await expectNoLeaks(h, PRIVATE, figures, ["/api/queue"]);
+    const service = new ReadService(h.app);
+    const decisions = envelopeOf(
+      CONTRACTS.get_pending_decisions,
+      (await service.call(connect(h).connection.id, "get_pending_decisions", {}, "read-api"))
+        .envelope,
+    );
+    expect(decisions.data.decisions.map((d) => d.title.text)).toContain(title);
   });
 });

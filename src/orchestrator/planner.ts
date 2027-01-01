@@ -23,6 +23,7 @@ import {
   measuredCiMinutes,
   measuredHistory,
 } from "../scheduler/estimate.ts";
+import { type Reason, reason, restricted } from "../scheduler/reason.ts";
 import type { StrategyContext, StrategyVerdict } from "../scheduler/strategy.ts";
 import type { Db } from "../store/db.ts";
 import { json } from "../store/db.ts";
@@ -34,8 +35,8 @@ export interface QueueEntry {
   project: Project | undefined;
   priority: Priority;
   estimate: Estimate;
-  blockers: string[];
-  admission: { startable: boolean; reasons: string[]; strategy: StrategyVerdict | null } | null;
+  blockers: Reason[];
+  admission: { startable: boolean; reasons: Reason[]; strategy: StrategyVerdict | null } | null;
   isNext: boolean;
 }
 
@@ -85,13 +86,15 @@ export const FOREIGN_LAUNCH_PREFIX = "another launcher (";
 export const UNCONFIGURED_QUOTA_PREFIX = "included usage not configured (";
 
 /** Whether a reason holds only autonomous starts; an operator start ignores it. */
-export function isAutonomousOnlyReason(reason: string): boolean {
-  return reason.startsWith(FOREIGN_LAUNCH_PREFIX) || reason.startsWith(UNCONFIGURED_QUOTA_PREFIX);
+export function isAutonomousOnlyReason({ text }: Reason): boolean {
+  return text.startsWith(FOREIGN_LAUNCH_PREFIX) || text.startsWith(UNCONFIGURED_QUOTA_PREFIX);
 }
 
 /** What stands in the way of an operator starting this entry now. */
-export function operatorStartReasons(e: QueueEntry): string[] {
-  return (e.admission?.reasons ?? ["not admitted"]).filter((r) => !isAutonomousOnlyReason(r));
+export function operatorStartReasons(e: QueueEntry): Reason[] {
+  return (e.admission?.reasons ?? [reason("not admitted")]).filter(
+    (r) => !isAutonomousOnlyReason(r),
+  );
 }
 
 /**
@@ -102,18 +105,20 @@ export function strategyOverridable(e: QueueEntry): boolean {
   const reasons = operatorStartReasons(e);
   return (
     reasons.length > 0 &&
-    reasons.every((r) => r.startsWith(STRATEGY_PREFIX)) &&
+    reasons.every((r) => r.text.startsWith(STRATEGY_PREFIX)) &&
     !e.admission?.strategy?.paid
   );
 }
 
 /** Autonomous starts wait rather than guess whether a start would be paid. */
-function unconfiguredQuotaBlockers(config: Config): string[] {
+function unconfiguredQuotaBlockers(config: Config): Reason[] {
   const gaps = unconfiguredHoldGaps(config);
   return gaps.length === 0
     ? []
     : [
-        `${UNCONFIGURED_QUOTA_PREFIX}no paid overage): ${gaps.join("; ")}; autonomous launches wait until it is configured`,
+        reason(
+          `${UNCONFIGURED_QUOTA_PREFIX}no paid overage): ${gaps.join("; ")}; autonomous launches wait until it is configured`,
+        ),
       ];
 }
 
@@ -151,21 +156,25 @@ export function outsideLaunches(db: Db, config: Config, now: number): Map<string
   return byProject;
 }
 
-function outsideBlockers(outside: OutsideLaunches | undefined, lookbackHours: number): string[] {
+function outsideBlockers(outside: OutsideLaunches | undefined, lookbackHours: number): Reason[] {
   if (!outside) return [];
-  const blockers: string[] = [];
+  const blockers: Reason[] = [];
   const named = new Set<string>();
   for (const run of outside.competing) {
     if (named.has(run.workflow)) continue;
     named.add(run.workflow);
     blockers.push(
-      `${run.workflow} active on this project: run ${run.id} at ${run.startedAt}; disable its trigger binding before Mission Control launches here`,
+      reason(
+        `${run.workflow} active on this project: run ${run.id} at ${run.startedAt}; disable its trigger binding before Mission Control launches here`,
+      ),
     );
   }
   const [foreign] = outside.foreign;
   if (foreign)
     blockers.push(
-      `${FOREIGN_LAUNCH_PREFIX}no Mission Control marker): run ${foreign.id} of ${foreign.workflow} started ${foreign.startedAt}; autonomous launches here wait until no such run is open or started within ${lookbackHours} h`,
+      reason(
+        `${FOREIGN_LAUNCH_PREFIX}no Mission Control marker): run ${foreign.id} of ${foreign.workflow} started ${foreign.startedAt}; autonomous launches here wait until no such run is open or started within ${lookbackHours} h`,
+      ),
     );
   return blockers;
 }
@@ -228,15 +237,19 @@ function externalCiBlockers(
   item: WorkItem,
   byId: Map<string, WorkItem>,
   projects: Map<string, Project>,
-): string[] {
-  const blockers: string[] = [];
+): Reason[] {
+  const blockers: Reason[] = [];
   for (const depId of item.dependsOn) {
     const dep = byId.get(depId);
     const repo = dep ? projects.get(dep.projectId)?.repo : null;
     if (dep?.state !== "done" || !dep.branch || !repo) continue;
     for (const e of unverifiedForBranch(db, repo, dep.branch))
       blockers.push(
-        `waits for external CI of ${dep.id} "${dep.title}" (${e.headSha.slice(0, 7)}: ${e.reason}, unverified since ${e.firstBlockedAt.slice(0, 10)})`,
+        restricted(
+          `waits for external CI of ${dep.id} "${dep.title}" (${e.headSha.slice(0, 7)}: ${e.reason}, unverified since ${e.firstBlockedAt.slice(0, 10)})`,
+          [dep.projectId],
+          "waits for external CI of an item you cannot see",
+        ),
       );
   }
   return blockers;
@@ -281,13 +294,13 @@ export function buildQueueView(
     const project = projects.get(item.projectId);
     const blockers = queueBlockers(item, project, byId, now);
     blockers.push(...externalCiBlockers(db, item, byId, projects));
-    if (launching.has(item.id)) blockers.push("launch in progress");
+    if (launching.has(item.id)) blockers.push(reason("launch in progress"));
     blockers.push(
       ...outsideBlockers(outside.get(item.projectId), config.orchestrator.competingLookbackHours),
     );
     blockers.push(...unconfigured);
     const mandate = mandateVerdict(db, config, item);
-    if (mandate.status !== "clear") blockers.push(mandate.reason);
+    if (mandate.status !== "clear") blockers.push(reason(mandate.reason));
     const workflow = item.workflow ?? project?.workflow ?? "";
     return {
       item,
