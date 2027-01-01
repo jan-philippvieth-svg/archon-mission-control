@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import type { LedgerEntry } from "../../src/ci/ledger.ts";
+import { IMPORTED_WORKFLOW_PATH, type LedgerEntry } from "../../src/ci/ledger.ts";
 import { type Probe, planReplay, probe } from "../../src/ci/replay.ts";
 
 const REPO = "demo-org/demo-api";
@@ -109,6 +109,21 @@ describe("replay plan", () => {
     expect(
       plan([entry(1)], { runners: { ".github/workflows/ci.yml": ["larger"] } }).steps[0]?.command,
     ).toBeNull();
+  });
+
+  test("an imported entry links its pull request and has no command to run", () => {
+    const imported = entry(7, {
+      workflowId: null,
+      workflowName: "pending CI (imported)",
+      workflowPath: IMPORTED_WORKFLOW_PATH,
+      blockedRunId: null,
+      blockedRunUrl: null,
+      reason: "unrecognised",
+    });
+    expect(plan([imported]).steps[0]).toMatchObject({
+      command: null,
+      link: `https://github.com/${REPO}/pull/7`,
+    });
   });
 
   test("a manually dispatched workflow needs confirmation even when free", () => {

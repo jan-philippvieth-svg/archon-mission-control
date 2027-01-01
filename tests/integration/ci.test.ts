@@ -1,6 +1,12 @@
 import { describe, expect, test } from "bun:test";
 import { BILLING_REFUSAL, pullSha } from "../../mocks/github.ts";
-import { type LedgerEntry, listLedger, recordConfirmation } from "../../src/ci/ledger.ts";
+import {
+  IMPORTED_WORKFLOW_PATH,
+  type LedgerEntry,
+  listLedger,
+  recordConfirmation,
+  recordImportedPending,
+} from "../../src/ci/ledger.ts";
 import { ciKeys } from "../../src/ci/monitor.ts";
 import type { Probe } from "../../src/ci/replay.ts";
 import type { RateLimit } from "../../src/github/client.ts";
@@ -80,6 +86,38 @@ describe("blocked verification ledger", () => {
     });
     expect(openCi(h, "ci-blocked")).toEqual([]);
     expect(recentAudit(h.app.db).some((a) => a.action === "ci.ledger.verified")).toBe(true);
+  });
+
+  test("a passing run on an imported entry's head verifies the workflow's entry, never the imported one", async () => {
+    const h = harness();
+    recordImportedPending(
+      h.app.db,
+      {
+        projectId: "cb-demo-api",
+        repo: API,
+        prNumber: 41,
+        branch: "archon/task-validate-headers",
+        headSha: pullSha(41),
+        pendingJobs: ["test matrix"],
+        reasonDetail: "imported from a synthetic pending-ci file",
+        firstBlockedAt: "2026-06-01T00:00:00.000Z",
+      },
+      { name: "test", kind: "operator" },
+      h.now(),
+    );
+    await h.app.orchestrator.tick();
+    const entry = (path: string) => listLedger(h.app.db).find((e) => e.workflowPath === path);
+    h.advance(60_000);
+    h.github.ci.rerun(entry(".github/workflows/ci.yml")?.blockedRunId as number, green);
+    await h.app.orchestrator.tick();
+    expect(entry(".github/workflows/ci.yml")?.status).toBe("verified");
+    expect(entry(IMPORTED_WORKFLOW_PATH)).toMatchObject({
+      status: "unverified",
+      verifiedRunId: null,
+    });
+    expect(openCi(h, "ci-blocked").map((d) => d.title)).toEqual([
+      `GitHub Actions did not run CI on ${API}: unrecognised`,
+    ]);
   });
 
   test("a re-run whose job ran and failed marks the entry failed, whatever its output says", async () => {
