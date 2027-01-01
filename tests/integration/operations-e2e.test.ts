@@ -137,6 +137,8 @@ describe("pause", () => {
     expect(trace).toContain("Backups before cancel and abandon");
     expectInOrder(traceOf(trace), [
       "create",
+      "pause",
+      "resume",
       `launch ${first.id}: done`,
       `cancel-for-pause ${first.id}: done`,
       `run ${first.id} (demo-implement) started`,
@@ -202,9 +204,9 @@ describe("timeboxed", () => {
     expect(launchesOf(o.h, second)).toEqual([]);
     expect(posts(o.h, "/run")).toHaveLength(1);
     expect(await o.operatorPage()).toContain("Autonomy disabled");
-    expect(await o.trace(second)).toContain(
-      "Nothing holds it: it starts when it is next and autonomy is active.",
-    );
+    const trace = await o.trace(second);
+    expect(trace).toContain('<li class="waiting">autonomy disabled</li>');
+    expect(trace).not.toContain("Nothing holds it");
   });
 });
 

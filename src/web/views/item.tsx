@@ -98,19 +98,13 @@ export function ItemPage(props: { ctx: PageContext; trace: ItemTrace }) {
           {item.state !== "queued" ? (
             <p class="muted">It is {item.state.replaceAll("_", " ")}, not queued.</p>
           ) : trace.waiting.length === 0 ? (
-            <p>Nothing holds it: it starts when it is next and autonomy is active.</p>
+            <p>Nothing holds it: it starts when it is next.</p>
           ) : (
             <ul class="list">
               {trace.waiting.map((r) => (
                 <li class="waiting">{r}</li>
               ))}
             </ul>
-          )}
-          {trace.projectDecisions.length > 0 && (
-            <>
-              <h3>Open decisions about the whole project</h3>
-              <DecisionList decisions={trace.projectDecisions} />
-            </>
           )}
         </Card>
       </div>
@@ -126,6 +120,11 @@ export function ItemPage(props: { ctx: PageContext; trace: ItemTrace }) {
           </>
         )}
       </Card>
+      {trace.projectDecisions.length > 0 && (
+        <Card title="Open decisions about the whole project" wide>
+          <DecisionList decisions={trace.projectDecisions} />
+        </Card>
+      )}
       <div class="grid">
         <Card title="Runs">
           {trace.runs.length === 0 ? (

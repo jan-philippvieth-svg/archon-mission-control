@@ -18,6 +18,7 @@ import {
 } from "../../src/orchestrator/state.ts";
 import { recordManualReading, setStrategyMode } from "../../src/scheduler/capacity.ts";
 import { type Actor, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
+import { ReadModel } from "../../src/web/data.ts";
 import { harness, simulatedSample } from "../fixtures/harness.ts";
 
 const operator: Actor = { name: "ops", kind: "operator" };
@@ -1412,12 +1413,12 @@ describe("capacity strategy", () => {
   });
 
   describe("GitHub Actions holds and the strategy override", () => {
-    function enforced(reportedMinutes: number | null) {
+    function enforced(reportedMinutes: number | null, resetDay?: number) {
       const h = harness({
         config: {
           ...quota,
           quota: { ...quota.quota, githubActions: { enforce: true } },
-          ci: { accounts: { "demo-org": { includedMinutes: 100 } } },
+          ci: { accounts: { "demo-org": { includedMinutes: 100, resetDay } } },
         },
       });
       recordManualReading(
@@ -1468,6 +1469,41 @@ describe("capacity strategy", () => {
         "the hold lifts once Mission Control reads it, every 15 min (ci.refreshMinutes), which needs a GitHub read token allowed to read demo-org's billing usage",
       );
       expect(reason).toEndWith("; no paid overage");
+      const [account] = new ReadModel(h.app, {
+        name: "ops",
+        role: "operator",
+        realms: "all",
+      }).capacity().actions;
+      expect(account?.usageGap).toStartWith("GitHub's billing usage report is unavailable (");
+    });
+
+    test("a billing period GitHub's calendar-month report cannot measure names resetDay, not the report", async () => {
+      const { h, strategy } = enforced(5, 15);
+      await h.app.orchestrator.tick();
+      const [reason] = strategy()?.reasons ?? [];
+      expect(reason).toContain(
+        "ci.accounts.demo-org.resetDay starts this billing period on 2026-05-15T00:00:00.000Z, so no report measures it; the hold lasts until resetDay is 1 or quota.githubActions.enforce is off",
+      );
+      expect(reason).not.toContain("unavailable");
+    });
+
+    test("a report read last period, and failing since, names its date and the next read", async () => {
+      const { h, strategy } = enforced(5);
+      await h.app.orchestrator.tick();
+      expect(strategy()?.reasons ?? []).not.toContainEqual(
+        expect.stringContaining("GitHub Actions usage"),
+      );
+      delete h.github.ci.usage["demo-org"];
+      h.advance(31 * 24 * 3_600_000);
+      await h.app.orchestrator.tick();
+      const [reason] = strategy()?.reasons ?? [];
+      expect(reason).toContain(
+        "the last billing usage read (2026-06-01T10:00:00.000Z) predates this period, which began 2026-07-01T00:00:00.000Z, and reading it again fails (",
+      );
+      expect(reason).toContain(
+        "the hold lifts at the next successful read, every 15 min (ci.refreshMinutes)",
+      );
+      expect(reason).not.toContain("unavailable");
     });
 
     /** 66 used + 15 reserved for the harness's running work + 15 needed fits 100, not 80. */

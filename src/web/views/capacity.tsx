@@ -403,7 +403,13 @@ export function CapacityPage(props: { ctx: PageContext }) {
                     {a.period.end.slice(0, 10)}
                   </>
                 )}{" "}
-                <span class="muted">{a.enforced ? "holds work" : "not enforced"}</span>
+                <span class="muted">
+                  {!a.enforced
+                    ? "not enforced"
+                    : a.usageGap
+                      ? `holds work: ${a.usageGap}`
+                      : "enforced"}
+                </span>
               </li>
             ))}
           </ul>

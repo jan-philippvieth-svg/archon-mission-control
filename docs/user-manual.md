@@ -44,8 +44,8 @@ the Operator view and every action). You only ever see projects in your realms.
 - **Item trace** (`/items/<id>`, linked from Backlog, Decisions, Activity and completion reports) —
   everything recorded about one work item, oldest first: queue changes, decisions with what, why
   and evidence, the actions sent to Archon (intents), its runs, completion reports and audit rows.
-  It also shows why the item does not start now (quota, mandate, another launcher, GitHub's rate
-  limit, slots, budgets), open decisions about its whole project, what waits for an operator, and
+  It also shows why the item does not start now (autonomy off or outside its hours, quota,
+  mandate, another launcher, GitHub's rate limit, slots, budgets), open decisions about its whole project, what waits for an operator, and
   the backups taken before a cancel or abandon. Only items of projects in your realms are found.
 - **Completion report** — outcome, runtime, cost, attempts, interventions, and every decision
   Mission Control took on its own with what, why and evidence.
