@@ -7,7 +7,7 @@ import { ArchonClient } from "../archon/client.ts";
 import { type CompatReport, probeCompatibility, REQUIRED_OPERATIONS } from "../archon/compat.ts";
 import type { Secrets } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
-import { configIssues } from "../config/semantics.ts";
+import { autonomyPossible, configIssues, includedUsageGaps } from "../config/semantics.ts";
 import { GitHubClient, GitHubError } from "../github/client.ts";
 import { assess } from "../health/monitor.ts";
 import {
@@ -97,6 +97,37 @@ const WRITE_SCOPES = /^(repo|workflow|admin:.*|write:.*|delete_repo)$/;
 
 function check(id: string, status: CheckStatus, summary: string, details: string[] = []): Check {
   return { id, status, summary, details };
+}
+
+/** Whether every included limit is configured, so autonomous work never needs paid usage. */
+function quotaCheck(config: Config): Check {
+  const missing = config.quota.windows.flatMap((w) =>
+    w.official && !existsSync(w.official.file)
+      ? [
+          `quota.windows ${w.id}: official file ${w.official.file} does not exist, so the window gets no official reading`,
+        ]
+      : [],
+  );
+  const gaps = autonomyPossible(config) ? includedUsageGaps(config) : [];
+  const details = [...gaps, ...missing];
+  if (details.length > 0)
+    return check(
+      "quota.strategy",
+      "warn",
+      gaps.length === 0
+        ? "an official quota source is missing"
+        : config.quota.holdUntilConfigured
+          ? "autonomous launches hold until included usage is configured"
+          : "nothing holds autonomous work back at the included limit",
+      details,
+    );
+  return check(
+    "quota.strategy",
+    "pass",
+    autonomyPossible(config)
+      ? "every included limit is configured"
+      : "autonomy cannot launch (read-only or no allowed mode), so no included limit is needed yet",
+  );
 }
 
 /**
@@ -454,6 +485,7 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateReport
     checks.push(check("host.health", "warn", `host health unreadable: ${message(err)}`));
   }
   checks.push(cgroupCheck(config.health));
+  checks.push(quotaCheck(config));
   checks.push(state.note);
 
   const configured = new Set(config.projects.map((p) => p.codebaseId));

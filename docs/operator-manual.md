@@ -127,12 +127,18 @@ or should be downsized.
   the value from the provider's own display, for example `/usage` in Claude Code or `/status` in
   the Codex CLI.
 - **Unknown is careful.** A window without a fresh reading admits only light items, in every mode.
+- **Unconfigured holds.** While `quota.windows` is empty, or an owner of a configured repository
+  lacks `quota.githubActions.enforce` and `ci.accounts.<owner>.includedMinutes`, every queued item
+  shows `included usage not configured (no paid overage)` and autonomous launches wait; you can
+  still start an item yourself. See
+  [capacity](capacity.md#no-paid-overage-what-has-to-be-configured).
 - **Override.** An item held only by the strategy shows **Start (override strategy)** in Backlog.
   The start is audited as `strategy.override`; host, security, budget and queue reasons still
   refuse it.
 - **Downsize** is advice only: change the item's class yourself if a smaller package fits.
 - **Exhausted.** New work waits for the reset, running work continues (Mission Control never
-  cancels it), and a `capacity` decision records the window and reset. After the reset the window
+  cancels it), and a `capacity` decision records the window and reset. The hold releases by
+  itself at a known reset, with no message or action from you. After the reset the window
   is unknown until a fresh reading arrives, and launches resume only while autonomy is active;
   with autonomy disabled nothing starts on its own.
 

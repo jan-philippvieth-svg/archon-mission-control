@@ -97,6 +97,11 @@ export function harness(
       holdForeignLaunches: false,
       ...(options.config?.orchestrator as Record<string, unknown> | undefined),
     },
+    // Tests that do not exercise quota leave it unconfigured and still expect autonomous launches.
+    quota: {
+      holdUntilConfigured: false,
+      ...(options.config?.quota as Record<string, unknown> | undefined),
+    },
   });
   const app = createApp({
     config,

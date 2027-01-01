@@ -160,10 +160,14 @@ reset may go before one that would not. So security, budgets, gates, Draft rules
 decisions and host limits keep precedence, launches still pass only through `tick`'s autonomy gate
 or an operator's start, and the operator may override a hold that is only the strategy's
 (audited). Quota readings and the mode live in migration 4 (`quota_readings`, `strategy_state`);
-manual entries and mode changes are audited. Only what the operator configured gates admission:
-without `quota.windows` or Actions enforcement no strategy context exists and admission is
-unchanged, while a configured window without a fresh reading is unknown and admits only light
-items. The only official source is the Claude Code status-line JSON, read from a file the
+manual entries and mode changes are audited. Only what the operator configured is judged:
+without `quota.windows` or Actions enforcement no strategy context exists. Mission Control does
+not guess instead: while a window or an owner's included Actions minutes is missing, a reason
+prefixed `included usage not configured (` holds autonomous starts (`quota.holdUntilConfigured`,
+default on); an operator's start skips it, as it skips a foreign launcher. A configured window
+without a fresh reading is unknown and admits only light items. Enforced Actions minutes reserve
+`quota.ciMinutesPerItem` for every running item of the owner, and a repository measured on larger
+runners (billed outside the included minutes) holds its items. The only official source is the Claude Code status-line JSON, read from a file the
 operator's documented status-line hook writes; other providers document no subscriber API, so
 they are fed by manual entry. An exhausted window — a reading at 100 % or Archon's `usage_limit`
 report, which names no window — holds every start until its reset and raises a `capacity`

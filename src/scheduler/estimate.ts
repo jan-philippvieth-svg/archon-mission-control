@@ -23,6 +23,8 @@ export interface Estimate {
   pids: Figure | null;
   /** GitHub Actions minutes; null when the project has no repository. */
   ciMinutes: Figure | null;
+  /** The repository ran jobs on larger runners, which GitHub bills outside the included minutes. */
+  ciLargerRunners: boolean;
   /** Tokens measured on runs of items of each class; a class without such runs is absent. */
   classTokens: Partial<Record<TaskClass, Figure>>;
 }
@@ -80,22 +82,29 @@ export function measuredHistory(db: Db, workflow: string, limit = 20): MeasuredH
 export interface CiHistory {
   minutesPerCommit: number;
   commits: number;
+  largerRunners: boolean;
 }
 
 /**
- * Billable Actions minutes per tested commit of a repository over the last 30 days. Job timings
- * carry no item or branch, so this is a repository figure, not a per-class one.
+ * Billable Actions minutes per tested commit of a repository over the last 30 days, and whether
+ * any job ran on a larger runner. Job timings carry no item or branch, so this is a repository
+ * figure, not a per-class one.
  */
 export function measuredCiMinutes(db: Db, repo: string, now: number): CiHistory | null {
   const since = new Date(now - 30 * 86_400_000).toISOString();
   const r = db
-    .query<{ minutes: number | null; commits: number }, [string, string]>(
-      `SELECT SUM(billable_minutes) AS minutes, COUNT(DISTINCT head_sha) AS commits
+    .query<{ minutes: number | null; commits: number; larger: number | null }, [string, string]>(
+      `SELECT SUM(billable_minutes) AS minutes, COUNT(DISTINCT head_sha) AS commits,
+         MAX(runner_class = 'larger') AS larger
        FROM ci_job_timings WHERE repo = ? AND started_at >= ?`,
     )
     .get(repo, since);
   if (!r || r.commits === 0) return null;
-  return { minutesPerCommit: (r.minutes ?? 0) / r.commits, commits: r.commits };
+  return {
+    minutesPerCommit: (r.minutes ?? 0) / r.commits,
+    commits: r.commits,
+    largerRunners: r.larger === 1,
+  };
 }
 
 export function estimate(
@@ -130,6 +139,7 @@ export function estimate(
             basis: `measured per commit (${ci.history.commits} commit${ci.history.commits === 1 ? "" : "s"}, last 30 days)`,
           }
         : cfg(config.quota.ciMinutesPerItem[taskClass]),
+    ciLargerRunners: ci.history?.largerRunners ?? false,
     classTokens: Object.fromEntries(
       taskClasses.flatMap((c) => {
         const values = history.classTokens[c];

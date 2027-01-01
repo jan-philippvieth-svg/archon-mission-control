@@ -302,6 +302,11 @@ export const configSchema = z.object({
           enforce: z.boolean().default(false),
         })
         .prefault({}),
+      /**
+       * Autonomous launches hold while a window or an owner's included Actions minutes is not
+       * configured, so Mission Control never guesses whether a start is paid.
+       */
+      holdUntilConfigured: z.boolean().default(true),
     })
     .prefault({}),
   billing: z

@@ -158,6 +158,8 @@ const config = parseConfig({
   // The synthetic runs were started outside Mission Control in every project.
   orchestrator: { tickSeconds: 10, holdForeignLaunches: false },
   billing: { monthlyUsd: 100, label: "synthetic subscription" },
+  // The demo configures no AI window; its synthetic queue still launches autonomously.
+  quota: { holdUntilConfigured: false },
   ci: { accounts: { "demo-org": { includedMinutes: 3000, resetDay: 1 } } },
   ai: { http: { publicUrl: `http://127.0.0.1:${port}` } },
   auth: tokenMode

@@ -5,9 +5,10 @@ Archon's workflows use, nor past the GitHub Actions minutes an account includes.
 development progress per unit of capacity that is already paid for, not token consumption: the
 strategy never starts work to use quota up, and it prefers finishing what is in flight.
 
-Nothing here applies until you configure it. With no `quota.windows` and
-`quota.githubActions.enforce: false` (the defaults), admission is exactly what
-[resources](resources.md) describes.
+The strategy judges only what you configure. Until every included limit is configured,
+autonomous launches hold instead of guessing (see
+[No paid overage](#no-paid-overage-what-has-to-be-configured)); an operator's own start is then
+admitted exactly as [resources](resources.md) describes.
 
 ## The model
 
@@ -127,11 +128,46 @@ the item's demand and `avail = 100 − u − R`:
    admitted item would finish before it, the later one goes first.
 
 **GitHub Actions** (only with `quota.githubActions.enforce: true` and `includedMinutes` for the
-owner): an item waits until the period ends when reported minutes plus its CI demand would exceed
-the included minutes (in conservative mode, less a 20 % reserve) — no paid overage. While GitHub's
-figure for the period is unknown, an item with CI demand waits.
+owner): an item waits until the period ends when reported minutes, plus
+`quota.ciMinutesPerItem.<class>` reserved for every running item in that owner's repositories,
+plus its own CI demand would exceed the included minutes (in conservative mode, less a 20 %
+reserve) — no paid overage. The reservation keeps several items that each fit from starting
+together. While GitHub's figure for the period is unknown, an item with CI demand waits. An item
+whose repository ran a job on a larger runner in the last 30 days waits with no end time: GitHub
+bills larger runners outside the included minutes.
 
 _Downsize_ is advice: the item is held, and only an operator changes its class (Backlog).
+
+## No paid overage: what has to be configured
+
+Mission Control holds autonomous work at the included limits it can see. It needs all of these;
+while one is missing, every queued item shows
+`included usage not configured (no paid overage): …` naming what is missing, autonomous launches
+wait, and the server log at startup and `amc validate` (checks `config` and `quota.strategy`)
+warn whenever autonomy could launch (not read-only, an allowed mode):
+
+- at least one AI subscription window in `quota.windows`, ideally fed by the official
+  [status-line file](#claude-code-status-line-file) (`amc validate` warns when that file does not
+  exist);
+- for every GitHub owner of a configured repository, `quota.githubActions.enforce: true` and
+  `ci.accounts.<owner>.includedMinutes`.
+
+An operator may still start an item themselves; only autonomous starts wait.
+`quota.holdUntilConfigured: false` turns the hold off (the warning stays), for an installation
+that decides without it.
+
+What Mission Control enforces once configured: a window's remaining share less the mode's reserve
+and the demand of running work; Actions minutes including those reserved for running items; a
+hold on repositories that use larger runners; a hold while a window or the Actions figure is
+unknown (light items only for a window, nothing with CI demand for Actions); and the release of
+an exhaustion at its reset.
+
+What it cannot enforce, because it never changes a provider account:
+
+- the AI provider's paid "extra usage" (or any pay-as-you-go top-up) must be off in the
+  provider's account, or a run that reaches a window's limit is billed instead of stopped;
+- the GitHub Actions spending limit must be 0 $ for every owner, so GitHub refuses paid minutes
+  instead of billing them; Mission Control only reads usage and never raises that limit.
 
 ## Precedence
 
@@ -167,8 +203,10 @@ window is exhausted it:
 - resolves it once the window no longer reads exhausted — its reset passed, or a newer reading
   shows room — saying whether launches resume. It never claims a reset that was not observed.
 
-After the reset the old reading is obsolete, so the window is unknown and only light items start
-until a fresh reading arrives. Launches resume **only while autonomy is active** — not read-only,
+A hold with a known reset — a reading's or an Archon usage-limit report's — releases by itself at
+that time: no reading, chat message or operator action is needed. After the reset the old reading
+is obsolete, so the window is unknown and only light items start until a fresh reading arrives
+(the official status-line file provides one on its own). Launches resume **only while autonomy is active** — not read-only,
 no emergency stop, a mode allowed by `autonomy.allowedModes`, inside its time box or operating
 hours. With autonomy disabled nothing starts on its own.
 

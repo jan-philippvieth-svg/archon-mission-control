@@ -1358,6 +1358,62 @@ describe("capacity strategy", () => {
     ]);
   });
 
+  test("a usage-limit hold with a reset time releases at the reset, without an operator", async () => {
+    const h = harness({ config: quota });
+    setStrategyMode(h.app.db, "maximize-included-usage", operator, h.now());
+    const id = createItem(h, "Resumes after the reset", "cb-demo-docs", { taskClass: "light" });
+    h.archon.usageLimits = [{ runId: "run-limit-a", workflow: "synthetic", resetAt: at(h, 60) }];
+    enable(h, 600);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const [held] = listDecisions(h.app.db, { status: "open" }).filter(
+      (d) => d.category === "capacity",
+    );
+    expect(held?.title).toBe(`5-hour window is exhausted; new work waits until ${at(h, 60)}`);
+
+    h.advance(61 * 60_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+    expect(listDecisions(h.app.db).find((d) => d.id === held?.id)?.status).toBe("resolved");
+  });
+
+  test("a repository measured on larger runners holds its items, never into paid minutes", async () => {
+    const h = harness({
+      config: {
+        ...quota,
+        quota: { ...quota.quota, githubActions: { enforce: true } },
+        ci: { accounts: { "demo-org": { includedMinutes: 3000 } } },
+      },
+    });
+    h.github.ci.usage["demo-org"] = [];
+    h.github.ci.addRun({
+      repo: "demo-org/demo-docs",
+      sha: "e".repeat(40),
+      branch: "main",
+      jobs: [{ name: "build", conclusion: "success", minutes: 3, labels: ["ubuntu-24.04-16core"] }],
+    });
+    const id = createItem(h, "Docs task", "cb-demo-docs", { taskClass: "light" });
+    await h.app.orchestrator.tick();
+    const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
+    expect(entry?.admission?.strategy).toMatchObject({
+      verdict: "wait",
+      limit: "GitHub Actions minutes (demo-org): larger runners",
+    });
+  });
+
+  test("unconfigured included usage holds autonomous launches and says why; an operator may still start", async () => {
+    const h = harness({ config: { quota: { holdUntilConfigured: true } } });
+    const id = createItem(h, "Unmetered task", "cb-demo-docs", { taskClass: "light" });
+    enable(h, 600);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
+    expect(entry?.admission?.reasons).toEqual([
+      "included usage not configured (no paid overage): quota.windows is empty, so no AI subscription window is measured; quota.githubActions.enforce is off, so GitHub Actions minutes are not checked; autonomous launches wait until it is configured",
+    ]);
+    expect(h.archonPosts()).toEqual([]);
+    expect(await h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator)).toBe(
+      `launched ${id}`,
+    );
+  });
+
   test("an operator may override the strategy, but never a host refusal", async () => {
     const h = harness({ config: quota });
     const id = createItem(h, "Medium task", "cb-demo-docs");
