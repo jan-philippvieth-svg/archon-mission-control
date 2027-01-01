@@ -199,7 +199,7 @@ export class Orchestrator {
   /**
    * GitHub's request budget is shared by everything that uses the same identity, runs included:
    * launches wait during a rate-limit hold and while fewer core requests than `github.apiReserve`
-   * remain before the reset.
+   * remain before the reset, when the limit exceeds that reserve.
    */
   private githubBudget(): string | null {
     const github = this.d.github;
@@ -210,6 +210,9 @@ export class Orchestrator {
     const reserve = this.d.config.github.apiReserve;
     if (!rl || rl.remaining === null || (rl.resource !== null && rl.resource !== "core"))
       return null;
+    // Unauthenticated reads get 60 requests an hour: a limit at or below the reserve can never
+    // reach it, so only a rate-limit hold stops launches then.
+    if (rl.limit !== null && rl.limit <= reserve) return null;
     if (rl.remaining >= reserve || (rl.resetAt && Date.parse(rl.resetAt) <= this.now()))
       return null;
     return `GitHub API budget low: ${rl.remaining} of ${rl.limit ?? "?"} core requests left until ${rl.resetAt ?? "the reset"} (github.apiReserve ${reserve})`;
@@ -1010,11 +1013,17 @@ export class Orchestrator {
 
     const policy = this.d.config.orchestrator.failurePolicy;
     const maxCost = this.d.config.orchestrator.budgets.perItemMaxCostUsd;
+    // A rate-limit resume Archon did not accept counts too, or a run it refuses to resume would
+    // be retried forever.
+    const unacceptedRateLimitResumes = intents(this.d.db, { itemId: item.id }).filter(
+      (i) => i.kind === "resume" && i.params.reason === RATE_LIMIT_RESUME && i.outcome !== "done",
+    ).length;
+    const usedAutoResumes = item.autoResumes + unacceptedRateLimitResumes;
     const mayAutoResume =
-      item.autoResumes < policy.maxAutoResumes &&
+      usedAutoResumes < policy.maxAutoResumes &&
       (maxCost === undefined || this.itemCost(item.id) < maxCost);
     if (run.status === "failed" && isRateLimitFailure(error) && mayAutoResume)
-      return this.resumeAfterRateLimit(item, run, evidence, report);
+      return this.resumeAfterRateLimit(item, run, usedAutoResumes, evidence, report);
     const workflowScope = run.status === "failed" && isWorkflowScopeFailure(error);
     if (run.status === "failed" && !workflowScope) {
       const autonomy = autonomyActive(this.d.db, this.d.config, this.now());
@@ -1041,7 +1050,7 @@ export class Orchestrator {
               runId: run.id,
               projectId: item.projectId,
               title: `Resumed run ${run.id} after a publish-step failure`,
-              why: `Node "${failingNode}" matches the publish-step policy and the item has used ${item.autoResumes} of ${policy.maxAutoResumes} automatic resumes; Archon keeps the completed nodes and resumes from the failed one.`,
+              why: `Node "${failingNode}" matches the publish-step policy and the item has used ${usedAutoResumes} of ${policy.maxAutoResumes} automatic resumes; Archon keeps the completed nodes and resumes from the failed one.`,
               evidence,
             },
             this.now(),
@@ -1105,13 +1114,14 @@ export class Orchestrator {
    * A run that failed on GitHub's rate limit does not fail its item: the item keeps its run and
    * slot, an open decision shows the hold, and while autonomy is active the run is resumed once
    * this process holds no rate-limit hold and the backoff since the failure or the last attempt
-   * has passed (one minute, doubling per attempt, at most an hour). Each resume counts against
+   * has passed (one minute, doubling per attempt, at most an hour). Each attempt, accepted or not, counts against
    * the failure policy's automatic resumes; once those or the item's cost budget are used up the
    * failure is handled like any other. Returns the decision key.
    */
   private async resumeAfterRateLimit(
     item: WorkItem,
     run: ArchonRun,
+    usedAutoResumes: number,
     evidence: Evidence[],
     report: TickReport,
   ): Promise<string> {
@@ -1135,7 +1145,7 @@ export class Orchestrator {
         runId: run.id,
         projectId: item.projectId,
         title: `Run ${run.id} of "${item.title}" stopped at GitHub's rate limit; it is resumed, not failed`,
-        why: `A node failed on GitHub's rate limit, a budget everything using the same GitHub identity shares. The item keeps its run and its slot. While autonomy is active, Mission Control resumes the run once it holds no rate-limit hold itself, at ${due} at the earliest; each further attempt waits twice as long, up to an hour. The item has used ${item.autoResumes} of ${this.d.config.orchestrator.failurePolicy.maxAutoResumes} automatic resumes; once they or its cost budget are used up, the failure goes to an operator. Resume it here to go earlier.`,
+        why: `A node failed on GitHub's rate limit, a budget everything using the same GitHub identity shares. The item keeps its run and its slot. While autonomy is active, Mission Control resumes the run once it holds no rate-limit hold itself, at ${due} at the earliest; each further attempt waits twice as long, up to an hour. The item has used ${usedAutoResumes} of ${this.d.config.orchestrator.failurePolicy.maxAutoResumes} automatic resumes; once they or its cost budget are used up, the failure goes to an operator. Resume it here to go earlier.`,
         evidence,
         dedupeKey: key,
       },

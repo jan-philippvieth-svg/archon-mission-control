@@ -86,13 +86,15 @@ orchestrator, so there is one poller and no per-run watcher.
   and resolves on its own. The hold lives in memory; after a restart the first refused request
   sets it again.
 - **Admission counts the budget.** Launches wait during a hold and while fewer core requests than
-  `github.apiReserve` (default 500) remain before the reset.
+  `github.apiReserve` (default 500) remain before the reset. A limit at or below the reserve —
+  GitHub allows 60 requests an hour without a read token — never counts as low; only a hold stops
+  launches then.
 - **A run that fails on the rate limit is not a failed item.** Its item keeps the run and its slot,
   an open `auto-resume` decision says so, and while autonomy is active the run is resumed once no
   hold is left and the backoff since the failure or the last attempt has passed (one minute,
   doubling per attempt, up to an hour). Resume it from that decision to go earlier. The same
-  wording decides which run failures count. Each resume uses one of the item's
-  `orchestrator.failurePolicy.maxAutoResumes`; once they are used up, or the item has spent
+  wording decides which run failures count. Each resume attempt, also one Archon refuses, uses
+  one of the item's `orchestrator.failurePolicy.maxAutoResumes`; once they are used up, or the item has spent
   `orchestrator.budgets.perItemMaxCostUsd`, the failure goes to an operator like any other.
 
 ## What replaces `watch.sh`
