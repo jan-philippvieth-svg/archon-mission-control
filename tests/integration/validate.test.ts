@@ -140,17 +140,15 @@ describe("validate", () => {
       provider: "claude",
       durationHours: 5,
     };
-    const quota = async (config: Record<string, unknown>) =>
-      (await validate({ config })).checks.find((c) => c.id === "quota.strategy");
-    expect(await quota({})).toMatchObject({ status: "pass" });
-    expect(await quota({ access: { readOnly: false } })).toMatchObject({
-      status: "warn",
-      summary: "autonomous launches hold until included usage is configured",
-      details: [
-        "quota.windows is empty, so no AI subscription window is measured",
-        "quota.githubActions.enforce is off, so GitHub Actions minutes are not checked",
-      ],
-    });
+    const checkOf = async (id: string, config: Record<string, unknown>) =>
+      (await validate({ config })).checks.find((c) => c.id === id);
+    expect((await checkOf("config", {}))?.details.join()).not.toContain("included usage");
+    const gaps = await checkOf("config", { access: { readOnly: false } });
+    expect(gaps?.status).toBe("warn");
+    expect(gaps?.details).toContain(
+      "quota: autonomous launches hold until included usage is configured: quota.windows is empty, so no AI subscription window is measured; quota.githubActions.enforce is off, so GitHub Actions minutes are not checked",
+    );
+    expect(await checkOf("quota.official", {})).toMatchObject({ status: "pass" });
     const official = {
       ...window,
       official: {
@@ -159,7 +157,7 @@ describe("validate", () => {
         window: "five_hour",
       },
     };
-    expect(await quota({ quota: { windows: [official] } })).toMatchObject({
+    expect(await checkOf("quota.official", { quota: { windows: [official] } })).toMatchObject({
       status: "warn",
       summary: "an official quota source is missing",
       details: [expect.stringContaining("/nonexistent/status.json does not exist")],

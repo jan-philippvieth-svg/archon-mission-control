@@ -143,12 +143,12 @@ _Downsize_ is advice: the item is held, and only an operator changes its class (
 Mission Control holds autonomous work at the included limits it can see. It needs all of these;
 while one is missing, every queued item shows
 `included usage not configured (no paid overage): …` naming what is missing, autonomous launches
-wait, and the server log at startup and `amc validate` (checks `config` and `quota.strategy`)
+wait, and the server log at startup and `amc validate` (check `config`)
 warn whenever autonomy could launch (not read-only, an allowed mode):
 
 - at least one AI subscription window in `quota.windows`, ideally fed by the official
-  [status-line file](#claude-code-status-line-file) (`amc validate` warns when that file does not
-  exist);
+  [status-line file](#claude-code-status-line-file) (`amc validate` check `quota.official` warns when
+  that file does not exist);
 - for every GitHub owner of a configured repository, `quota.githubActions.enforce: true` and
   `ci.accounts.<owner>.includedMinutes`.
 
