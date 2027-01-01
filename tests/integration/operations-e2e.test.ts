@@ -1,7 +1,9 @@
 // The operator controls end to end (plan Part G): every step goes through the web forms, against
 // the mock Archon and GitHub with the harness clock, and each scenario checks what reached Archon,
 // the audit log and the item's trace page. SYNTHETIC DATA only.
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { readState, setMode } from "../../src/orchestrator/state.ts";
@@ -9,9 +11,17 @@ import { type Actor, recentAudit } from "../../src/store/audit.ts";
 import { createServer } from "../../src/web/server.ts";
 import { Browser, flash } from "../fixtures/browser.ts";
 import { type Harness, harness, SYNTHETIC_PROJECTS } from "../fixtures/harness.ts";
+import { mockArchonCheckouts } from "../fixtures/worktree.ts";
 
 const REPO = "demo-org/demo-docs";
 const operator: Actor = { name: "ops", kind: "operator" };
+
+// The data directory may not live below the system temporary directory.
+const DIR = join(import.meta.dir, `../../.amc-tmp/operations-${crypto.randomUUID()}`);
+afterAll(() => rmSync(DIR, { recursive: true, force: true }));
+
+/** Backups of the test's runs, which Mission Control writes before it resumes or adopts one. */
+const checkouts = () => mockArchonCheckouts(join(DIR, crypto.randomUUID()));
 
 /** Mission Control behind its web UI; Archon starts with no runs, so only the test's runs exist. */
 async function operations(config: Record<string, unknown> = {}, writeToken = false) {
@@ -86,7 +96,8 @@ const traceOf = (html: string) => html.slice(html.indexOf("Trace (oldest first)"
 
 describe("pause", () => {
   test("a paused item is not launched; unpaused it is; pausing it running cancels and the next launch adopts", async () => {
-    const o = await operations();
+    const mounted = checkouts();
+    const o = await operations(mounted.config);
     const id = await o.request("Pausable synthetic task");
     await o.ok("/actions/queue", { type: "pause", itemId: id, paused: "true" });
     await o.ok("/actions/mode", { mode: "continuous", confirm: "true" });
@@ -98,6 +109,7 @@ describe("pause", () => {
     expect(await o.tick()).toContain(`launched ${id}`);
     expect(launchesOf(o.h, id)).toHaveLength(1);
     const first = runOf(o.h, id);
+    mounted.checkout(first.working_path);
     expect(audited(o.h, "archon.launch")[0]).toMatchObject({
       actor: "orchestrator",
       target: id,
@@ -150,11 +162,13 @@ describe("pause", () => {
 
 describe("resume", () => {
   test("an operator resumes a failed run: the resume reaches Archon and the item is active again", async () => {
-    const o = await operations();
+    const mounted = checkouts();
+    const o = await operations(mounted.config);
     const id = await o.request("Resumable synthetic task");
     await o.ok("/actions/mode", { mode: "continuous", confirm: "true" });
     await o.tick();
     const run = runOf(o.h, id);
+    mounted.checkout(run.working_path);
     await o.h.archon.app.request(`/__mock/runs/${run.id}/finish`, {
       method: "POST",
       body: JSON.stringify({ outcome: "failed", failedNode: "implement" }),
@@ -167,8 +181,8 @@ describe("resume", () => {
     expect(await o.trace(id)).toContain("Waiting for an operator");
 
     o.h.advance(60_000);
-    expect(await o.ok("/actions/orchestrator", { type: "resume", runId: run.id })).toBe(
-      `resume sent for run ${run.id}`,
+    expect(await o.ok("/actions/orchestrator", { type: "resume", runId: run.id })).toStartWith(
+      `resume sent for run ${run.id} after a complete backup to ${join(mounted.config.dataDir, "recovery", run.id)}`,
     );
     expect(posts(o.h, "/resume").map((p) => p.path)).toEqual([
       `/api/workflows/runs/${run.id}/resume`,

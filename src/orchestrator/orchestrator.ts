@@ -52,6 +52,7 @@ import {
   type IntentKind,
   intents,
   openIntents,
+  releaseUnknown,
 } from "./intents.ts";
 import {
   buildQueueView,
@@ -80,7 +81,14 @@ import {
   workflowScopeRecovery,
 } from "./dispatch.ts";
 import { mandateVerdict } from "./mandate.ts";
-import { type Classification, classifyRun, isContinuationInFlight } from "./recovery.ts";
+import {
+  type Classification,
+  classifyRun,
+  isContinuationInFlight,
+  type RecoveryAction,
+  type RecoveryOutcome,
+  withAdopter,
+} from "./recovery.ts";
 import { type CompletionReport, writeCompletionReport } from "./reports.ts";
 import { acquireLease, autonomyActive, READ_ONLY_REASON, readState } from "./state.ts";
 
@@ -159,8 +167,6 @@ function backupDetail(backup: StopBackup): Record<string, unknown> {
     : { backup: `no backup: ${backup.reason}` };
 }
 
-type RecoveryAction = "recover" | "abandon" | "cancel" | "resume" | "adopt";
-
 /** The Archon actions the recovery log records: every resume, abandon, cancel and adopt. */
 function recoveryActionOf(
   kind: IntentKind,
@@ -172,8 +178,11 @@ function recoveryActionOf(
   return null;
 }
 
-/** A resume of a failed run is keyed by the run and the end it continues from. */
-const resumeKey = (run: ArchonRun) => `resume:${run.id}:${endedAt(run)}`;
+/**
+ * A resume of a failed run is keyed by the run and the end Archon recorded for it, which every
+ * route reads from Archon's live run: a resume changes the activity time, never the recorded end.
+ */
+const resumeKey = (run: ArchonRun) => `resume:${run.id}:${run.completed_at ?? "no end recorded"}`;
 
 const LEASE_HELD = "another instance holds the orchestrator lease";
 
@@ -435,7 +444,7 @@ export class Orchestrator {
   ): Promise<ActResult> {
     const recovery = recoveryActionOf(kind, params);
     const recoveryRun = kind === "launch" ? params.adoptRunId : target.runId;
-    const logged = (outcome: "ok" | "refused" | "failed", detail: Record<string, unknown> = {}) => {
+    const logged = (outcome: RecoveryOutcome, detail: Record<string, unknown> = {}) => {
       if (recovery && typeof recoveryRun === "string")
         this.logRecovery(actor, recovery, recoveryRun, outcome, { ...params, ...detail });
     };
@@ -609,6 +618,17 @@ export class Orchestrator {
       previous && ["failed", "cancelled"].includes(previous.status) && item.currentRunId
         ? item.currentRunId
         : undefined;
+    let adoptBackup: Record<string, unknown> = {};
+    if (adoptRunId) {
+      const backup = await this.backupForIntervention(adoptRunId, { worktreeOptional: true });
+      if (!backup.ok) {
+        const reason = `no backup possible: ${backup.reason}; Mission Control adopts a run only after a complete backup`;
+        audit(this.d.db, actor, "archon.launch", item.id, "refused", { adoptRunId, reason });
+        this.logRecovery(actor, "adopt", adoptRunId, "refused", { itemId: item.id, reason });
+        return this.launchFailed(item, reason);
+      }
+      adoptBackup = backupDetail(backup);
+    }
     let conversationId = item.conversationId;
     let createdConversation = false;
     if (!conversationId) {
@@ -637,7 +657,7 @@ export class Orchestrator {
         workflow,
         conversationId: conv,
         adoptRunId: adoptRunId ?? null,
-        ...(adoptRunId ? { idempotencyKey: `adopt:${adoptRunId}` } : {}),
+        ...(adoptRunId ? { idempotencyKey: `adopt:${adoptRunId}`, ...adoptBackup } : {}),
       },
       actor,
       () =>
@@ -1094,19 +1114,20 @@ export class Orchestrator {
     const mayAutoResume =
       usedAutoResumes < policy.maxAutoResumes &&
       (maxCost === undefined || this.itemCost(item.id) < maxCost);
-    if (run.status === "failed" && isRateLimitFailure(error) && mayAutoResume)
-      return this.resumeAfterRateLimit(item, run, usedAutoResumes, evidence, report);
+    const rateLimited = run.status === "failed" && isRateLimitFailure(error) && mayAutoResume;
+    if (rateLimited) {
+      const held = await this.resumeAfterRateLimit(item, run, usedAutoResumes, evidence, report);
+      if (held) return held;
+    }
     const workflowScope = run.status === "failed" && isWorkflowScopeFailure(error);
-    if (run.status === "failed" && !workflowScope) {
+    if (run.status === "failed" && !workflowScope && !rateLimited) {
       const autonomy = autonomyActive(this.d.db, this.d.config, this.now());
       if (autonomy.active && this.isPublishFailure(failingNode) && mayAutoResume) {
-        const resumed = await this.act(
-          "resume",
-          "resume",
+        const resumed = await this.resumeAfterBackup(
           { itemId: item.id, runId: run.id },
-          { reason: "publish-step failure", idempotencyKey: resumeKey(run) },
+          { reason: "publish-step failure" },
           ORCHESTRATOR,
-          () => this.d.archon.resume(run.id),
+          run,
         );
         if (resumed.ok) {
           this.d.queue.lifecycle(
@@ -1187,8 +1208,9 @@ export class Orchestrator {
    * slot, an open decision shows the hold, and while autonomy is active the run is resumed once
    * this process holds no rate-limit hold and the backoff since the failure or the last attempt
    * has passed (one minute, doubling per attempt, at most an hour). Each attempt, accepted or not, counts against
-   * the failure policy's automatic resumes; once those or the item's cost budget are used up the
-   * failure is handled like any other. Returns the decision key.
+   * the failure policy's automatic resumes; once those or the item's cost budget are used up, or
+   * the run cannot be backed up, the failure is handled like any other. Returns the decision key,
+   * or null when the failure goes on to be handled.
    */
   private async resumeAfterRateLimit(
     item: WorkItem,
@@ -1196,7 +1218,7 @@ export class Orchestrator {
     usedAutoResumes: number,
     evidence: Evidence[],
     report: TickReport,
-  ): Promise<string> {
+  ): Promise<string | null> {
     const failedAt = endedAt(run);
     const key = `${RATE_LIMITED_RUN}${run.id}:${failedAt}`;
     const attempts = intents(this.d.db, { runId: run.id }).filter(
@@ -1236,14 +1258,16 @@ export class Orchestrator {
       report.notes.push(`run ${run.id} waits after GitHub's rate limit: ${waitReason}`);
       return key;
     }
-    const resumed = await this.act(
-      "resume",
-      "resume",
+    const resumed = await this.resumeAfterBackup(
       { itemId: item.id, runId: run.id },
-      { reason: RATE_LIMIT_RESUME, attempt: attempts.length + 1, idempotencyKey: resumeKey(run) },
+      { reason: RATE_LIMIT_RESUME, attempt: attempts.length + 1 },
       ORCHESTRATOR,
-      () => this.d.archon.resume(run.id),
+      run,
     );
+    if (!resumed.ok && resumed.unbacked) {
+      evidence.push({ label: "automatic resume refused", detail: resumed.error });
+      return null;
+    }
     if (resumed.ok) {
       this.d.queue.lifecycle({ type: "autoResumed", itemId: item.id, runId: run.id }, ORCHESTRATOR);
       report.notes.push(`resumed ${run.id} after GitHub's rate limit`);
@@ -1765,7 +1789,7 @@ export class Orchestrator {
     actor: Actor,
     action: RecoveryAction,
     runId: string,
-    outcome: "ok" | "refused" | "failed",
+    outcome: RecoveryOutcome,
     detail: Record<string, unknown>,
     live?: ArchonRun,
   ): void {
@@ -1788,25 +1812,30 @@ export class Orchestrator {
     runId: string,
     opts: { live?: ArchonRun; worktreeOptional?: boolean } = {},
   ): Promise<StopBackup> {
-    const stored = this.storedRun(runId);
-    if (!stored) return { ok: false, reason: `run ${runId} is not known to Mission Control` };
-    const record =
-      opts.live ??
-      (await this.d.archon.runDetail(runId).then(
-        (d) => d.run,
-        (err: Error) => ({ ...stored, nodes: null, detailError: err.message }),
-      ));
-    const entry = inventoryEntry(
-      {
-        id: runId,
-        status: record.status,
-        working_path: record.working_path ?? stored.working_path ?? null,
-        owner_observation: record.owner_observation ?? null,
-      },
-      this.d.config.archon,
-    );
-    const earlier = latestBackup(this.d.config.dataDir, runId);
     try {
+      const stored = this.storedRun(runId);
+      const record =
+        opts.live ??
+        (await this.d.archon.runDetail(runId).then(
+          (d) => d.run,
+          (err: Error) => {
+            if (!stored)
+              throw new Error(
+                `run ${runId} could not be read from Archon (${err.message}) and is not known to Mission Control`,
+              );
+            return { ...stored, nodes: null, detailError: err.message };
+          },
+        ));
+      const entry = inventoryEntry(
+        {
+          id: runId,
+          status: record.status,
+          working_path: record.working_path ?? stored?.working_path ?? null,
+          owner_observation: record.owner_observation ?? null,
+        },
+        this.d.config.archon,
+      );
+      const earlier = latestBackup(this.d.config.dataDir, runId);
       const backup = backupRun(
         entry,
         this.d.config.dataDir,
@@ -1908,6 +1937,59 @@ export class Orchestrator {
     };
   }
 
+  /**
+   * Every resume: only of a run Archon reports failed, keyed by its live run. A resume whose outcome
+   * stayed unknown frees the key once Archon still reports the same failure, since that resume never
+   * took effect. The complete backup comes first; without it the resume is refused (`unbacked`).
+   */
+  private async resumeAfterBackup(
+    target: { itemId: string | null; runId: string },
+    params: Record<string, unknown>,
+    actor: Actor,
+    live: ArchonRun,
+  ): Promise<
+    | (Extract<ActResult, { ok: true }> & { backup: string })
+    | (Extract<ActResult, { ok: false }> & { unbacked?: true })
+  > {
+    const refused = (reason: string) => {
+      audit(this.d.db, actor, "archon.resume", live.id, "refused", { ...params, reason });
+      this.logRecovery(actor, "resume", live.id, "refused", { ...params, reason }, live);
+      return { ok: false, error: reason, status: null } as const;
+    };
+    const available = this.availability("resume");
+    if (!available.ok) return refused(available.reason);
+    if (live.status !== "failed")
+      return refused(
+        `run ${live.id} is ${live.status}; Archon resumes only failed runs, so nothing was sent`,
+      );
+    const key = resumeKey(live);
+    releaseUnknown(
+      this.d.db,
+      key,
+      `Archon still reports run ${live.id} failed at ${live.completed_at}, so the resume did not take effect`,
+      this.now(),
+    );
+    const backup = await this.backupForIntervention(live.id, { live });
+    if (!backup.ok)
+      return {
+        ...refused(
+          `no backup possible: ${backup.reason}; Mission Control resumes a run only after a complete backup`,
+        ),
+        unbacked: true,
+      };
+    const r = await this.act(
+      "resume",
+      "resume",
+      target,
+      { ...params, ...backupDetail(backup), idempotencyKey: key },
+      actor,
+      () => this.d.archon.resume(live.id),
+    );
+    if (!r.ok) return r;
+    this.relinkResumed(target.itemId, live.id, actor);
+    return { ...r, backup: describeBackup(backup) };
+  }
+
   /** An item waiting on its failed run's decision is running again once Archon accepted a resume. */
   private relinkResumed(itemId: string | null, runId: string, actor: Actor): void {
     if (!itemId) return;
@@ -1917,6 +1999,14 @@ export class Orchestrator {
         { type: "started", itemId, runId, conversationId: item.conversationId ?? "" },
         actor,
       );
+  }
+
+  private itemOfRun(runId: string): string | null {
+    return (
+      this.d.db
+        .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
+        .get(runId)?.item_id ?? null
+    );
   }
 
   /**
@@ -1940,46 +2030,63 @@ export class Orchestrator {
       throw new ActionError(reason);
     }
     const c = this.classify(run, attention);
-    const refuse = (reason: string, detail: Record<string, unknown> = {}): never => {
-      this.logRecovery(actor, "recover", runId, "refused", { reason, ...detail }, run);
-      throw new ActionError(reason);
+    const refused = (
+      action: RecoveryAction,
+      reason: string,
+      detail: Record<string, unknown> = {},
+    ) => {
+      this.logRecovery(actor, action, runId, "refused", { reason, ...detail }, run);
+      return new ActionError(reason);
     };
     if (c.class !== "orphaned" && !(c.class === "ended" && run.status !== "completed"))
-      refuse(
+      throw refused(
+        "recover",
         `run ${runId} is ${c.class === "ended" ? "completed" : c.class} (${c.evidence.join("; ")}); only an orphaned, failed or cancelled run is recovered`,
       );
     const inFlight = openIntents(this.d.db).find(
       (i) => i.runId === runId || i.params.adoptRunId === runId,
     );
     if (inFlight)
-      refuse(
+      throw refused(
+        "recover",
         `skipped, in flight: intent ${inFlight.id} (${inFlight.kind}) on run ${runId} has no outcome yet`,
       );
-    const check = recoveryCheck(
-      {
-        id: runId,
-        status: run.status,
-        working_path: run.working_path ?? null,
-        owner_observation: run.owner_observation ?? null,
-      },
-      run.nodes,
-      this.d.config.archon,
-      this.d.config.dataDir,
+    const itemId = this.itemOfRun(runId);
+    const item = itemId ? this.d.queue.item(itemId) : null;
+    const check = withAdopter(
+      recoveryCheck(
+        {
+          id: runId,
+          status: run.status,
+          working_path: run.working_path ?? null,
+          owner_observation: run.owner_observation ?? null,
+        },
+        run.nodes,
+        this.d.config.archon,
+        this.d.config.dataDir,
+      ),
+      run,
+      item,
     );
     const decided = { verdict: check.verdict, reasons: check.reasons };
     if (check.verdict === "manual")
-      refuse(`run ${runId} needs a manual recovery: ${check.reasons.join("; ")}`, decided);
-    const itemId =
-      this.d.db
-        .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
-        .get(runId)?.item_id ?? null;
+      throw refused(
+        "recover",
+        `run ${runId} needs a manual recovery: ${check.reasons.join("; ")}`,
+        decided,
+      );
 
-    if (check.verdict === "adopt" && run.status === "running") {
-      if (!itemId)
-        refuse(
-          `run ${runId} belongs to no Mission Control item, so no launch would adopt it; adopt it in Archon`,
-          decided,
-        );
+    if (check.verdict === "resumable") {
+      const r = await this.resumeAfterBackup(
+        { itemId, runId },
+        { reason: "recovery", ...decided },
+        actor,
+        run,
+      );
+      if (!r.ok) throw new ActionError(r.error);
+      return `resume sent for run ${runId} after a complete backup to ${r.backup}; Archon continues it detached and skips its completed nodes`;
+    }
+    if (run.status === "running") {
       const r = await this.abandonAfterBackup(
         { itemId, runId },
         { reason: "recovery", ...decided },
@@ -1990,40 +2097,18 @@ export class Orchestrator {
       if (!r.ok) throw new ActionError(r.error);
       return `run ${runId} backed up to ${r.backup} and abandoned; its item is released once Archon reports it cancelled, and the next launch adopts its branch`;
     }
-
-    const backup = await this.backupForIntervention(runId, {
-      live: run,
-      worktreeOptional: check.verdict === "adopt",
-    });
-    const action = check.verdict === "resumable" ? "resume" : "adopt";
-    if (!backup.ok) {
-      const reason = `no backup possible: ${backup.reason}; Mission Control recovers a run only after a complete backup`;
-      this.logRecovery(actor, action, runId, "refused", { reason, ...decided }, run);
-      throw new ActionError(reason);
-    }
-    const detail = { ...decided, ...backupDetail(backup) };
-    if (check.verdict === "resumable") {
-      const r = await this.act(
-        "resume",
-        "resume",
-        { itemId, runId },
-        { reason: "recovery", idempotencyKey: resumeKey(run), ...detail },
-        actor,
-        () => this.d.archon.resume(runId),
+    const backup = await this.backupForIntervention(runId, { live: run, worktreeOptional: true });
+    if (!backup.ok)
+      throw refused(
+        "adopt",
+        `no backup possible: ${backup.reason}; Mission Control recovers a run only after a complete backup`,
+        decided,
       );
-      if (!r.ok) throw new ActionError(r.error);
-      this.relinkResumed(itemId, runId, actor);
-      return `resume sent for run ${runId} after a complete backup to ${describeBackup(backup)}; Archon continues it detached and skips its completed nodes`;
-    }
-    const item = itemId ? this.d.queue.item(itemId) : null;
-    if (item?.state !== "needs_decision" || item.currentRunId !== runId) {
-      const reason = `no item waits on run ${runId}, so no launch would adopt it; the backup is at ${describeBackup(backup)}`;
-      this.logRecovery(actor, "adopt", runId, "refused", { reason, ...detail }, run);
-      throw new ActionError(reason);
-    }
-    this.d.queue.apply({ type: "requeue", itemId: item.id }, actor);
-    this.logRecovery(actor, "recover", runId, "ok", { ...detail, requeued: item.id }, run);
-    return `requeued ${item.id} after a complete backup to ${describeBackup(backup)}; its next launch adopts run ${runId}`;
+    const detail = { ...decided, ...backupDetail(backup) };
+    // withAdopter returned `adopt` only for an item that waits on this run.
+    this.d.queue.apply({ type: "requeue", itemId: itemId as string }, actor);
+    this.logRecovery(actor, "recover", runId, "ok", { ...detail, requeued: itemId }, run);
+    return `requeued ${itemId} after a complete backup to ${describeBackup(backup)}; its next launch adopts run ${runId}`;
   }
 
   // ---- Operator actions -----------------------------------------------------------------
@@ -2127,24 +2212,23 @@ export class Orchestrator {
     action: Exclude<Extract<OperatorAction, { runId: string }>, { type: "recover" }>,
     actor: Actor,
   ): Promise<string> {
-    const itemId =
-      this.d.db
-        .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
-        .get(action.runId)?.item_id ?? null;
+    const itemId = this.itemOfRun(action.runId);
     const target = { runId: action.runId, itemId };
     let r: ActResult;
     switch (action.type) {
       case "resume": {
-        const stored = this.storedRun(action.runId);
-        r = await this.act(
-          "resume",
-          "resume",
-          target,
-          stored ? { idempotencyKey: resumeKey(stored) } : {},
-          actor,
-          () => this.d.archon.resume(action.runId),
-        );
-        if (r.ok) this.relinkResumed(itemId, action.runId, actor);
+        let live: ArchonRun;
+        try {
+          live = (await this.d.archon.runDetail(action.runId)).run;
+        } catch (err) {
+          throw new ActionError(
+            `run ${action.runId} could not be read from Archon, so it is neither backed up nor resumed: ${(err as Error).message}`,
+          );
+        }
+        const resumed = await this.resumeAfterBackup(target, {}, actor, live);
+        if (resumed.ok)
+          return `resume sent for run ${action.runId} after a complete backup to ${resumed.backup}`;
+        r = resumed;
         break;
       }
       case "abandon": {

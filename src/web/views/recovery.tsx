@@ -107,7 +107,7 @@ export function RecoveryPage(props: {
       </Card>
       <Card title="Resume check of orphaned and failed runs" wide>
         {props.candidates.length === 0 ? (
-          <Empty text="no orphaned run, and no failed or cancelled run an item waits on" />
+          <Empty text="no orphaned or failed run, and no cancelled run an item waits on" />
         ) : (
           <ul class="decisions">
             {props.candidates.map((c) => (

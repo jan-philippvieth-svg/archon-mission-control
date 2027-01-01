@@ -1,4 +1,6 @@
-import { describe, expect, test } from "bun:test";
+import { afterAll, describe, expect, test } from "bun:test";
+import { rmSync } from "node:fs";
+import { join } from "node:path";
 import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { pullSha } from "../../mocks/github.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
@@ -20,8 +22,19 @@ import { recordManualReading, setStrategyMode } from "../../src/scheduler/capaci
 import { type Actor, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { ReadModel } from "../../src/web/data.ts";
 import { harness, simulatedSample } from "../fixtures/harness.ts";
+import { mockArchonCheckouts } from "../fixtures/worktree.ts";
 
 const operator: Actor = { name: "ops", kind: "operator" };
+
+// The data directory may not live below the system temporary directory.
+const DIR = join(import.meta.dir, `../../.amc-tmp/orchestrator-${crypto.randomUUID()}`);
+afterAll(() => rmSync(DIR, { recursive: true, force: true }));
+
+/** A harness whose runs can be given a checkout Mission Control backs up before it intervenes. */
+function withCheckouts() {
+  const mounted = mockArchonCheckouts(join(DIR, crypto.randomUUID()));
+  return { h: harness({ config: mounted.config }), checkout: mounted.checkout };
+}
 
 function enable(h: ReturnType<typeof harness>, minutes = 60) {
   setMode(
@@ -618,11 +631,15 @@ describe("modes", () => {
 });
 
 describe("failure handling", () => {
-  async function failedPublish(h: ReturnType<typeof harness>) {
+  async function failedPublish(
+    h: ReturnType<typeof harness>,
+    checkout: (workingPath: string | null | undefined) => void,
+  ) {
     const id = createItem(h, "Publishing task");
     enable(h);
     await h.app.orchestrator.tick();
     const runId = h.app.queue.item(id).currentRunId as string;
+    checkout(h.archon.runs.find((r) => r.id === runId)?.working_path);
     await h.archon.app.request(`/__mock/runs/${runId}/finish`, {
       method: "POST",
       body: JSON.stringify({ outcome: "failed", failedNode: "create-pr" }),
@@ -631,8 +648,8 @@ describe("failure handling", () => {
   }
 
   test("a publish-step failure is resumed once and documented; a second failure escalates", async () => {
-    const h = harness();
-    const { id, runId } = await failedPublish(h);
+    const { h, checkout } = withCheckouts();
+    const { id, runId } = await failedPublish(h, checkout);
     await h.app.orchestrator.tick();
     expect(
       h
@@ -696,11 +713,12 @@ describe("failure handling", () => {
 
 describe("queue control never interrupts running work implicitly", () => {
   test("reordering leaves the running item's run alone; pausing it needs confirmation and later adopts its estate", async () => {
-    const h = harness();
+    const { h, checkout } = withCheckouts();
     const running = createItem(h, "Running task");
     enable(h);
     await h.app.orchestrator.tick();
     const runId = h.app.queue.item(running).currentRunId as string;
+    checkout(h.archon.runs.find((r) => r.id === runId)?.working_path);
     const a = createItem(h, "Queued A", "cb-demo-docs", { taskClass: "light" });
     const b = createItem(h, "Queued B", "cb-demo-docs", { taskClass: "light" });
     h.app.queue.apply(

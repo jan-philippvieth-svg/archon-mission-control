@@ -390,6 +390,33 @@ describe("backup before abandon and cancel", () => {
     expect(String(intent?.params.backup)).toContain("not readable from Mission Control");
   });
 
+  test("an emergency stop cancels every run, also after one whose backups cannot be read", async () => {
+    const { config, data } = recoveryConfig();
+    const h = harness({ config });
+    const { run: first } = await launched(h);
+    const { run: second } = await launched(h);
+    mkdirSync(join(data, "recovery"), { recursive: true });
+    writeFileSync(join(data, "recovery", first.id), "");
+    setEmergencyStop(h.app.db, true, "drill", operator, h.now());
+    const result = await h.app.orchestrator.operatorAction(
+      { type: "cancelLaunchedRuns", confirm: true },
+      operator,
+    );
+    expect(result).toContain(`${first.id}: cancelled (not backed up:`);
+    expect(result).toContain(`${second.id}: cancelled`);
+    expect(
+      h
+        .archonPosts()
+        .filter((p) => p.path.endsWith("/cancel"))
+        .map((p) => p.path),
+    ).toEqual(
+      expect.arrayContaining([
+        `/api/workflows/runs/${first.id}/cancel`,
+        `/api/workflows/runs/${second.id}/cancel`,
+      ]),
+    );
+  });
+
   test("pausing a running item backs up its worktree before the cancel", async () => {
     const { config, data, workspaces } = recoveryConfig();
     const h = harness({ config });
@@ -616,7 +643,7 @@ describe("run classes and the controlled recovery", () => {
     });
   });
 
-  test("a second resume of the same failure, by the operator or a retried tick, sends nothing", async () => {
+  test("a second resume of the same failure, by Recover and then the operator's Resume, sends nothing", async () => {
     const { config, workspaces } = recoveryConfig();
     const h = harness({ config });
     const { run } = await killedContinuation(h, workspaces);
@@ -627,8 +654,168 @@ describe("run classes and the controlled recovery", () => {
     );
     await expect(
       h.app.orchestrator.operatorAction({ type: "resume", runId: run.id }, operator),
+    ).rejects.toThrow(`run ${run.id} is running; Archon resumes only failed runs`);
+    // Archon has not yet shown the accepted resume; only its activity time moved.
+    run.status = "failed";
+    run.completed_at = failedAt;
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "resume", runId: run.id }, operator),
     ).rejects.toThrow(`resume:${run.id}:${failedAt} is already done`);
     expect(resumePosts(h)).toHaveLength(1);
+  });
+
+  test("a resume whose outcome stayed unknown frees its key once Archon still reports the same failure", async () => {
+    const { config, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { itemId, run } = await killedContinuation(h, workspaces);
+    const resume = h.app.archon.resume.bind(h.app.archon);
+    h.app.archon.resume = () => Promise.reject(new Error("the request timed out"));
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "resume", runId: run.id }, operator),
+    ).rejects.toThrow("the request timed out");
+    const [timedOut] = intents(h.app.db, { runId: run.id }).filter((i) => i.kind === "resume");
+    expect(timedOut?.outcome).toBe("unknown");
+
+    h.app.archon.resume = resume;
+    const result = await h.app.orchestrator.operatorAction(
+      { type: "recover", runId: run.id, confirm: true },
+      operator,
+    );
+    expect(result).toStartWith(`resume sent for run ${run.id}`);
+    expect(resumePosts(h)).toHaveLength(1);
+    expect(intents(h.app.db, { runId: run.id }).find((i) => i.id === timedOut?.id)).toMatchObject({
+      outcome: "lost",
+      result: {
+        error: "the request timed out",
+        released: expect.stringContaining("the resume did not take effect"),
+      },
+    });
+    expect(h.app.queue.item(itemId).state).toBe("active");
+  });
+
+  test("a failed backup refuses Recover, Resume and the adopting launch, and nothing is sent", async () => {
+    const { config, data, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { itemId, run } = await killedContinuation(h, workspaces);
+    // A data volume the backup cannot write to.
+    mkdirSync(data, { recursive: true });
+    writeFileSync(join(data, "recovery"), "");
+
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(
+      /^no backup possible: .*Mission Control resumes a run only after a complete backup$/s,
+    );
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "resume", runId: run.id }, operator),
+    ).rejects.toThrow(
+      /^no backup possible: .*Mission Control resumes a run only after a complete backup$/s,
+    );
+    expect(resumePosts(h)).toEqual([]);
+    expect(recoveryLog(h).slice(0, 2)).toEqual([
+      expect.objectContaining({ action: "recovery.resume", outcome: "refused" }),
+      expect.objectContaining({ action: "recovery.resume", outcome: "refused" }),
+    ]);
+    expect(h.app.queue.item(itemId).state).toBe("needs_decision");
+
+    run.status = "cancelled";
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(
+      /^no backup possible: .*Mission Control recovers a run only after a complete backup$/s,
+    );
+    expect(h.app.queue.item(itemId).state).toBe("needs_decision");
+    expect(recoveryLog(h)[0]).toMatchObject({
+      action: "recovery.adopt",
+      outcome: "refused",
+      detail: { verdict: "adopt" },
+    });
+
+    await h.app.orchestrator.operatorAction({ type: "requeue", itemId }, operator);
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "start", itemId }, operator),
+    ).rejects.toThrow();
+    expect(runPosts(h)).toHaveLength(1);
+    expect(recoveryLog(h)[0]).toMatchObject({
+      action: "recovery.adopt",
+      target: run.id,
+      outcome: "refused",
+      detail: { reason: expect.stringContaining("adopts a run only after a complete backup") },
+    });
+    expect(
+      listDecisions(h.app.db).find((d) => d.category === "launch" && d.itemId === itemId)?.why,
+    ).toContain("no backup possible");
+  });
+
+  test("the Recovery page checks every failed run, and offers Recover only where a resume or an adopt can follow", async () => {
+    const { config, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { run } = await launched(h);
+    const outside = {
+      user_message: "started outside Mission Control",
+      codebase_id: run.codebase_id,
+    };
+    h.archon.runs.push(
+      {
+        ...run,
+        ...outside,
+        id: "run-outside-failed",
+        status: "failed",
+        owner_observation: null,
+        completed_at: new Date(h.now()).toISOString(),
+        working_path: linkedWorktree(join(workspaces, "a")).worktree,
+        nodes: [{ node_id: "plan", state: "completed" }],
+      },
+      {
+        ...run,
+        ...outside,
+        id: "run-outside-orphaned",
+        owner_observation: "unreachable",
+        working_path: linkedWorktree(join(workspaces, "b")).worktree,
+      },
+    );
+    await h.app.orchestrator.tick();
+
+    const server = createServer(h.app);
+    const page = await (await server.request("/recovery")).text();
+    expect(page).toContain("Recover run-outside-failed");
+    expect(page).toContain(
+      "the run belongs to no Mission Control item, so no launch would adopt it; adopt it in Archon",
+    );
+    expect(page).not.toContain("Recover run-outside-orphaned");
+    const decisions = await (await server.request("/decisions")).text();
+    expect(decisions).toContain("run-outside-orphaned");
+    expect(decisions).not.toContain('value="recover"');
+  });
+
+  test("a checkout Mission Control cannot read makes the resume check manual instead of failing the Recovery page", async () => {
+    const { config, data, workspaces } = recoveryConfig();
+    const h = harness({ config });
+    const { run } = await killedContinuation(h, workspaces);
+    mkdirSync(join(data, "recovery"), { recursive: true });
+    writeFileSync(join(data, "recovery", run.id), "");
+
+    const page = await createServer(h.app).request("/recovery");
+    expect(page.status).toBe(200);
+    expect(await page.text()).toContain("the checkout could not be read");
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "recover", runId: run.id, confirm: true },
+        operator,
+      ),
+    ).rejects.toThrow(`run ${run.id} needs a manual recovery`);
+    expect(recoveryLog(h)[0]).toMatchObject({
+      action: "recovery.recover",
+      outcome: "refused",
+      detail: { verdict: "manual" },
+    });
+    expect(resumePosts(h)).toEqual([]);
   });
 
   test("Archon's 'already continuing in another process' is recorded as skipped, in flight, not as a failure", async () => {

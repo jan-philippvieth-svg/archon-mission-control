@@ -599,6 +599,7 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
       {!blocked &&
         (d.category === "owner-died" || d.category === "failure") &&
         d.runId &&
+        d.itemId &&
         form(
           run("recover"),
           <label>

@@ -4672,10 +4672,22 @@
                       }
                     },
                     "action": {
-                      "type": "string"
+                      "type": "string",
+                      "enum": [
+                        "recover",
+                        "abandon",
+                        "cancel",
+                        "resume",
+                        "adopt"
+                      ]
                     },
                     "outcome": {
-                      "type": "string"
+                      "type": "string",
+                      "enum": [
+                        "ok",
+                        "refused",
+                        "failed"
+                      ]
                     },
                     "by": {
                       "type": "string",
