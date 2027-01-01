@@ -129,6 +129,9 @@ type ActResult =
    */
   | { ok: false; error: string; status: number | null; contested?: true };
 
+/** When a run last ended; a resumed run that ends again has a new one. */
+const endedAt = (run: ArchonRun) => run.completed_at ?? run.last_activity_at ?? run.started_at;
+
 type StopBackup = { ok: true; dir: string; skipped: number } | { ok: false; reason: string };
 
 /** Names what was not copied, so a partial backup never reads as complete. */
@@ -1111,7 +1114,7 @@ export class Orchestrator {
               ? "The failure policy does not cover this failure (or its automatic resumes are used up). Resume the run, requeue the item (the next launch adopts this run's worktree and branch), or drop it."
               : "The run was cancelled without a Mission Control pause. Requeue the item to continue by adopting the run, or drop it.",
           evidence,
-          dedupeKey: `failure:${run.id}`,
+          dedupeKey: `failure:${run.id}:${endedAt(run)}`,
         },
         this.now(),
       );
@@ -1134,7 +1137,7 @@ export class Orchestrator {
     evidence: Evidence[],
     report: TickReport,
   ): Promise<string> {
-    const failedAt = run.completed_at ?? run.last_activity_at ?? run.started_at;
+    const failedAt = endedAt(run);
     const key = `${RATE_LIMITED_RUN}${run.id}:${failedAt}`;
     const attempts = intents(this.d.db, { runId: run.id }).filter(
       (i) => i.kind === "resume" && i.params.reason === RATE_LIMIT_RESUME,
