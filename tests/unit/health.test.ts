@@ -14,7 +14,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../src/config/load.ts";
-import { assess, latestSample, recordSample } from "../../src/health/monitor.ts";
+import {
+  assess,
+  latestSample,
+  recordSample,
+  sampleHistory,
+  storedAssessment,
+} from "../../src/health/monitor.ts";
 import { parseProcStat, readHostSample } from "../../src/health/reader.ts";
 import {
   backupArchonDatabase,
@@ -33,6 +39,12 @@ const at = (secondsAfterBoot: number) => () => (BTIME + secondsAfterBoot) * 1000
 
 function sample(host: Parameters<typeof buildHost>[0], now = at(3600)) {
   return readHostSample({ ...buildHost(host), diskPaths: [], now });
+}
+
+/** Samples one synthetic host again with a new task count, so successive samples share a cgroup. */
+function tasksAt(tree: ReturnType<typeof buildHost>, tasks: number, now: () => number) {
+  writeFileSync(join(tree.cgroupRoot, "pids.current"), `${tasks}\n`);
+  return readHostSample({ ...tree, diskPaths: [], now });
 }
 
 describe("health reader", () => {
@@ -88,7 +100,7 @@ describe("health reader", () => {
     mkdirSync(join(tree.procRoot, "sys/kernel"), { recursive: true });
     writeFileSync(join(tree.procRoot, "sys/kernel/pid_max"), "32768\n");
     const s = readHostSample({ ...tree, diskPaths: [] });
-    expect(s.tasks.max).toBe(32768);
+    expect(s.tasks).toMatchObject({ max: 32768, scope: "mission-control", maxScope: "host" });
     expect(s.tasks.source).toContain("pid_max");
   });
 
@@ -108,8 +120,39 @@ describe("health reader", () => {
       max: 2048,
       source: `cgroup ${join(tree.cgroupRoot, "system.slice/docker-abc123.scope")}`,
       scope: "archon-cgroup",
+      maxScope: "archon-cgroup",
     });
     expect(s.processes.scope).toBe("host");
+  });
+
+  test("memory and CPU cores are Archon's when its cgroup limits them, the host's otherwise", () => {
+    const tree = buildHost({
+      processes: [{ pid: 1, comm: "systemd" }],
+      cgroups: {
+        "archon.slice/docker-limited.scope": {
+          pidsCurrent: 100,
+          pidsMax: 2048,
+          memoryCurrentMiB: 512,
+          memoryMaxMiB: 2048,
+          cpuMax: "200000 100000",
+        },
+        "archon.slice/docker-open.scope": { pidsCurrent: 100, pidsMax: 2048 },
+      },
+    });
+    const limited = readHostSample({
+      ...tree,
+      cgroupPath: "archon.slice/docker-limited.scope",
+      diskPaths: [],
+    });
+    expect(limited.memory).toMatchObject({ usedMiB: 512, limitMiB: 2048, scope: "archon-cgroup" });
+    expect(limited.cpu).toMatchObject({ cores: 2, coresScope: "archon-cgroup" });
+    const open = readHostSample({
+      ...tree,
+      cgroupPath: "archon.slice/docker-open.scope",
+      diskPaths: [],
+    });
+    expect(open.memory).toMatchObject({ source: "/proc/meminfo", scope: "host" });
+    expect(open.cpu).toMatchObject({ cores: 4, coresScope: "host" });
   });
 
   test("a slice without its own PID limit is judged by its child with the least headroom", () => {
@@ -158,14 +201,56 @@ describe("health reader", () => {
   });
 
   test("low PID headroom blocks admission; growth rate is measured over history", () => {
-    const procs = [{ pid: 1, comm: "tini" }];
-    const before = sample({ processes: procs, pidsCurrent: 3000, pidsMax: 4096 }, at(3600));
-    const now = sample({ processes: procs, pidsCurrent: 3700, pidsMax: 4096 }, at(3600 + 120));
+    const tree = buildHost({ processes: [{ pid: 1, comm: "tini" }], pidsMax: 4096 });
+    const before = tasksAt(tree, 3000, at(3600));
+    const now = tasksAt(tree, 3700, at(3600 + 120));
     const result = assess(now, [before], health);
     expect(result.headroom).toBe(396);
     expect(result.requiredHeadroom).toBe(820);
     expect(result.growthPerMinute).toBe(350);
     expect(result.alerts.map((a) => a.rule)).toEqual(["pid-headroom", "task-growth"]);
+  });
+
+  test("task growth compares only samples of the same cgroup", () => {
+    const procs = [{ pid: 1, comm: "tini" }];
+    const ownCgroup = sample({ processes: procs, pidsCurrent: 50, pidsMax: 4096 }, at(3600));
+    const tree = buildHost({
+      processes: procs,
+      cgroups: {
+        "archon.slice": { pidsCurrent: 1500, pidsMax: "max" },
+        "archon.slice/docker-archon.scope": { pidsCurrent: 1000, pidsMax: 4096 },
+        "archon.slice/docker-postgres.scope": { pidsCurrent: 450, pidsMax: 512 },
+      },
+    });
+    const archon = readHostSample({
+      ...tree,
+      cgroupPath: "archon.slice",
+      diskPaths: [],
+      now: at(3600 + 120),
+    });
+    expect(assess(archon, [ownCgroup], health).growthPerMinute).toBeNull();
+    const otherChild = {
+      ...archon,
+      at: new Date(at(3600)()).toISOString(),
+      tasks: { ...archon.tasks, current: 10, source: "cgroup archon.slice/docker-archon.scope" },
+    };
+    expect(assess(archon, [otherChild], health).alerts.map((a) => a.rule)).not.toContain(
+      "task-growth",
+    );
+  });
+
+  test("history leaves out samples stored before source labels", () => {
+    const db = openMemoryDatabase();
+    const tree = buildHost({ processes: [{ pid: 1, comm: "tini" }] });
+    const { hostTasks: _, ...legacy } = tasksAt(tree, 50, at(3600));
+    db.query("INSERT INTO health_samples (at, data) VALUES (?, ?)").run(
+      legacy.at,
+      JSON.stringify(legacy),
+    );
+    const current = tasksAt(tree, 3000, at(3600 + 120));
+    recordSample(db, current, health);
+    expect(sampleHistory(db, legacy.at).map((s) => s.at)).toEqual([current.at]);
+    expect(storedAssessment(db, health)?.growthPerMinute).toBeNull();
   });
 
   test("samples persist and old samples are pruned", () => {
