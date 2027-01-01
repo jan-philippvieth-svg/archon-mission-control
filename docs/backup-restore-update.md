@@ -46,12 +46,13 @@ re-sent blindly.
 
 ## Updates
 
-1. Read the release notes and [compatibility](compatibility.md).
-2. Verify and install the new release:
+1. Read the release notes, the [changelog](../CHANGELOG.md) and [compatibility](compatibility.md).
+2. Verify and install the new release. Run `update.sh` in the installation directory, the one
+   that holds `.env`: it loads the new image and keeps that directory's compose files and scripts.
 
    ```sh
-   sha256sum -c --ignore-missing SHA256SUMS
-   ./deploy/update.sh --version <new> --image-archive archon-mission-control-<new>-image.tar
+   (cd <download dir> && sha256sum -c --ignore-missing SHA256SUMS)
+   ./deploy/update.sh --version <new> --image-archive <download dir>/archon-mission-control-<new>-image.tar
    ```
 
    From a source checkout: `git pull`, then `./deploy/update.sh --version <new> --build`. With a
