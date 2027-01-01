@@ -41,19 +41,17 @@ function ModeForms(props: { ctx: PageContext }) {
     <>
       <p>
         <Pill text={summary.label} tone={summary.tone} />{" "}
-        {s.emergencyStop ? (
-          stop && (
-            <span class="muted">
-              set by {stop.actor} <When at={stop.at} />
-            </span>
-          )
-        ) : (
-          s.modeSetBy && (
-            <span class="muted">
-              set by {s.modeSetBy} <When at={s.modeSetAt} />
-            </span>
-          )
-        )}
+        {s.emergencyStop
+          ? stop && (
+              <span class="muted">
+                set by {stop.actor} <When at={stop.at} />
+              </span>
+            )
+          : s.modeSetBy && (
+              <span class="muted">
+                set by {s.modeSetBy} <When at={s.modeSetAt} />
+              </span>
+            )}
       </p>
       {summary.pausedBy && <p class="muted">Paused: {summary.pausedBy}</p>}
       {s.emergencyStop && s.mode !== "disabled" && (
