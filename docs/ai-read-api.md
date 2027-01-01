@@ -29,7 +29,11 @@ time. MCP `tools/list` advertises each tool with its input and output schema and
 A `project` outside the connection's scope answers `not_found`, exactly like one that does not
 exist; so does a `run` of such a project. Instance-wide figures that span projects — the
 subscription, and an owner's GitHub Actions usage — are `unavailable` unless the connection sees
-every project they cover (`get_capacity` reports such an owner as `hidden`). Its AI windows and
+every project they cover (`get_capacity` reports such an owner as `hidden`); so is that owner's
+Actions budget alert in `get_pending_decisions`, and a hold reason quoting its figures reads
+without them. A reason that names work outside the scope — a dependency, its CI head, a
+conflicting or preferred item — reads "an item you cannot see" in `get_backlog`, `get_capacity`
+and the rest. Its AI windows and
 host figures are instance-wide, like `get_host_health`; its items are only those in scope. Billed and estimated cost never share a field.
 
 `get_host_health`'s `pids.maxScope` says whose limit `pids.max` is: `host` when the monitored

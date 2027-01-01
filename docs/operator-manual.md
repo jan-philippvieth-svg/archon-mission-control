@@ -212,7 +212,8 @@ timestamps; it shows "no data" in the first day. GitHub reports account usage pe
 so the account forecast extrapolates GitHub's reported minutes the same way. When
 GitHub-reported minutes or net spend, or the account forecast, reach a percentage in
 `ci.alertPercent` of the operator-entered included minutes or budget, a `ci-budget` decision is
-raised once per threshold and period. With a `resetDay` other than 1 the calendar month is not
+raised once per threshold and period. It belongs to the owner, not to a project, so only users
+who see every project of that owner see it. With a `resetDay` other than 1 the calendar month is not
 the billing period: the reported figures are still shown, but the account forecast reads "not
 comparable" and they raise no alert. An included-minutes or budget limit you did not enter reads
 "not set" with its configuration key.
