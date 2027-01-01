@@ -3,6 +3,7 @@ import { rmSync } from "node:fs";
 import { join } from "node:path";
 import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { pullSha } from "../../mocks/github.ts";
+import { ArchonError } from "../../src/archon/client.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
 import { computeMetrics } from "../../src/metrics/metrics.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
@@ -676,6 +677,27 @@ describe("failure handling", () => {
       ),
     ).toBe(true);
     expect(listReports(h.app.db)[0]?.outcome).toBe("failed");
+  });
+
+  test("a publish-step resume that is in flight elsewhere, or never answered, keeps the item on its run", async () => {
+    for (const [error, status] of [
+      ["Workflow run is already continuing in another process", 409],
+      ["The operation timed out", null],
+    ] as const) {
+      const { h, checkout } = withCheckouts();
+      const { id, runId } = await failedPublish(h, checkout);
+      const path = `/api/workflows/runs/${runId}/resume`;
+      h.app.archon.resume = () =>
+        Promise.reject(new ArchonError(`POST ${path} → ${status}: ${error}`, status, path));
+      await h.app.orchestrator.tick();
+      const item = h.app.queue.item(id);
+      expect(item.state).toBe("active");
+      expect(item.currentRunId).toBe(runId);
+      expect(
+        listDecisions(h.app.db, { status: "open" }).some((d) => d.category === "failure"),
+      ).toBe(false);
+      expect(listReports(h.app.db)).toHaveLength(0);
+    }
   });
 
   test("success writes a completion report and counts in the metrics", async () => {

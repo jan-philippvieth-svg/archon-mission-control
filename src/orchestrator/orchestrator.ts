@@ -146,9 +146,10 @@ type ActResult =
   | { ok: true; result: unknown; intentId: string }
   /**
    * `contested`: another instance acts, another launch of the item is open, or autonomy ended
-   * since the tick began; nothing failed.
+   * since the tick began; nothing failed. `unknown`: Archon never answered, so the call may have
+   * taken effect.
    */
-  | { ok: false; error: string; status: number | null; contested?: true };
+  | { ok: false; error: string; status: number | null; contested?: true; unknown?: true };
 
 /** When a run last ended; a resumed run that ends again has a new one. */
 const endedAt = (run: ArchonRun) => run.completed_at ?? run.last_activity_at ?? run.started_at;
@@ -526,7 +527,9 @@ export class Orchestrator {
         error,
       });
       logged("failed", { error });
-      return { ok: false, error, status };
+      return status === null
+        ? { ok: false, error, status, unknown: true }
+        : { ok: false, error, status };
     }
   }
 
@@ -625,7 +628,10 @@ export class Orchestrator {
         : undefined;
     let adoptBackup: Record<string, unknown> = {};
     if (adoptRunId) {
-      const backup = await this.backupForIntervention(adoptRunId, { worktreeOptional: true });
+      const backup = await this.backupForIntervention(adoptRunId, {
+        worktreeOptional: true,
+        reuseAfterEnd: true,
+      });
       if (!backup.ok) {
         const reason = `no backup possible: ${backup.reason}; Mission Control adopts a run only after a complete backup`;
         audit(this.d.db, actor, "archon.launch", item.id, "refused", { adoptRunId, reason });
@@ -1156,6 +1162,12 @@ export class Orchestrator {
           report.notes.push(`auto-resumed ${run.id}`);
           return;
         }
+        // In flight elsewhere, or an answer that never came: Archon may be continuing the run, so
+        // finishing the item would let a requeue adopt its branch as a second writer.
+        if (resumed.contested || resumed.unknown) {
+          report.notes.push(`resuming ${run.id} after a publish-step failure: ${resumed.error}`);
+          return;
+        }
         evidence.push({ label: "automatic resume refused", detail: resumed.error });
       }
     }
@@ -1612,16 +1624,21 @@ export class Orchestrator {
       if (c.class === "orphaned") {
         const key = `owner-died:${run.id}`;
         ownerDied.add(key);
+        const itemId = itemIdFromMessage(run.user_message);
         raiseDecision(
           this.d.db,
           {
             kind: "operator",
             category: "owner-died",
             runId: run.id,
-            itemId: itemIdFromMessage(run.user_message),
+            itemId,
             projectId: run.codebase_id,
             title: `Run ${run.id} (${run.workflow_name}) has no live owner`,
-            why: "Archon reports the run's owner as unreachable; its status stays 'running' until someone acts. Recovery: Recovery → Recover backs up the run completely, abandons it and releases its item, whose next launch adopts the branch (Recovery runbook).",
+            why: `Archon reports the run's owner as unreachable; its status stays 'running' until someone acts. ${
+              itemId
+                ? "Recovery: Recover run backs up the run completely, abandons it and releases its item, whose next launch adopts the branch (Recovery runbook)."
+                : "No Mission Control item launched it, so nothing adopts its branch: Abandon run backs it up completely and abandons it; continue its work by hand from the kept branch (Recovery runbook)."
+            }`,
             evidence,
             dedupeKey: key,
           },
@@ -1815,7 +1832,7 @@ export class Orchestrator {
    */
   private async backupForIntervention(
     runId: string,
-    opts: { live?: ArchonRun; worktreeOptional?: boolean } = {},
+    opts: { live?: ArchonRun; worktreeOptional?: boolean; reuseAfterEnd?: boolean } = {},
   ): Promise<StopBackup> {
     try {
       const stored = this.storedRun(runId);
@@ -1841,6 +1858,15 @@ export class Orchestrator {
         this.d.config.archon,
       );
       const earlier = latestBackup(this.d.config.dataDir, runId);
+      // A run that has ended changes no more, so a backup taken since still holds all of it.
+      const ended = record.completed_at;
+      if (
+        opts.reuseAfterEnd &&
+        ended &&
+        earlier &&
+        Date.parse(earlier.manifest.createdAt) > Date.parse(ended)
+      )
+        return { ok: true, ...earlier };
       const backup = backupRun(
         entry,
         this.d.config.dataDir,
@@ -1848,8 +1874,8 @@ export class Orchestrator {
           record,
           worktreeOptional: opts.worktreeOptional,
           repository:
-            earlier?.gitDir && earlier.branch
-              ? { gitDir: earlier.gitDir, branch: earlier.branch }
+            earlier?.manifest.gitDir && earlier.manifest.branch
+              ? { gitDir: earlier.manifest.gitDir, branch: earlier.manifest.branch }
               : null,
         },
         new Date(this.now()),
