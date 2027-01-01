@@ -81,9 +81,14 @@ export interface Provenance {
   evidence: string[];
 }
 
-/** Archon names a run's worktree directory after its branch, so the path ends in the branch. */
-const worksOnBranch = (workingPath: string | null, branch: string) =>
-  workingPath?.endsWith(`/${branch}`) === true;
+/**
+ * Archon checks a run's branch out at `<root>/worktrees/<branch>`. Only the whole path below
+ * `worktrees/` counts: a suffix match would tie a manual `login` branch to a run on `feat/login`.
+ */
+function worksOnBranch(workingPath: string | null, branch: string): boolean {
+  const at = workingPath?.indexOf("/worktrees/") ?? -1;
+  return workingPath !== null && at >= 0 && workingPath.slice(at + "/worktrees/".length) === branch;
+}
 
 export function classifyProvenance(
   pull: PullRequest,
