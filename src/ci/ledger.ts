@@ -253,9 +253,12 @@ export interface ImportedPending {
 
 /**
  * Pending CI an earlier control recorded in a file names checks, not workflow files, so the
- * entry carries no workflow path: no run ever verifies it, and it stays unverified until the
- * pull request's head moves or the pull request closes. Returns null when it is already there.
+ * entry carries this workflow path, which no run has: no run ever verifies it, and it stays
+ * unverified until the pull request's head moves or the pull request closes.
  */
+export const IMPORTED_WORKFLOW_PATH = "";
+
+/** Records imported pending CI as an unverified entry; returns null when it is already there. */
 export function recordImportedPending(
   db: Db,
   p: ImportedPending,
@@ -268,7 +271,7 @@ export function recordImportedPending(
     .query(
       `INSERT INTO ci_ledger (id, project_id, repo, pr_number, branch, head_sha, workflow_name, workflow_path,
          event, pending_jobs, reason, reason_detail, first_blocked_at, last_checked_at, local_evidence, status)
-       VALUES (?, ?, ?, ?, ?, ?, 'pending CI (imported)', '', 'pull_request', ?, 'unrecognised', ?, ?, ?, ?, 'unverified')
+       VALUES (?, ?, ?, ?, ?, ?, 'pending CI (imported)', ?, 'pull_request', ?, 'unrecognised', ?, ?, ?, ?, 'unverified')
        ON CONFLICT (repo, head_sha, workflow_path) DO NOTHING`,
     )
     .run(
@@ -278,6 +281,7 @@ export function recordImportedPending(
       p.prNumber,
       p.branch,
       p.headSha,
+      IMPORTED_WORKFLOW_PATH,
       JSON.stringify(p.pendingJobs),
       p.reasonDetail,
       p.firstBlockedAt,

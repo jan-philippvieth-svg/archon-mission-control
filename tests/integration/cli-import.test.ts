@@ -1,8 +1,16 @@
 import { afterAll, afterEach, beforeEach, describe, expect, test } from "bun:test";
-import { appendFileSync, cpSync, existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
-import { listLedger } from "../../src/ci/ledger.ts";
 import { createApp } from "../../src/app.ts";
+import { listLedger } from "../../src/ci/ledger.ts";
 import { main } from "../../src/cli.ts";
 import { parseConfig } from "../../src/config/load.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
@@ -128,18 +136,30 @@ describe("amc import-legacy", () => {
     app.db.close();
 
     // A changed file is read again; only what is new in it is created.
+    // A bullet repeated word for word is one item, so it gets its trace like every other.
     appendFileSync(
       join(files, "demo-docs/prompts/backlog.md"),
-      "- Synthetic print stylesheet for the docs.\n",
+      "- Synthetic print stylesheet for the docs.\n- Synthetic print stylesheet for the docs.\n",
     );
+    appendFileSync(join(files, "demo-api/operator-prompts/ws-c.md"), "\nA synthetic addendum.\n");
     const changed = await amc("import-legacy", "--manifest", manifest);
     expect(changed.stderr).toStartWith("created 1 paused item(s), 0 operator decision(s)");
+    expect(changed.stdout).toContain(
+      "! bullet 4 repeats an earlier bullet word for word; imported once",
+    );
+    expect(changed.stdout).toContain(
+      "! the file changed since its item was imported; the item keeps the text it was imported with",
+    );
     expect(changed.stdout).toContain("demo-docs/prompts/backlog.md  backlog");
     expect(changed.stdout).toContain("changed");
     expect(changed.stdout).toContain("= item wi-");
     expect(changed.stdout).toContain("+ item (paused): Synthetic print stylesheet for the docs.");
     app = open();
     expect(counts(app).items).toBe((after.items ?? 0) + 1);
+    const untraced = app.queue
+      .items()
+      .filter((i) => !listDecisions(app.db, { itemId: i.id }).some((d) => d.category === "import"));
+    expect(untraced).toEqual([]);
     app.db.close();
   });
 
@@ -231,6 +251,8 @@ describe("amc import-legacy", () => {
       pendingJobs: ["ci.yml test matrix", "lint"],
       verifiedRunId: null,
       firstBlockedAt: "2026-12-31T00:00:00.000Z",
+      // No workflow run has an empty path, so no passing run can ever verify this entry.
+      workflowPath: "",
     });
     // An abbreviated SHA cannot enter the ledger; it waits as an open operator decision.
     const open8 = listDecisions(app.db, { status: "open" }).filter((d) => d.title.includes("#8"));
@@ -291,5 +313,34 @@ describe("amc import-legacy", () => {
     expect(counts(reopened)).toEqual(before);
     reopened.db.close();
     expect((await amc("import-legacy")).code).toBe(2);
+  });
+
+  test("refuses, dry run included, a project the service has not synced yet", async () => {
+    const { amc, open, files } = instance();
+    const config = JSON.parse(readFileSync(join(files, "../config.json"), "utf8"));
+    const added = { ...config.projects[0], codebaseId: "cb-demo-new", name: "demo-new" };
+    writeFileSync(
+      join(files, "../config.json"),
+      JSON.stringify({ ...config, projects: [...config.projects, added] }),
+    );
+    const bad = join(files, "new.json");
+    writeFileSync(
+      bad,
+      JSON.stringify({
+        schema: "amc-import-manifest/1",
+        files: [{ path: "demo-docs/prompts/backlog.md", project: "demo-new", kind: "backlog" }],
+      }),
+    );
+    const app = open();
+    const before = counts(app);
+    app.db.close();
+    for (const argv of [["--dry-run"], []]) {
+      const out = await amc("import-legacy", "--manifest", bad, ...argv);
+      expect(out.code).toBe(1);
+      expect(out.stderr).toContain("the queue does not know project demo-new yet");
+    }
+    const reopened = open();
+    expect(counts(reopened)).toEqual(before);
+    reopened.db.close();
   });
 });

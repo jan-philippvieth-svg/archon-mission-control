@@ -45,8 +45,9 @@ layout above.
 | `files[].priority`   | optional whole number, `work-order` and `backlog` only                                  |
 | `files[].status`     | optional `open` (default) or `done`, `work-order` and `backlog` only                    |
 
-Unknown keys, an unknown project, a file listed twice, a file that cannot be read or a malformed
-`pending-ci` file refuse the whole import before anything is written.
+Unknown keys, an unknown project, a project the service has not synced yet (start it once after
+adding the project), a file listed twice, a file that cannot be read or a malformed `pending-ci`
+file refuse the whole import before anything is written.
 
 ## What is created
 
@@ -88,7 +89,9 @@ pause in the Backlog's change history.
 The import keeps a SHA-256 of every file it read. A file whose content and manifest entry are
 unchanged is skipped. A changed file is read again and only what is new in it is created: an item
 already imported from that file (or that bullet) is not created twice and is not updated, a
-decision with the same date and text is not recorded twice, and an existing CI entry stays.
+decision with the same date and text is not recorded twice, and an existing CI entry stays. The
+plan warns when a changed work order's item keeps the text it was first imported with. A bullet
+that repeats an earlier one word for word in the same file is imported once, with a warning.
 
 ## The dry run
 

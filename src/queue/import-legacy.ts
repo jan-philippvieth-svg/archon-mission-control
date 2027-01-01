@@ -7,7 +7,7 @@ import { readFileSync } from "node:fs";
 import { basename, dirname, isAbsolute, normalize, resolve } from "node:path";
 import { z } from "zod";
 import { stripHidden } from "../ai/sanitize.ts";
-import { findEntry, recordImportedPending } from "../ci/ledger.ts";
+import { findEntry, IMPORTED_WORKFLOW_PATH, recordImportedPending } from "../ci/ledger.ts";
 import type { Config } from "../config/schema.ts";
 import {
   decisionByKey,
@@ -342,7 +342,9 @@ function planPendingCi(
       pendingJobs: e.pending,
       status: e.status,
       inLedger,
-      exists: inLedger ? findEntry(ctx.db, e.repo, headSha, "") !== null : hasDecision(ctx.db, key),
+      exists: inLedger
+        ? findEntry(ctx.db, e.repo, headSha, IMPORTED_WORKFLOW_PATH) !== null
+        : hasDecision(ctx.db, key),
     });
     if (e.repo !== repo)
       plan.warnings.push(
@@ -353,6 +355,11 @@ function planPendingCi(
 
 function planFile(file: ManifestFile, manifest: Manifest, text: string, ctx: PlanContext) {
   const project = resolveProject(ctx.config, file.project);
+  const queued = ctx.queue.project(project.codebaseId);
+  if (!queued)
+    throw new ImportError(
+      `${file.path}: the queue does not know project ${project.name} yet; start the service once so it syncs the configured projects`,
+    );
   const rules = Object.entries(manifest.projects)
     .filter(([name]) => resolveProject(ctx.config, name).codebaseId === project.codebaseId)
     .flatMap(([, p]) => p.rules);
@@ -401,10 +408,7 @@ function planFile(file: ManifestFile, manifest: Manifest, text: string, ctx: Pla
     plan.decisions.push({ key, date: d.date, text: d.text, exists: hasDecision(ctx.db, key) });
   }
   if (status === "done" || file.kind === "report") return plan;
-  const { manualScore, priority } = priorityOf(
-    file,
-    ctx.queue.project(project.codebaseId)?.priority ?? project.priority,
-  );
+  const { manualScore, priority } = priorityOf(file, queued.priority);
   const item = (key: string, title: string, body: string): PlannedItem => {
     const existing = decisionByKey(ctx.db, key);
     return {
@@ -420,22 +424,30 @@ function planFile(file: ManifestFile, manifest: Manifest, text: string, ctx: Pla
   if (file.kind === "work-order") {
     const title = firstHeading(text);
     if (!title) plan.warnings.push("no heading: the file name is the item's title");
-    plan.items.push(
-      item(
-        `import:item:${plan.projectId}:${path}`,
-        title ?? basename(path),
-        itemBody(text, path, hash),
-      ),
+    const planned = item(
+      `import:item:${plan.projectId}:${path}`,
+      title ?? basename(path),
+      itemBody(text, path, hash),
     );
-  } else {
-    for (const bullet of listItems(markdownLines(text)).filter((b) => b.trim()))
-      plan.items.push(
-        item(
-          `import:item:${plan.projectId}:${path}#${sha256(bullet).slice(0, 12)}`,
-          bulletTitle(bullet),
-          itemBody(bullet, path, hash),
-        ),
+    if (planned.exists && plan.state === "changed")
+      plan.warnings.push(
+        "the file changed since its item was imported; the item keeps the text it was imported with",
       );
+    plan.items.push(planned);
+  } else {
+    const keys = new Set<string>();
+    const bullets = listItems(markdownLines(text)).filter((b) => b.trim());
+    for (const [index, bullet] of bullets.entries()) {
+      const key = `import:item:${plan.projectId}:${path}#${sha256(bullet).slice(0, 12)}`;
+      if (keys.has(key)) {
+        plan.warnings.push(
+          `bullet ${index + 1} repeats an earlier bullet word for word; imported once`,
+        );
+        continue;
+      }
+      keys.add(key);
+      plan.items.push(item(key, bulletTitle(bullet), itemBody(bullet, path, hash)));
+    }
   }
   return plan;
 }
