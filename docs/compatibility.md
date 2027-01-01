@@ -39,7 +39,8 @@ owner_observation`. Parsing is lenient, so fields added by newer releases do not
 
 Owner-died detection uses Archon's own `owner_observation = "unreachable"`. Pull requests are
 "governed" when Mission Control's database ties their head branch to a run it launched; one such
-tie is a run's `working_path`, because Archon names a run's worktree after its branch
+tie is a run's `working_path`, because Archon checks a run's branch out at
+`<root>/worktrees/<branch>`; the whole path below `worktrees/` must equal the branch
 ([architecture D18](architecture.md)).
 
 ## Runtime and platforms
