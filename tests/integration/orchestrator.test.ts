@@ -385,6 +385,31 @@ describe("single orchestrator", () => {
     expect((await h.app.orchestrator.tick()).launched).toBe(id);
   });
 
+  test("a failed runs fetch keeps the foreign-item hold", async () => {
+    const h = harness();
+    pushRun(h, {
+      id: "run-other-instance",
+      codebase_id: "cb-demo-web",
+      user_message: "x\n\nmission-control-item: wi-unknown-1",
+    });
+    createItem(h, "Held task", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
+    await h.app.orchestrator.tick();
+    const list = h.app.archon.dashboardRuns.bind(h.app.archon);
+    h.app.archon.dashboardRuns = (opts) =>
+      opts?.search ? list(opts) : Promise.reject(new Error("synthetic 502"));
+    const blip = await h.app.orchestrator.tick();
+    expect(blip.launched).toBeNull();
+    expect(blip.notes.join()).toContain("runs list could not be read");
+    expect(openKeys(h, "foreign-item:")).toEqual(["foreign-item:run-other-instance"]);
+
+    h.app.archon.dashboardRuns = list;
+    const after = await h.app.orchestrator.tick();
+    expect(after.launched).toBeNull();
+    expect(openKeys(h, "foreign-item:")).toEqual(["foreign-item:run-other-instance"]);
+    expect(runPosts(h)).toEqual([]);
+  });
+
   test("an archon-build-queue run in a project blocks its items; another project still launches", async () => {
     const h = harness();
     pushRun(h, {
@@ -478,6 +503,16 @@ describe("foreign launchers", () => {
     expect(await h.app.orchestrator.operatorAction({ type: "start", itemId: api }, operator)).toBe(
       `launched ${api}`,
     );
+  });
+
+  test("with holdForeignLaunches off an unmarked run neither holds nor raises", async () => {
+    const h = harness({ config: { orchestrator: { holdForeignLaunches: false } } });
+    h.archon.runs.length = 0;
+    pushRun(h, { id: "run-chat-launched", codebase_id: "cb-demo-api" });
+    const api = createItem(h, "Free task", "cb-demo-api", { taskClass: "light" });
+    enable(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(api);
+    expect(openKeys(h, "foreign-launcher:")).toEqual([]);
   });
 
   test("while autonomy is off it is only shown; the decision resolves after the lookback", async () => {

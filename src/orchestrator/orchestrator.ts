@@ -256,13 +256,17 @@ export class Orchestrator {
       await this.d.ci?.refresh(report);
       const runs = new Map(archon.runs.map((r) => [r.id, r]));
       await this.reconcileIntents(runs, report);
-      await this.syncItems(runs, report);
+      await this.syncItems(runs, archon.runsRead, report);
       this.syncGates(archon.attention);
       this.syncCapacity(report.autonomy.active);
       this.syncRunHealth(archon.runs);
       this.syncOutsideLaunches(report.autonomy.active);
       if (report.autonomy.active) {
-        if (openByKeyPrefix(this.d.db, "foreign-item:").length > 0)
+        if (!archon.runsRead)
+          report.notes.push(
+            "autonomous launches held: Archon's runs list could not be read, so another scheduler's runs cannot be ruled out",
+          );
+        else if (openByKeyPrefix(this.d.db, "foreign-item:").length > 0)
           report.notes.push(
             "autonomous launches held: an Archon run carries the marker of an item this database does not know",
           );
@@ -722,7 +726,7 @@ export class Orchestrator {
    * Mission Control instance, or this one before a restore, launched it: that holds autonomous
    * launches until the run ends or the operator dismisses the decision.
    */
-  private linkMarkedRuns(runs: Map<string, ArchonRun>): void {
+  private linkMarkedRuns(runs: Map<string, ArchonRun>, runsRead: boolean): void {
     const foreign = new Set<string>();
     for (const run of runs.values()) {
       if (isTerminal(run)) continue;
@@ -767,6 +771,7 @@ export class Orchestrator {
         this.now(),
       );
     }
+    if (!runsRead) return;
     resolveByKeyPrefix(
       this.d.db,
       "foreign-item:",
@@ -776,8 +781,12 @@ export class Orchestrator {
     );
   }
 
-  private async syncItems(runs: Map<string, ArchonRun>, report: TickReport): Promise<void> {
-    this.linkMarkedRuns(runs);
+  private async syncItems(
+    runs: Map<string, ArchonRun>,
+    runsRead: boolean,
+    report: TickReport,
+  ): Promise<void> {
+    this.linkMarkedRuns(runs, runsRead);
     for (const item of this.d.queue.items({ states: ["active"] })) {
       if (!item.currentRunId) continue;
       let run = runs.get(item.currentRunId);
