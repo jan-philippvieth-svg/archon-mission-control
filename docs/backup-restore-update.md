@@ -247,9 +247,13 @@ Neutralise them in the copy only, one of two ways:
   rehearsal tests, such as the network Mission Control reaches Archon by, and delete
   `container_name`, the fixed ports and the external volumes, or give them the rehearsal's own
   names and ports. The copy's file overrides production's, which stays untouched.
-- Or set `AMC_COMPOSE_OVERRIDE=off` in the copy's `.env`: the scripts then leave the override
-  out, and the copy runs without what it adds (so without that network; set `AMC_ARCHON_URL` to
-  an address the copy reaches).
+- Or move the copy's override aside (`mv compose.override.yaml compose.override.yaml.production`
+  in `/opt/amc-rehearsal`): no compose call in the copy loads it then, and the copy runs without
+  what it adds (so without that network; set `AMC_ARCHON_URL` to an address the copy reaches).
+
+`AMC_COMPOSE_OVERRIDE=off` alone does not neutralise it: it keeps the override out of the
+`deploy/` scripts only, while the rollback's plain `docker compose up` and the clean-up's
+`docker compose down -v` below still load it.
 
 Every script's first line, `compose files: …`, shows which of the two is in force. Then run the update and
 the rollback above with `/opt/amc-rehearsal` in place of `/opt/archon-mission-control` and port

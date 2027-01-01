@@ -240,14 +240,14 @@ reset_log
 script install >/dev/null
 every_compose_call "-f $B/compose.override.yaml" && logged "compose.override.yaml up -d"
 check $? "install passes compose.override.yaml to docker compose"
-sed 's/^AMC_HOST_OVERLAY=off$/AMC_HOST_OVERLAY=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
+sed -e 's/^AMC_HOST_OVERLAY=off$/AMC_HOST_OVERLAY=on/' -e 's/^AMC_HTTPS_OVERLAY=off$/AMC_HTTPS_OVERLAY=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
 reset_log
 out=$(STUB_RUNNING=1 script update --version 4.1.0 --build)
-logged "compose.yaml -f $B/compose.build.yaml -f $B/compose.host.yaml -f $B/compose.override.yaml up"
+logged "compose.yaml -f $B/compose.build.yaml -f $B/compose.https.yaml -f $B/compose.host.yaml -f $B/compose.override.yaml up"
 check $? "the override comes after every overlay"
-printf "%s\n" "$out" | grep -q "^compose files: compose.yaml compose.build.yaml compose.host.yaml compose.override.yaml$"
+printf "%s\n" "$out" | grep -q "^compose files: compose.yaml compose.build.yaml compose.https.yaml compose.host.yaml compose.override.yaml$"
 check $? "the compose files are said in the order they are passed"
-sed 's/^AMC_HOST_OVERLAY=on$/AMC_HOST_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
+sed -e 's/^AMC_HOST_OVERLAY=on$/AMC_HOST_OVERLAY=off/' -e 's/^AMC_HTTPS_OVERLAY=on$/AMC_HTTPS_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
 mv "$B/compose.override.yaml" "$B/compose.override.yml"
 reset_log
 STUB_RUNNING=1 script backup --label override >/dev/null
