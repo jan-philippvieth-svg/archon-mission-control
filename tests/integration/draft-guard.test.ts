@@ -2,7 +2,12 @@ import { describe, expect, test } from "bun:test";
 import { pullSha, type SyntheticPull } from "../../mocks/github.ts";
 import { runSchema } from "../../src/archon/types.ts";
 import { type PullRequest, WRITE_ALLOWLIST } from "../../src/github/client.ts";
-import { DraftGuard, readGuardState } from "../../src/github/guard.ts";
+import {
+  DraftGuard,
+  type GuardState,
+  readGuardState,
+  repoGuardRows,
+} from "../../src/github/guard.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { beginIntent, completeIntent } from "../../src/orchestrator/intents.ts";
 import { ITEM_MARKER, recordRun } from "../../src/orchestrator/poller.ts";
@@ -533,6 +538,43 @@ describe("failure handling", () => {
     );
     await guard.runOnce();
     expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
+  });
+});
+
+describe("card rows", () => {
+  test("a repository is stale when read before the last run, failing while backed off, ok when read by it", () => {
+    const run = "2026-06-01T10:01:00.000Z";
+    const read = (readAt: string) => ({ governedNotDraft: 0, ambiguousNotDraft: 0, readAt });
+    const state: GuardState = {
+      leaseOwner: null,
+      leaseExpiresAt: null,
+      lastRunAt: run,
+      lastSuccessAt: null,
+      consecutiveFailures: 0,
+      failingSince: null,
+      lastError: null,
+      nextAttemptAt: null,
+      lastObserved: {
+        "demo-org/earlier": read("2026-06-01T10:00:00.000Z"),
+        "demo-org/same": read(run),
+        "demo-org/backed-off": read("2026-06-01T10:00:00.000Z"),
+      },
+      repoBackoff: {
+        "demo-org/backed-off": { failures: 1, nextReadAt: run, error: "synthetic 503" },
+      },
+    };
+    const rows = repoGuardRows(state, [
+      "demo-org/earlier",
+      "demo-org/same",
+      "demo-org/backed-off",
+      "demo-org/unread",
+    ]);
+    expect(rows.map((r) => [r.repo, r.state, r.stale])).toEqual([
+      ["demo-org/earlier", "stale", true],
+      ["demo-org/same", "ok", false],
+      ["demo-org/backed-off", "failing", true],
+      ["demo-org/unread", "never read", false],
+    ]);
   });
 });
 
