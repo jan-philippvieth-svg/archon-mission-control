@@ -31,10 +31,11 @@ releases, tags or deploys, and pull requests stay Draft ([GitHub authentication]
    `./deploy/backup.sh --label pre-stage-<id>` ([backups](backup-restore-update.md#backup)).
 5. **Recreate with the overlay.** Once stage 0 turned `AMC_HOST_OVERLAY` on, a configuration
    change takes effect with
-   `docker compose -f compose.yaml -f compose.host.yaml up -d --force-recreate mission-control`,
-   plus `-f compose.https.yaml` while `AMC_HTTPS_OVERLAY=on`; without the second file the
-   container loses its host mounts ([recreating by hand](deploy-linux.md#recreating-by-hand)).
-   "Recreate" below means this.
+   `docker compose -f compose.yaml -f compose.host.yaml [-f compose.https.yaml] [-f compose.override.yaml] up -d --force-recreate mission-control`:
+   `-f compose.https.yaml` while `AMC_HTTPS_OVERLAY=on`, and `-f compose.override.yaml` last while
+   the installation has one. Without the second file the container loses its host mounts, without
+   the override what it adds, such as the Archon network
+   ([recreating by hand](deploy-linux.md#recreating-by-hand)). "Recreate" below means this.
 
 Stages run in this order. Stage 1's cutover waits until the Draft guard (stage 3) and the
 dispatcher (stage 4) are verified; the stable cgroup for Archon is a stage of its own that can
@@ -112,7 +113,8 @@ Steps:
    `health.cgroupPath` (Archon's scope path for now,
    [finding Archon's cgroup](deploy-linux.md#finding-archons-cgroup)), `resources.diskPaths`, and
    `archon.worktreesMount` equal to `archon.worktreesPrefix`. Then
-   `docker compose -f compose.yaml -f compose.host.yaml up -d` recreates Mission Control only.
+   `docker compose -f compose.yaml -f compose.host.yaml [-f compose.override.yaml] up -d`
+   recreates Mission Control only.
 3. **Included usage only** ([capacity](capacity.md)): `quota.windows` for every AI subscription
    window Archon's workflows use, `quota.githubActions.enforce: true`, and
    `ci.accounts.<owner>.includedMinutes` for every owner of a configured repository. On Capacity
@@ -146,7 +148,7 @@ Accept:
 - The banner still reads "Read-only: Mission Control sends nothing to Archon or GitHub".
 
 Rollback: `AMC_HOST_OVERLAY=off` and the previous configuration, then
-`docker compose -f compose.yaml [-f compose.https.yaml] up -d --force-recreate mission-control`,
+`docker compose -f compose.yaml [-f compose.https.yaml] [-f compose.override.yaml] up -d --force-recreate mission-control`,
 which leaves the host mounts out. To undo the update itself, follow its
 [rollback](backup-restore-update.md#rollback).
 

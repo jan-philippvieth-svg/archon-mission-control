@@ -78,7 +78,8 @@ The session cookie behind the overlay is `__Host-amc_session; Secure; HttpOnly; 
    the host itself.
 
 3. **Apply**, in the installation directory:
-   `docker compose -f compose.yaml -f compose.https.yaml up -d`. Compose refuses to start the
+   `docker compose -f compose.yaml -f compose.https.yaml [-f compose.override.yaml] up -d` (the
+   override while you have one). Compose refuses to start the
    overlay while `AMC_PUBLIC_HOST`, `AMC_CONSENT_USER` or `AMC_CONSENT_PASSWORD_HASH` is empty.
    From now on pass both files to every manual `docker compose` command: Caddy lives in Mission
    Control's network namespace and must be recreated with it. The deploy scripts (`update.sh`,
@@ -115,8 +116,8 @@ The session cookie behind the overlay is `__Host-amc_session; Secure; HttpOnly; 
 - **Full**: `AMC_HTTPS_OVERLAY=off`;
   `docker compose -f compose.yaml -f compose.https.yaml rm -sf caddy`; set `ai.http.exposure`
   back to `"loopback"` and remove `server.trustedProxies` in a reviewed change;
-  `docker compose -f compose.yaml [-f compose.host.yaml] up -d` (the host overlay while
-  `AMC_HOST_OVERLAY=on`). Remove the
+  `docker compose -f compose.yaml [-f compose.host.yaml] [-f compose.override.yaml] up -d` (the
+  host overlay while `AMC_HOST_OVERLAY=on`, the override while you have one). Remove the
   certificate volumes if you will not come back:
   `docker volume rm archon-mission-control_amc-caddy-data archon-mission-control_amc-caddy-config`.
 - Browsers that visited the public address remember HSTS for a year; that only matters if you

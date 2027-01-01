@@ -18,6 +18,12 @@ the fixed project name `archon-mission-control`, so the data volume keeps its na
 directories and updates. `compose.build.yaml` adds `build: .` for source checkouts; pass it with
 `-f compose.yaml -f compose.build.yaml` when you run Compose yourself.
 
+Keep changes of your own, such as an extra network, in `compose.override.yaml` (or
+`compose.override.yml`) next to `compose.yaml`. The `deploy/` scripts pass it as the last
+compose file, after the overlays, so it overrides them as a plain `docker compose` would, and each
+script says which files it uses (`compose files: compose.yaml compose.override.yaml`).
+`AMC_COMPOSE_OVERRIDE=off` in `.env` leaves it out.
+
 What the image and `compose.yaml` set, and why:
 
 | Setting                                                                           | Reason                                                                                                     |
@@ -56,8 +62,9 @@ root at its own path. It sets no `pid:`, no `cgroup:`, no privileges and no Dock
    "archon": { "worktreesMount": "/srv/archon/workspaces", "worktreesPrefix": "/srv/archon/workspaces" }
    ```
 
-3. `docker compose -f compose.yaml -f compose.host.yaml up -d` recreates Mission Control only
-   (`deploy/update.sh` with the running version does nothing while it is healthy), then
+3. `docker compose -f compose.yaml -f compose.host.yaml [-f compose.override.yaml] up -d`
+   recreates Mission Control only (name the override while you have one; `deploy/update.sh`
+   with the running version does nothing while it is healthy), then
    `docker compose exec mission-control amc validate` reports `host.cgroup`.
 
 Each figure names whose it is, on the page and in `get_host_health` (`scope`):
@@ -87,17 +94,20 @@ under its UID. Both stay rejected.
 
 #### Recreating by hand
 
-Compose reads only the files a command names. A plain `docker compose up` recreates Mission
+Compose reads only the files a command names; only without any `-f` does it load
+`compose.yaml` and `compose.override.yaml` by itself. A plain `docker compose up` recreates Mission
 Control without the host overlay's mounts (and without the ports `compose.https.yaml` publishes
 for Caddy), even with `AMC_HOST_OVERLAY=on` in `.env`; `.env` switches only what the
-`deploy/` scripts pass. So every manual recreate names each overlay `.env` turns on:
+`deploy/` scripts pass. A command that names the overlays drops the override unless it names it
+too. So every manual recreate names each overlay `.env` turns on, and the override last:
 
 ```sh
-docker compose -f compose.yaml [-f compose.host.yaml] [-f compose.https.yaml] up -d --force-recreate
+docker compose -f compose.yaml [-f compose.host.yaml] [-f compose.https.yaml] [-f compose.override.yaml] up -d --force-recreate
 ```
 
-Leave out the bracketed files whose switch is `off`; with both off, `-f compose.yaml` alone is the
-plain command. The `deploy/` scripts add the overlays from `.env` themselves.
+Leave out the bracketed files whose switch is `off` and the override you do not have (or keep out
+with `AMC_COMPOSE_OVERRIDE=off`). The `deploy/` scripts add the overlays from `.env` and the
+override themselves, the override last.
 
 #### Finding Archon's cgroup
 

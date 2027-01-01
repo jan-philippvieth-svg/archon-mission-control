@@ -78,12 +78,13 @@ you want into `projects` in `mission-control.config.json`, choose each `workflow
 `realm` (for example `private` or `business`), then:
 
 ```sh
-docker compose -f compose.yaml up -d --force-recreate
+docker compose -f compose.yaml [-f compose.override.yaml] up -d --force-recreate
 docker compose exec mission-control amc validate
 ```
 
-Once `.env` turns on `AMC_HOST_OVERLAY` or `AMC_HTTPS_OVERLAY`, name those files in every recreate
-too, or the container loses them: [recreating by hand](deploy-linux.md#recreating-by-hand).
+Name `compose.override.yaml` while you keep one next to `compose.yaml`. Once `.env` turns on
+`AMC_HOST_OVERLAY` or `AMC_HTTPS_OVERLAY`, name those files in every recreate too, before the
+override, or the container loses them: [recreating by hand](deploy-linux.md#recreating-by-hand).
 
 ## Next
 
