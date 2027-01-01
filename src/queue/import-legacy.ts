@@ -22,6 +22,8 @@ import type { Queue } from "./queue.ts";
 
 export const MANIFEST_SCHEMA = "amc-import-manifest/1";
 export const IMPORT_LABEL = "legacy-import";
+/** Labels a project's mandate rule on an imported item's decision; the dispatcher reads them back. */
+export const MANDATE_RULE_LABEL = "Project rule (mandate boundary)";
 
 const itemKinds = new Set(["work-order", "backlog"]);
 
@@ -543,7 +545,7 @@ function importItem(f: FilePlan, item: PlannedItem, ctx: PlanContext, actor: Act
   const evidence: Evidence[] = [
     { label: `Source ${f.path}`, detail: `${f.kind}, sha256 ${f.sha256}; ${UNTRUSTED}` },
     { label: "Priority", detail: item.priority },
-    ...f.rules.map((rule) => ({ label: "Project rule (mandate boundary)", detail: rule })),
+    ...f.rules.map((rule) => ({ label: MANDATE_RULE_LABEL, detail: rule })),
   ];
   raiseDecision(
     ctx.db,

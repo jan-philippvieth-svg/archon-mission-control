@@ -171,7 +171,9 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
             workflow: r.workflow_name,
             node: r.current_step_name ?? "gate",
             occurrence: `${r.id}:1`,
-            message: "Approve the synthetic plan before implementation continues?",
+            message:
+              r.gate?.message ?? "Approve the synthetic plan before implementation continues?",
+            ...(r.gate?.options ? { options: r.gate.options } : {}),
             pausedAt: r.last_activity_at,
           })),
         ...state.usageLimits.map((l) => ({ kind: "usage_limit", ...l })),

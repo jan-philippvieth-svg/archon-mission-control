@@ -1,0 +1,565 @@
+// Mission Control as the only, persistent dispatcher (docs/dispatcher.md): every scenario runs
+// against the mock Archon and GitHub with the harness clock, and no chat is involved anywhere.
+import { describe, expect, test } from "bun:test";
+import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
+import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
+import { GitHubClient, type GitHubError } from "../../src/github/client.ts";
+import { listDecisions, openByKeyPrefix, raiseDecision } from "../../src/orchestrator/decisions.ts";
+import { intents } from "../../src/orchestrator/intents.ts";
+import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
+import { listReports } from "../../src/orchestrator/reports.ts";
+import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
+import { MANDATE_RULE_LABEL } from "../../src/queue/import-legacy.ts";
+import { setStrategyMode } from "../../src/scheduler/capacity.ts";
+import { type Actor, recentAudit } from "../../src/store/audit.ts";
+import { type Harness, harness, SYNTHETIC_PROJECTS } from "../fixtures/harness.ts";
+
+const operator: Actor = { name: "ops", kind: "operator" };
+
+/** Only the runs a test creates exist in Archon. */
+function dispatcher(config: Record<string, unknown> = {}, writeToken = false): Harness {
+  const h = harness({ config, writeToken });
+  h.archon.runs.length = 0;
+  return h;
+}
+
+function continuous(h: Harness) {
+  setMode(h.app.db, { mode: "continuous", confirm: true }, operator, h.app.config, h.now());
+}
+
+function createItem(h: Harness, title: string, projectId = "cb-demo-docs", body = "") {
+  const id = h.app.queue.apply(
+    { type: "create", projectId, title, body, taskClass: "light" },
+    operator,
+  );
+  if (!id) throw new Error("not created");
+  // Items created in the same millisecond tie on priority and age, so keep them apart.
+  h.advance(1_000);
+  return id;
+}
+
+function runOf(h: Harness, itemId: string) {
+  const runId = h.app.queue.item(itemId).currentRunId;
+  const run = h.archon.runs.find((r) => r.id === runId);
+  if (!run) throw new Error(`no run for ${itemId}`);
+  return run;
+}
+
+async function finish(h: Harness, runId: string, failure?: { node: string; error: string }) {
+  await h.archon.app.request(`/__mock/runs/${runId}/finish`, {
+    method: "POST",
+    body: JSON.stringify(failure ? { outcome: "failed", failedNode: failure.node } : {}),
+  });
+  const node = h.archon.runs.find((r) => r.id === runId)?.nodes.find((n) => n.state === "failed");
+  if (failure && node) node.error = failure.error;
+}
+
+const runPosts = (h: Harness) => h.archonPosts().filter((p) => p.path.endsWith("/run"));
+const open = (h: Harness, prefix: string) => {
+  const ids = new Set(openByKeyPrefix(h.app.db, prefix).map((d) => d.id));
+  return listDecisions(h.app.db, { status: "open" }).filter((d) => ids.has(d.id));
+};
+
+/** One light slot, so the next item starts only once the running one completes. */
+const oneSlot = { resources: { slots: { heavy: 0, medium: 0, light: 1 } } };
+
+describe("restart mid-run", () => {
+  test("running and paused runs are re-adopted; the completion is reported and the next item starts", async () => {
+    const h = dispatcher(oneSlot);
+    const first = createItem(h, "First synthetic task");
+    const second = createItem(h, "Second synthetic task");
+    continuous(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(first);
+    const run = runOf(h, first);
+    run.status = "paused";
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    expect(open(h, "gate:")).toHaveLength(1);
+
+    const restarted = harness({ config: oneSlot, restartOf: h });
+    h.advance(60_000);
+    expect((await restarted.app.orchestrator.tick()).launched).toBeNull();
+    expect(runPosts(h)).toHaveLength(1);
+    expect(restarted.app.queue.item(first)).toMatchObject({
+      state: "active",
+      currentRunId: run.id,
+    });
+    expect(open(restarted, "gate:")).toHaveLength(1);
+
+    run.status = "running";
+    h.advance(60_000);
+    expect((await restarted.app.orchestrator.tick()).launched).toBeNull();
+    await finish(h, run.id);
+    h.advance(60_000);
+    expect((await restarted.app.orchestrator.tick()).launched).toBe(second);
+    expect(restarted.app.queue.item(first).state).toBe("done");
+    expect(listReports(h.app.db).map((r) => [r.itemId, r.outcome])).toEqual([[first, "succeeded"]]);
+    expect(open(restarted, "gate:")).toHaveLength(0);
+    expect(runPosts(h)).toHaveLength(2);
+  });
+});
+
+describe("quota reset", () => {
+  const quota = {
+    quota: {
+      windows: [
+        { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+      ],
+    },
+  };
+  const at = (h: Harness, minutes: number) => new Date(h.now() + minutes * 60_000).toISOString();
+
+  test("a held item starts on its own after the reset, with no operator", async () => {
+    const h = dispatcher(quota);
+    setStrategyMode(h.app.db, "maximize-included-usage", operator, h.now());
+    const id = createItem(h, "Waits for the reset");
+    h.archon.usageLimits = [{ runId: "run-limit-a", workflow: "synthetic", resetAt: at(h, 60) }];
+    continuous(h);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    expect(open(h, "capacity-exhausted:")[0]?.title).toBe(
+      `5-hour window is exhausted; new work waits until ${at(h, 60)}`,
+    );
+
+    h.advance(61 * 60_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+    expect(open(h, "capacity-exhausted:")).toHaveLength(0);
+  });
+
+  test("a hold without a reset time raises a decision and never guesses one", async () => {
+    const h = dispatcher(quota);
+    setStrategyMode(h.app.db, "maximize-included-usage", operator, h.now());
+    createItem(h, "Waits for an unknown reset");
+    h.archon.usageLimits = [{ runId: "run-limit-b", workflow: "synthetic" }];
+    continuous(h);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const [held] = open(h, "capacity-exhausted:");
+    expect(held?.title).toBe("5-hour window is exhausted; new work waits for its reset");
+
+    for (const hours of [5, 24, 72]) {
+      h.advance(hours * 3_600_000);
+      expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    }
+    expect(open(h, "capacity-exhausted:").map((d) => d.id)).toEqual([held?.id ?? ""]);
+    expect(runPosts(h)).toHaveLength(0);
+  });
+});
+
+describe("two instances", () => {
+  test("only the lease holder dispatches; the other takes over after the lease expires and never relaunches", async () => {
+    const h = dispatcher(oneSlot);
+    const other = new Orchestrator({
+      db: h.app.db,
+      config: h.app.config,
+      archon: h.app.archon,
+      github: h.app.github,
+      ci: h.app.ci,
+      queue: h.app.queue,
+      poller: h.app.poller,
+      health: h.app.health,
+      measure: h.app.sampleHealth,
+      clock: h.now,
+      instanceId: "instance-b",
+    });
+    const first = createItem(h, "Launched by the first instance");
+    const second = createItem(h, "Launched by the second instance");
+    continuous(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(first);
+    const blocked = await other.tick();
+    expect(blocked).toMatchObject({ lease: false, launched: null });
+    expect(blocked.notes).toContain("another instance holds the orchestrator lease");
+
+    h.advance(91_000);
+    const takeover = await other.tick();
+    expect(takeover).toMatchObject({ lease: true, launched: null });
+    expect(runPosts(h)).toHaveLength(1);
+
+    await finish(h, runOf(h, first).id);
+    h.advance(30_000);
+    expect((await other.tick()).launched).toBe(second);
+    expect((await h.app.orchestrator.tick()).lease).toBe(false);
+    expect(runPosts(h)).toHaveLength(2);
+    expect(listReports(h.app.db)).toHaveLength(1);
+  });
+});
+
+describe("chat launcher during cutover", () => {
+  test("a run a chat session launched holds the project with a visible decision and no duplicate start", async () => {
+    const h = dispatcher({ orchestrator: { holdForeignLaunches: true } });
+    const [template] = syntheticRuns(h.now());
+    if (!template) throw new Error("fixture missing");
+    const chatRun = {
+      ...template,
+      id: "run-chat-session",
+      codebase_id: "cb-demo-docs",
+      workflow_name: "demo-implement",
+      status: "running" as const,
+      owner_observation: "reachable" as const,
+      started_at: new Date(h.now() - 5 * 60_000).toISOString(),
+      completed_at: null,
+      user_message: "Implement the synthetic task (launched from a chat session)",
+    };
+    h.archon.runs.push(chatRun);
+    const id = createItem(h, "The same synthetic task");
+    continuous(h);
+    for (let i = 0; i < 3; i++) {
+      expect((await h.app.orchestrator.tick()).launched).toBeNull();
+      h.advance(30_000);
+    }
+    expect(runPosts(h)).toHaveLength(0);
+    const held = open(h, "foreign-launcher:");
+    expect(held).toHaveLength(1);
+    expect(held[0]).toMatchObject({ projectId: "cb-demo-docs", runId: "run-chat-session" });
+    expect(held[0]?.why).toContain("a chat session");
+
+    await finish(h, chatRun.id);
+    h.advance(25 * 3_600_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+    expect(open(h, "foreign-launcher:")).toHaveLength(0);
+    expect(runPosts(h)).toHaveLength(1);
+  });
+});
+
+describe("mandate", () => {
+  const mandate = {
+    restrictedKeywords: ["ETL", "data warehouse", "publish"],
+    confirmKeywords: ["analytics"],
+  };
+  const withMandate = {
+    projects: SYNTHETIC_PROJECTS.map((p) =>
+      p.codebaseId === "cb-demo-docs" ? { ...p, mandate } : p,
+    ),
+  };
+
+  test("a work order in the restricted area is refused with a visible decision and never launched", async () => {
+    const h = dispatcher(withMandate);
+    const refused = createItem(
+      h,
+      "Universal data-warehouse loader",
+      "cb-demo-docs",
+      "Build a reusable ETL for standalone marketing",
+    );
+    const clear = createItem(h, "Fix the synthetic changelog");
+    continuous(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(clear);
+    expect(h.app.queue.item(refused).state).toBe("queued");
+    const [decision] = open(h, "mandate-refused:");
+    expect(decision).toMatchObject({
+      category: "mandate",
+      itemId: refused,
+      title: `"Universal data-warehouse loader" is outside demo-docs's mandate and is never launched`,
+    });
+    expect(decision?.why).toContain('names "ETL", "data warehouse"');
+    await expect(
+      h.app.orchestrator.operatorAction({ type: "start", itemId: refused }, operator),
+    ).rejects.toThrow(/mandate \(refused\)/);
+
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: decision?.id ?? "", note: "seen" },
+      operator,
+    );
+    for (let i = 0; i < 3; i++) {
+      h.advance(30_000);
+      await h.app.orchestrator.tick();
+    }
+    expect(h.app.queue.item(refused).state).toBe("queued");
+    expect(open(h, "mandate-refused:")).toHaveLength(0);
+    expect(runPosts(h)).toHaveLength(1);
+  });
+
+  test("an ambiguous work order launches only after an operator confirms it", async () => {
+    const h = dispatcher(withMandate);
+    const id = createItem(h, "Analytics export for the synthetic docs");
+    continuous(h);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const [ask] = open(h, "mandate-confirm:");
+    expect(ask?.title).toBe(
+      `Confirm that "Analytics export for the synthetic docs" is inside demo-docs's mandate`,
+    );
+    h.app.queue.apply({ type: "pause", itemId: id, paused: true }, operator);
+    h.advance(30_000);
+    await h.app.orchestrator.tick();
+    expect(open(h, "mandate-confirm:")).toHaveLength(0);
+    h.app.queue.apply({ type: "pause", itemId: id, paused: false }, operator);
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const [again] = open(h, "mandate-confirm:");
+    expect(again?.id).not.toBe(ask?.id);
+
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: again?.id ?? "", note: "inside the mandate" },
+      operator,
+    );
+    h.advance(30_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+  });
+
+  test("rules imported without keywords to check them by hold every item for confirmation", async () => {
+    const h = dispatcher();
+    raiseDecision(
+      h.app.db,
+      {
+        kind: "autonomous",
+        category: "import",
+        projectId: "cb-demo-docs",
+        title: "Imported an earlier item paused",
+        why: "synthetic import",
+        evidence: [{ label: MANDATE_RULE_LABEL, detail: "No publishing" }],
+      },
+      h.now(),
+    );
+    createItem(h, "Fix the synthetic changelog");
+    const elsewhere = createItem(h, "Fix the synthetic API", "cb-demo-api");
+    continuous(h);
+    expect((await h.app.orchestrator.tick()).launched).toBe(elsewhere);
+    const [ask] = open(h, "mandate-confirm:");
+    expect(ask?.why).toContain("no projects[].mandate.restrictedKeywords");
+    expect(ask?.evidence).toEqual([{ label: MANDATE_RULE_LABEL, detail: "No publishing" }]);
+  });
+});
+
+describe("attention gates", () => {
+  const draftGate = {
+    message: "Take the pull request out of Draft?",
+    options: ["ready", "finish"],
+  };
+
+  async function pausedAtGate(h: Harness, gate: { message: string; options?: string[] }) {
+    const id = createItem(h, `Gate task ${h.archon.runs.length}`);
+    await h.app.orchestrator.tick();
+    await h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator);
+    const run = runOf(h, id);
+    run.status = "paused";
+    run.gate = gate;
+    return run;
+  }
+  const answers = (h: Harness) =>
+    h.archonPosts().filter((p) => /\/(answer|approve|reject)$/.test(p.path));
+
+  test('the Draft gate is answered "finish" only; every other gate stays with the operator', async () => {
+    const h = dispatcher();
+    const draft = await pausedAtGate(h, draftGate);
+    const plan = await pausedAtGate(h, { message: "Approve the plan?", options: ["approve"] });
+    continuous(h);
+    await h.app.orchestrator.tick();
+    expect(answers(h)).toEqual([
+      {
+        method: "POST",
+        path: `/api/workflows/runs/${draft.id}/answer`,
+        body: { occurrence: `${draft.id}:1`, choose: ["finish"] },
+      },
+    ]);
+    const answered = listDecisions(h.app.db).find((d) => d.title.startsWith('Answered "finish"'));
+    expect(answered).toMatchObject({ kind: "autonomous", runId: draft.id });
+    const gates = open(h, "gate:");
+    expect(gates.map((d) => d.runId)).toEqual([plan.id]);
+    expect(gates[0]?.evidence).toContainEqual({ label: "Options", detail: "approve" });
+
+    h.advance(30_000);
+    await h.app.orchestrator.tick();
+    expect(answers(h)).toHaveLength(1);
+  });
+
+  test("with autonomy off, under the emergency stop or on a run Mission Control did not launch, nothing is answered", async () => {
+    const h = dispatcher();
+    const run = await pausedAtGate(h, draftGate);
+    await h.app.orchestrator.tick();
+    const [gate] = open(h, "gate:");
+    expect(gate?.evidence).toContainEqual({ label: "Options", detail: "ready, finish" });
+    expect(gate?.evidence).toContainEqual({
+      label: 'Automatic "finish"',
+      detail:
+        "sent only while autonomy is active and the emergency stop is clear; answer it yourself meanwhile",
+    });
+
+    continuous(h);
+    setEmergencyStop(h.app.db, true, "drill", operator, h.now());
+    await h.app.orchestrator.tick();
+    expect(answers(h)).toHaveLength(0);
+
+    setEmergencyStop(h.app.db, false, null, operator, h.now());
+    const [template] = syntheticRuns(h.now());
+    if (!template) throw new Error("fixture missing");
+    h.archon.runs.push({
+      ...template,
+      id: "run-outside",
+      codebase_id: "cb-demo-api",
+      status: "paused",
+      user_message: "launched elsewhere",
+      gate: draftGate,
+    });
+    await h.app.orchestrator.tick();
+    expect(answers(h).map((p) => p.path)).toEqual([`/api/workflows/runs/${run.id}/answer`]);
+    expect(open(h, "gate:").map((d) => d.runId)).toEqual(["run-outside"]);
+  });
+});
+
+describe("GitHub rate limit", () => {
+  const secondary = {
+    path: /\/pulls$/,
+    status: 403,
+    body: { message: "You have exceeded a secondary rate limit. Please wait a few minutes." },
+  };
+
+  test("a secondary limit holds every request of the shared client, then it sends again", async () => {
+    let now = Date.parse("2026-06-01T10:00:00.000Z");
+    const mock = createMockGitHub(() => now);
+    const client = new GitHubClient({
+      apiUrl: "https://api.github.com",
+      readToken: "synthetic-read",
+      writeToken: "synthetic-write",
+      fetch: fetchInto(mock.app),
+      clock: () => now,
+    });
+    mock.failures.push(secondary);
+    const limited = (await client.openPulls("demo-org/demo-api").catch((e) => e)) as GitHubError;
+    expect(limited.rateLimited).toBe(true);
+    expect(client.rateLimitHold()).toBe("2026-06-01T10:01:00.000Z");
+
+    mock.failures.length = 0;
+    const sent = mock.requests.length;
+    const held = await client.openIssues("demo-org/demo-api").catch((e) => e as GitHubError);
+    expect(held).toMatchObject({ held: true, rateLimited: true });
+    await expect(client.commentOnIssue("demo-org/demo-api", 40, "status")).rejects.toThrow(
+      /rate-limit hold/,
+    );
+    expect(mock.requests.length).toBe(sent);
+    expect(mock.writes).toEqual([]);
+
+    now += 61_000;
+    expect(await client.openIssues("demo-org/demo-api")).toHaveLength(3);
+    expect(client.rateLimitHold()).toBeNull();
+  });
+
+  test("the hold is visible, launches wait, and they resume on their own once it ends", async () => {
+    const h = dispatcher();
+    const id = createItem(h, "Waits for GitHub");
+    continuous(h);
+    h.github.failures.push(secondary);
+    const until = new Date(h.now() + 60_000).toISOString();
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const [hold] = open(h, "github-rate-limit:");
+    expect(hold?.title).toBe(
+      `GitHub rate limit: Mission Control sends no GitHub request until ${until}`,
+    );
+    const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
+    expect(entry?.admission?.reasons).toContain(
+      `GitHub API budget: rate-limit hold until ${until}`,
+    );
+    expect(h.app.queue.item(id).state).toBe("queued");
+
+    h.github.failures.length = 0;
+    h.advance(61_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+    expect(open(h, "github-rate-limit:")).toHaveLength(0);
+  });
+
+  test("admission counts the remaining core budget against github.apiReserve", async () => {
+    const h = dispatcher();
+    const id = createItem(h, "Waits for budget");
+    continuous(h);
+    h.github.rateLimit.remaining = 120;
+    expect((await h.app.orchestrator.tick()).launched).toBeNull();
+    const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
+    expect(entry?.admission?.reasons.join()).toContain(
+      "GitHub API budget low: 120 of 5000 core requests left",
+    );
+    h.github.rateLimit.remaining = 4000;
+    h.advance(30_000);
+    expect((await h.app.orchestrator.tick()).launched).toBe(id);
+  });
+
+  test("a run that fails on the rate limit is resumed after a backoff, never a failed item", async () => {
+    const h = dispatcher();
+    const id = createItem(h, "Publishes into a rate limit");
+    continuous(h);
+    await h.app.orchestrator.tick();
+    const run = runOf(h, id);
+    await finish(h, run.id, {
+      node: "review__publish",
+      error: "gh: HTTP 403: API rate limit exceeded for user",
+    });
+    const resumes = () => h.archonPosts().filter((p) => p.path.endsWith("/resume"));
+
+    h.advance(10_000);
+    await h.app.orchestrator.tick();
+    expect(h.app.queue.item(id)).toMatchObject({ state: "active", currentRunId: run.id });
+    expect(resumes()).toHaveLength(0);
+    expect(listDecisions(h.app.db).filter((d) => d.category === "failure")).toHaveLength(0);
+    expect(listReports(h.app.db)).toHaveLength(0);
+    const [held] = open(h, "github-rate-limit-run:");
+    expect(held?.title).toBe(
+      `Run ${run.id} of "Publishes into a rate limit" stopped at GitHub's rate limit; it is resumed, not failed`,
+    );
+
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    expect(resumes()).toHaveLength(1);
+    expect(intents(h.app.db, { runId: run.id }).find((i) => i.kind === "resume")?.params).toEqual({
+      reason: "GitHub rate limit",
+      attempt: 1,
+    });
+
+    h.advance(30_000);
+    await h.app.orchestrator.tick();
+    expect(open(h, "github-rate-limit-run:")).toHaveLength(0);
+    await finish(h, run.id);
+    h.advance(30_000);
+    await h.app.orchestrator.tick();
+    expect(h.app.queue.item(id).state).toBe("done");
+    expect(listReports(h.app.db).map((r) => r.outcome)).toEqual(["succeeded"]);
+  });
+});
+
+describe("publish recovery and status reports", () => {
+  test("a push refused for the workflow scope is never resumed; the decision names the recovery steps", async () => {
+    const h = dispatcher();
+    const id = createItem(h, "Adds a workflow file");
+    continuous(h);
+    await h.app.orchestrator.tick();
+    const run = runOf(h, id);
+    await finish(h, run.id, {
+      node: "create-pr",
+      error:
+        "! [remote rejected] HEAD -> feat/x (refusing to allow a Personal Access Token to create or update workflow `.github/workflows/ci.yml` without `workflow` scope)",
+    });
+    await h.app.orchestrator.tick();
+    expect(h.archonPosts().filter((p) => p.path.endsWith("/resume"))).toHaveLength(0);
+    expect(h.app.queue.item(id).state).toBe("needs_decision");
+    const [decision] = open(h, "failure:");
+    expect(decision?.title).toBe(
+      `"Adds a workflow file" could not push: the credential lacks GitHub's workflow scope`,
+    );
+    expect(decision?.why).toContain(`git -C ${run.working_path} push origin HEAD:<branch>`);
+    expect(decision?.why).toContain("private-marker check");
+    expect(h.github.writes).toEqual([]);
+  });
+
+  const reporting = (statusReports: boolean) => ({
+    actions: { statusReports },
+    projects: SYNTHETIC_PROJECTS.map((p) =>
+      p.codebaseId === "cb-demo-docs" ? { ...p, statusIssue: 40 } : p,
+    ),
+  });
+
+  test("status reports are off by default and, when enabled, one audited allowlisted comment each", async () => {
+    for (const enabled of [false, true]) {
+      const h = dispatcher(reporting(enabled), true);
+      const id = createItem(h, "Reported task");
+      continuous(h);
+      await h.app.orchestrator.tick();
+      await finish(h, runOf(h, id).id);
+      await h.app.orchestrator.tick();
+      const comments = h.github.writes.filter((w) => w.path.endsWith("/comments"));
+      if (!enabled) {
+        expect(comments).toEqual([]);
+        continue;
+      }
+      expect(comments.map((w) => w.path)).toEqual(["/repos/demo-org/demo-docs/issues/40/comments"]);
+      const body = String((comments[0]?.body as { body?: string } | undefined)?.body);
+      expect(body).toContain(`Mission Control completion report for ${id}: succeeded`);
+      expect(body).not.toContain("http");
+      expect(recentAudit(h.app.db).find((e) => e.action === "github.status-report")).toMatchObject({
+        target: "demo-org/demo-docs#40",
+        outcome: "ok",
+      });
+    }
+  });
+});

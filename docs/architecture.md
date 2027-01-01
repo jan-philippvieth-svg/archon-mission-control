@@ -29,7 +29,7 @@ workflow run.
 | `src/ci`           | CI usage, blocked-verification ledger, probe and replay plan, efficiency advisor — reads only            |
 | `src/queue`        | the single backlog: every change is a command that writes an event and the projection in one transaction |
 | `src/scheduler`    | estimates, conflicts, admission (slots, host measurements, budgets), quota windows and strategy          |
-| `src/orchestrator` | tick loop with a lease, intents, failure policy, decisions, completion reports                           |
+| `src/orchestrator` | tick loop with a lease, intents, failure policy, mandates, decisions, completion reports                 |
 | `src/health`       | `/proc` and cgroup reader, alert rules, recovery runbook                                                 |
 | `src/metrics`      | evidence-based metrics with formula and sample size                                                      |
 | `src/web`          | authentication, realm filtering, views, actions, client script                                           |
@@ -69,13 +69,13 @@ reports, so a restart resumes where it stopped.
 
 **D5 — Orchestrator.** One tick at a time per database (lease). Each tick: refresh snapshots,
 reconcile intents (an action written before it is sent is resolved by reading Archon, never
-re-sent blindly), sync items with their runs, raise decisions for gates, dead owners, stale runs
-and other launchers (D19), then — only if autonomy is active — launch at most one admitted item.
-Draft rules are not part of the tick (D18).
+re-sent blindly), sync items with their runs, raise decisions for gates, dead owners, stale runs,
+other launchers (D19) and mandates (D20), then — only if autonomy is active — launch at most one
+admitted item. Draft rules are not part of the tick (D18).
 Modes: `disabled` (default), `timeboxed` (≤ `autonomy.maxTimeboxHours`, reverts to disabled),
 `hours` and `continuous` (both explicitly confirmed), limited to `autonomy.allowedModes`. The
-emergency stop halts launches and Draft enforcement; operator actions on Decisions still go
-through.
+emergency stop halts launches, automatic resumes, the automatic `finish` answer (D20) and Draft
+enforcement; operator actions on Decisions still go through.
 
 **D6 — Admission.** See [resources](resources.md).
 
@@ -236,6 +236,33 @@ operator actions to the lease (it would change shipped behaviour); reading pack 
 trigger bindings from Mission Control (it never changes Archon). Residual: two processes may each
 create an Archon conversation before the claim; the launch that loses it points the item back at
 the winner's conversation and raises `unused-conversation:<conversation>` (category `recovery`).
+
+**D20 — Mission Control is the only dispatcher, and no chat is part of it.** Before D20 the
+autonomy that moved from one approved workstream to the next was a chat agent session: it
+launched with the Archon CLI, waited in background shell loops, ran a watch script per run, and
+ended with its session, a container restart or a usage limit. Now the tick does all of it from
+the database (D3, D5, D19): it launches only queued, unpaused items of its own backlog, detects
+completion from Archon's run list and run detail, writes the completion report and starts the
+next item in the same tick, and re-reads everything after a restart. Four rules complete it
+([dispatcher](dispatcher.md)). _Mandates_: each project's `mandate.restrictedKeywords` refuse an
+item and `confirmKeywords` hold it for an operator, found as whole words in its title and body;
+rules `amc import-legacy` stored without restricted keywords hold every item of the project; the
+reason is a queue blocker for operator starts too, and a `mandate` decision explains it.
+_Gates_: every gate is an operator decision with its options, except that on a run Mission
+Control launched, while autonomy is active, a gate offering `ready` and `finish` is answered
+`finish` once per occurrence — nothing else is ever answered. _GitHub's budget_: one client per
+process, so the poller, the CI monitor, the Draft guard and the orchestrator share one
+rate-limit hold (a 429, or a 403 with rate-limit headers or wording; until GitHub's reset or
+`retry-after`, else a backoff from one to 15 minutes); launches wait during it and below
+`github.apiReserve`, and a run that failed on the limit keeps its item active and is resumed
+after a doubling backoff instead of failing it. _Publishing_: a push GitHub refused for the
+`workflow` scope is never resumed; its decision lists the manual steps, and Mission Control never
+pushes. Status reports are an opt-in issue comment through the write allowlist. Rejected: a
+semantic or model-based mandate matcher (not explainable, and no model runs here); answering
+`ready` or any other option (D7); persisting the rate-limit hold (GitHub re-states it on the
+first request after a restart, at no cost); automatic publish recovery with another credential
+(a second identity with the `workflow` scope, against D7); a watcher per run (it multiplies
+GitHub requests and dies with its session).
 
 **PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
 GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or

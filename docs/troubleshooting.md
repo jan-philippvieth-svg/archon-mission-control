@@ -95,7 +95,9 @@ Mission Control never starts, re-runs or cancels a run itself.
 - **GitHub API rate limit:** the view shows the remaining requests and the reset time. When
   fewer than 5% (at least 50) are left, the report notes "CI reads deferred" and the usage,
   history and advisor reads wait; blocked SHAs keep being checked. A rate-limited answer stops
-  the tick's remaining CI reads, and entries stay UNVERIFIED until GitHub answers again.
+  every GitHub request of Mission Control until the reset or a backoff passes, holds launches and
+  shows a `capacity` decision ([dispatcher](dispatcher.md#githubs-request-limit)); entries stay
+  UNVERIFIED until GitHub answers again.
 
 ## Sign-in loops or the cookie is not `Secure` behind a proxy
 

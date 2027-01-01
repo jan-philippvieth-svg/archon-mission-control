@@ -42,6 +42,17 @@ const projectConfig = z.object({
   /** Open GitHub issues carrying this label enter the queue; without it only dashboard requests do. */
   issueLabel: z.string().optional(),
   defaultTaskClass: z.enum(taskClasses).default("medium"),
+  /** Keywords that enforce the project's mandate boundaries at launch. */
+  mandate: z
+    .object({
+      /** A work order naming one of these is outside the mandate and never launched. */
+      restrictedKeywords: z.array(z.string().trim().min(1)).default([]),
+      /** A work order naming one of these launches only after an operator confirms it. */
+      confirmKeywords: z.array(z.string().trim().min(1)).default([]),
+    })
+    .optional(),
+  /** Issue that receives a comment per completion report when `actions.statusReports` is on. */
+  statusIssue: z.number().int().positive().optional(),
 });
 
 const userConfig = z.object({
@@ -162,6 +173,8 @@ export const configSchema = z.object({
        * without provenance evidence such a PR is ambiguous and only escalates.
        */
       governedBranchPrefix: z.union([z.string(), z.array(z.string())]).default("archon/"),
+      /** Launches wait while fewer core REST requests than this remain until GitHub's reset. */
+      apiReserve: z.number().int().min(0).default(500),
       priorityLabels: z.record(z.string(), z.number().int()).default({
         "priority:critical": 40,
         "priority:high": 20,
@@ -177,6 +190,8 @@ export const configSchema = z.object({
       rewriteClosingKeywords: z.boolean().default(false),
       /** Allow the dashboard to create GitHub issues for new requests. */
       createIssues: z.boolean().default(false),
+      /** Comment each completion report on its project's `statusIssue`. Needs the write token. */
+      statusReports: z.boolean().default(false),
       /** The Draft guard's own loop, independent of the orchestrator tick. */
       draftGuard: z
         .object({

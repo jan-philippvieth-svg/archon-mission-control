@@ -43,9 +43,10 @@ Only needed when you enable one of these in `actions`:
 | `enforceDraft`           | turns a governed PR (one Mission Control's own runs produced, see [Draft guard](operator-manual.md#draft-guard)) that was marked ready back into a Draft | Pull requests: Read and write |
 | `rewriteClosingKeywords` | rewrites `Fixes #12`, `Closes #12`, `Resolves #12` to `Refs #12` in governed PR bodies, so a merge never closes issues implicitly                        | Pull requests: Read and write |
 | `createIssues`           | the "Also open a GitHub issue" option for new requests                                                                                                   | Issues: Read and write        |
+| `statusReports`          | a comment per completion report on the project's `statusIssue` ([dispatcher](dispatcher.md#status-reports))                                              | Issues: Read and write        |
 
 Without a write token these situations become operator decisions instead. The client holds an
-allowlist of exactly three write calls (PR body update, issue creation, the
+allowlist of exactly four write calls (PR body update, issue creation, an issue comment, the
 `convertPullRequestToDraft` mutation); merge, mark ready, releases, deployments, workflow
 dispatch, re-runs and run cancellation are not implemented, and a test enforces that.
 

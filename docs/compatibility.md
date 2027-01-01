@@ -37,6 +37,11 @@ user_message, metadata (total_cost_usd, total_tokens_in, total_tokens_out, total
 started_at, completed_at, last_activity_at, working_path, current_step_name, total_steps,
 owner_observation`. Parsing is lenient, so fields added by newer releases do not break it.
 
+From the attention list Mission Control reads each gate's `options`, as strings or as objects
+with a string `value`; a shape it does not know counts as no options. It answers a gate itself
+only by posting `{ "occurrence": …, "choose": ["finish"] }` to `answer`, and only to a gate that
+offers both `ready` and `finish` ([dispatcher](dispatcher.md#the-one-gate-mission-control-answers)).
+
 Owner-died detection uses Archon's own `owner_observation = "unreachable"`. Pull requests are
 "governed" when Mission Control's database ties their head branch to a run it launched; one such
 tie is a run's `working_path`, because Archon checks a run's branch out at

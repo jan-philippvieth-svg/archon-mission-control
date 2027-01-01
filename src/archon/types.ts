@@ -97,6 +97,11 @@ export const attentionItemSchema = z.looseObject({
   pausedAt: z.string().nullable().optional(),
   resetAt: z.string().optional(),
   detail: z.string().optional(),
+  /** The answers a gate offers; a shape this client does not know reads as none. */
+  options: z
+    .array(z.union([z.string(), z.looseObject({ value: z.string() }).transform((o) => o.value)]))
+    .optional()
+    .catch(undefined),
 });
 export type AttentionItem = z.infer<typeof attentionItemSchema>;
 
