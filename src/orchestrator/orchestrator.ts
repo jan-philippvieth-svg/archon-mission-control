@@ -19,6 +19,7 @@ import {
   leftExhaustionSince,
   readStrategy,
   refreshOfficialReadings,
+  type WindowState,
 } from "../scheduler/capacity.ts";
 import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
@@ -96,12 +97,19 @@ export class ActionError extends Error {}
 /** A launched run must show up in Archon within this time, or the launch is reported as lost. */
 const LAUNCH_LINK_TIMEOUT_MS = 10 * 60_000;
 
+/** An ongoing unknown-reset exhaustion as the last sync saw it. */
+interface UnknownExhaustion {
+  key: string;
+  readingId: number;
+  heldByLimitReport: boolean;
+}
+
 export class Orchestrator {
   compat: CompatReport | null = null;
   private ticking = false;
   private readonly launching = new Set<string>();
   /** The decision key of each window's ongoing exhaustion without a reset time. */
-  private unknownExhaustions = new Map<string, { key: string; readingId: number }>();
+  private unknownExhaustions = new Map<string, UnknownExhaustion>();
 
   constructor(private readonly d: OrchestratorDeps) {}
 
@@ -878,25 +886,29 @@ export class Orchestrator {
    * Records each exhausted window once per reset, naming the work that continues; nothing is
    * cancelled. Without a reset time there is no period to key by, so an exhaustion keeps the key
    * it was first seen under for as long as the window keeps reading exhausted, judged by every
-   * reading stored since, including those recorded while ticks were skipped: a dismissed
-   * decision stays dismissed, and the next exhaustion raises a new one. The key lives in memory;
-   * after a restart an open decision is picked up again, a dismissed one is raised anew. Once the
-   * window no longer reads exhausted, admission lifts the hold and launches resume only through
-   * the autonomy gate in `tick`.
+   * reading stored since, including those recorded while ticks were skipped, unless a usage-limit
+   * report held it exhausted at both syncs: a dismissed decision stays dismissed, and the next
+   * exhaustion raises a new one. The key lives in memory; after a restart an open decision is
+   * picked up again, a dismissed one is raised anew. Once the window no longer reads exhausted,
+   * admission lifts the hold and launches resume only through the autonomy gate in `tick`.
    */
   private syncCapacity(autonomyActive: boolean): void {
     const ctx = strategyContext(this.d.db, this.d.config, this.now());
     const keep = new Set<string>();
     const inFlight = this.d.queue.items({ states: ["active"] }).length;
     const windows = ctx?.windows ?? [];
-    const unknownExhaustions = new Map<string, { key: string; readingId: number }>();
+    const unknownExhaustions = new Map<string, UnknownExhaustion>();
     for (const w of windows) {
       if (w.status !== "exhausted") continue;
       const key = w.resetAt
         ? `capacity-exhausted:${w.id}:${w.resetAt}`
-        : this.unknownExhaustionKey(w.id);
+        : this.unknownExhaustionKey(w);
       if (!w.resetAt)
-        unknownExhaustions.set(w.id, { key, readingId: latestReadingId(this.d.db, w.id) });
+        unknownExhaustions.set(w.id, {
+          key,
+          readingId: latestReadingId(this.d.db, w.id),
+          heldByLimitReport: w.limitReached !== null,
+        });
       keep.add(key);
       raiseDecision(
         this.d.db,
@@ -949,10 +961,15 @@ export class Orchestrator {
     );
   }
 
-  private unknownExhaustionKey(windowId: string): string {
-    const prefix = `capacity-exhausted:${windowId}:unknown:`;
-    const seen = this.unknownExhaustions.get(windowId);
-    if (seen && !leftExhaustionSince(this.d.db, windowId, seen.readingId)) return seen.key;
+  private unknownExhaustionKey(w: WindowState): string {
+    const prefix = `capacity-exhausted:${w.id}:unknown:`;
+    const seen = this.unknownExhaustions.get(w.id);
+    if (
+      seen &&
+      ((seen.heldByLimitReport && w.limitReached) ||
+        !leftExhaustionSince(this.d.db, w.id, seen.readingId))
+    )
+      return seen.key;
     return (
       openByKeyPrefix(this.d.db, prefix)[0]?.dedupe_key ??
       `${prefix}${new Date(this.now()).toISOString()}`

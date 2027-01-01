@@ -952,6 +952,35 @@ describe("capacity strategy", () => {
     expect(capacity()).toEqual([expect.objectContaining({ id: first?.id, status: "open" })]);
   });
 
+  test("a dismissed usage-limit exhaustion stays dismissed while readings arrive", async () => {
+    const h = harness({ config: quota });
+    const capacity = () => listDecisions(h.app.db).filter((d) => d.category === "capacity");
+    const read = (used: number) =>
+      recordManualReading(
+        h.app.db,
+        h.app.config,
+        { windowId: "five-hour", used, resetAt: at(h, 240) },
+        operator,
+        h.now(),
+      );
+    read(50);
+    h.archon.usageLimits = [{ runId: "run-limit-a", workflow: "synthetic" }];
+    await h.app.orchestrator.tick();
+    const [first] = capacity();
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: first?.id ?? "", note: "" },
+      operator,
+    );
+    for (const used of [55, 60]) {
+      h.advance(60_000);
+      read(used);
+      await h.app.orchestrator.tick();
+    }
+    expect(capacity()).toEqual([
+      expect.objectContaining({ id: first?.id, status: "resolved", resolvedBy: "ops" }),
+    ]);
+  });
+
   test("an operator may override the strategy, but never a host refusal", async () => {
     const h = harness({ config: quota });
     const id = createItem(h, "Medium task", "cb-demo-docs");

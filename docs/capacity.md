@@ -154,7 +154,9 @@ window is exhausted it:
   time, once per exhaustion — the window keeps its decision for as long as it keeps reading
   exhausted (a dismissed decision stays dismissed), and any exhaustion after the window read
   otherwise — a reading below 100 % or with a reset time, even one recorded while the
-  orchestrator was not ticking, or a reading gone stale — raises a new one. A dismissal is not carried
+  orchestrator was not ticking, or a reading gone stale — raises a new one. While an Archon
+  usage-limit report holds the window exhausted, readings stored meanwhile do not end the
+  exhaustion. A dismissal is not carried
   across a restart of Mission Control: the decision is raised again. Without a reset time nothing
   can see the window reset, so the decision asks for a fresh reading once the provider has reset;
 - resolves it once the window no longer reads exhausted — its reset passed, or a newer reading
