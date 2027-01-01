@@ -272,6 +272,14 @@ describe("health reader", () => {
       JSON.stringify(legacy),
     );
     expect(latestSample(db)).toBeNull();
+
+    const current = sample({ processes: [{ pid: 1, comm: "tini" }] });
+    const { maxScope: __, ...tasks } = current.tasks;
+    db.query("INSERT INTO health_samples (at, data) VALUES (?, ?)").run(
+      current.at,
+      JSON.stringify({ ...current, tasks }),
+    );
+    expect(latestSample(db)).toBeNull();
   });
 });
 
