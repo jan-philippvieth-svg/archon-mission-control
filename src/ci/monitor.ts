@@ -653,13 +653,14 @@ export class CiMonitor {
     this.syncBudgetAlerts();
   }
 
+  /** One decision per owner, not per project: the figures are the owner's, whatever the project. */
   private syncBudgetAlerts(): void {
-    const projectByOwner = new Map<string, string>();
-    for (const { repo, projectId } of this.repos()) {
+    const owners = new Set<string>();
+    for (const { repo } of this.repos()) {
       const owner = getSnapshot<Repository>(this.db, ciKeys.meta(repo))?.data?.owner.login;
-      if (owner && !projectByOwner.has(owner)) projectByOwner.set(owner, projectId);
+      if (owner) owners.add(owner);
     }
-    for (const [owner, projectId] of projectByOwner) {
+    for (const owner of owners) {
       const limits = this.config.ci.accounts[owner];
       if (!limits) continue;
       const period = this.period(owner);
@@ -681,7 +682,7 @@ export class CiMonitor {
           {
             kind: "operator",
             category: "ci-budget",
-            projectId,
+            owner,
             title: `${owner}: ${c.percent}% of the Actions ${c.kind === "used-usd" ? "budget" : "included minutes"} ${c.kind === "forecast-minutes" ? "forecast" : "reached"}`,
             why: `${what} this period (since ${period.start.slice(0, 10)}, resets ${period.end.slice(0, 10)}); the operator-entered limit is ${c.kind === "used-usd" ? `$${c.limit}` : `${c.limit} minutes`}.`,
             evidence: [{ label: "CI & limits", url: "/ci" }],

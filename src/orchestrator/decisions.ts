@@ -34,6 +34,8 @@ export interface Decision {
   itemId: string | null;
   runId: string | null;
   projectId: string | null;
+  /** The GitHub owner whose figures it carries; read only by those who see all its projects. */
+  owner: string | null;
   title: string;
   why: string;
   evidence: Evidence[];
@@ -51,6 +53,7 @@ interface Row {
   item_id: string | null;
   run_id: string | null;
   project_id: string | null;
+  owner: string | null;
   title: string;
   why: string;
   evidence: string;
@@ -69,6 +72,7 @@ function toDecision(r: Row): Decision {
     itemId: r.item_id,
     runId: r.run_id,
     projectId: r.project_id,
+    owner: r.owner,
     title: r.title,
     why: r.why,
     evidence: json<Evidence[]>(r.evidence, []),
@@ -88,6 +92,7 @@ export interface NewDecision {
   itemId?: string | null;
   runId?: string | null;
   projectId?: string | null;
+  owner?: string | null;
   /** An open decision with the same key is not raised twice. */
   dedupeKey?: string;
 }
@@ -97,8 +102,8 @@ export function raiseDecision(db: Db, d: NewDecision, now: number): Decision | n
   const id = `dec-${crypto.randomUUID().slice(0, 8)}`;
   const at = new Date(now).toISOString();
   db.query(
-    `INSERT INTO decisions (id, at, kind, category, item_id, run_id, project_id, title, why, evidence, status, dedupe_key, resolved_at, resolved_by, resolution)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    `INSERT INTO decisions (id, at, kind, category, item_id, run_id, project_id, owner, title, why, evidence, status, dedupe_key, resolved_at, resolved_by, resolution)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
   ).run(
     id,
     at,
@@ -107,6 +112,7 @@ export function raiseDecision(db: Db, d: NewDecision, now: number): Decision | n
     d.itemId ?? null,
     d.runId ?? null,
     d.projectId ?? null,
+    d.owner ?? null,
     d.title,
     d.why,
     JSON.stringify(d.evidence ?? []),

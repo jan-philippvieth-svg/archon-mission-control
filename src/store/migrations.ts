@@ -346,4 +346,15 @@ SET why = 'Archon reported a run stopped at a provider usage limit; the Capacity
 WHERE dedupe_key LIKE 'capacity-exhausted:%' AND why LIKE 'Archon reported run %';
 `,
   },
+  // An Actions budget alert carries figures of a whole GitHub owner; before this version it was
+  // filed under the owner's first project, so readers of that project alone saw them.
+  {
+    version: 9,
+    sql: `
+ALTER TABLE decisions ADD COLUMN owner TEXT;
+UPDATE decisions
+SET owner = substr(dedupe_key, 11, instr(substr(dedupe_key, 11), ':') - 1), project_id = NULL
+WHERE category = 'ci-budget' AND dedupe_key LIKE 'ci-budget:%';
+`,
+  },
 ];
