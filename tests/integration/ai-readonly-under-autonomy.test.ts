@@ -1,0 +1,526 @@
+// The AI connectors stay read-only while autonomy is active (plan Part H): continuous mode, the
+// dispatcher with a launched run waiting at its Draft gate, the Draft guard on with a flipped
+// governed PR, status reports on, imported items with mandate rules, another launcher's run and
+// a GitHub rate-limit hold. The AI phase never ticks and never runs the guard, so anything that
+// changes is an AI path's doing. SYNTHETIC DATA only.
+import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { Client } from "@modelcontextprotocol/client";
+import { InMemoryTransport } from "@modelcontextprotocol/server";
+import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
+import { signToken } from "../../src/ai/connections.ts";
+import {
+  CONTRACTS,
+  TOOL_NAMES,
+  type ToolName,
+  untrustedTextSchema,
+} from "../../src/ai/contract.ts";
+import { mcpServer } from "../../src/ai/mcp.ts";
+import { ReadService } from "../../src/ai/service.ts";
+import { beginIntent, completeIntent } from "../../src/orchestrator/intents.ts";
+import { setMode } from "../../src/orchestrator/state.ts";
+import {
+  applyImport,
+  MANDATE_RULE_LABEL,
+  parseManifest,
+  planImport,
+} from "../../src/queue/import-legacy.ts";
+import { recordManualReading, setStrategyMode } from "../../src/scheduler/capacity.ts";
+import { ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
+import { sha256Hex } from "../../src/web/auth.ts";
+import { ReadModel } from "../../src/web/data.ts";
+import { createServer } from "../../src/web/server.ts";
+import { connect, envelopeOf, OPERATOR, tokenOf } from "../fixtures/ai.ts";
+import { Browser } from "../fixtures/browser.ts";
+import { harness, SYNTHETIC_PROJECTS } from "../fixtures/harness.ts";
+
+const PUBLIC = "https://amc.example.com";
+const LOCAL = "http://127.0.0.1:4310";
+const LOGINS = { ops: "synthetic-h-operator-login", biz: "synthetic-h-business-login" };
+const MANIFEST = join(import.meta.dir, "../fixtures/legacy-import/manifest.json");
+const DRAFT_GATE = { message: "Take the pull request out of Draft?", options: ["ready", "finish"] };
+/** Seeded in the mock GitHub as a non-Draft PR on demo-web. */
+const GOVERNED_BRANCH = "archon/task-dark-mode";
+
+/** Mission Control with every autonomous part A–G and K switched on and something pending for each. */
+async function activeAutonomy() {
+  const h = harness({
+    writeToken: true,
+    config: {
+      auth: {
+        mode: "token",
+        users: [
+          {
+            name: "ops",
+            role: "operator",
+            tokenSha256: sha256Hex(LOGINS.ops),
+            realms: ["private", "business"],
+          },
+          {
+            name: "biz-ops",
+            role: "operator",
+            tokenSha256: sha256Hex(LOGINS.biz),
+            realms: ["business"],
+          },
+        ],
+      },
+      ai: { rateLimitPerMinute: 600, http: { exposure: "external", publicUrl: PUBLIC } },
+      actions: { enforceDraft: true, statusReports: true },
+      orchestrator: { holdForeignLaunches: true, recovery: { autoAdopt: true } },
+      quota: {
+        windows: [
+          { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+        ],
+      },
+      projects: SYNTHETIC_PROJECTS.map((p) =>
+        p.codebaseId === "cb-demo-docs"
+          ? { ...p, mandate: { restrictedKeywords: ["ETL"] } }
+          : p.codebaseId === "cb-demo-web"
+            ? { ...p, statusIssue: 40 }
+            : p,
+      ),
+    },
+  });
+  h.archon.runs.length = 0;
+  const create = (title: string, projectId: string, branch?: string) => {
+    const id = h.app.queue.apply(
+      { type: "create", projectId, title, taskClass: "light", ...(branch ? { branch } : {}) },
+      OPERATOR,
+    ) as string;
+    h.advance(1_000);
+    return id;
+  };
+
+  const importContext = { db: h.app.db, config: h.app.config, queue: h.app.queue, now: h.now() };
+  applyImport(
+    planImport(parseManifest(readFileSync(MANIFEST, "utf8")), MANIFEST, importContext),
+    importContext,
+    { name: "amc import-legacy", kind: "operator" },
+  );
+  const imported = h.app.queue.items().map((i) => i.id);
+  const launched = create("Fix the synthetic changelog", "cb-demo-docs");
+  create("Universal ETL loader", "cb-demo-docs");
+  const held = create("Fix the synthetic footer", "cb-demo-docs");
+  const web = create("Fix the synthetic search box", "cb-demo-web");
+
+  // The Draft guard restores the seeded governed PR once, so it is provably on and writing.
+  const governed = create("Synthetic dark mode", "cb-demo-web", GOVERNED_BRANCH);
+  completeIntent(
+    h.app.db,
+    beginIntent(h.app.db, "launch", { itemId: governed }, {}, ORCHESTRATOR, h.now()),
+    "accepted",
+    {},
+    h.now(),
+  );
+  const guard = h.app.guard;
+  if (!guard) throw new Error("no Draft guard");
+  await guard.runOnce();
+  expect(h.github.writes.some((w) => w.path === "/graphql")).toBe(true);
+
+  setStrategyMode(h.app.db, "maximize-included-usage", OPERATOR, h.now());
+  recordManualReading(
+    h.app.db,
+    h.app.config,
+    { windowId: "five-hour", used: 10, resetAt: new Date(h.now() + 3_600_000).toISOString() },
+    OPERATOR,
+    h.now(),
+  );
+  setMode(h.app.db, { mode: "continuous", confirm: true }, OPERATOR, h.app.config, h.now());
+  h.app.sampleHealth();
+  expect((await h.app.orchestrator.tick()).launched).toBe(web);
+  h.advance(30_000);
+  expect((await h.app.orchestrator.tick()).launched).toBe(launched);
+
+  // Another launcher's run holds demo-docs; GitHub's secondary limit holds every launch.
+  const [template] = syntheticRuns(h.now());
+  if (!template) throw new Error("fixture missing");
+  h.archon.runs.push({
+    ...template,
+    id: "run-chat-h",
+    codebase_id: "cb-demo-docs",
+    status: "running",
+    started_at: new Date(h.now()).toISOString(),
+    completed_at: null,
+    user_message: "started by a chat session",
+  });
+  h.github.failures.push({
+    path: /\/pulls$/,
+    status: 403,
+    body: { message: "You have exceeded a secondary rate limit. Please wait a few minutes." },
+  });
+  h.advance(30_000);
+  await h.app.orchestrator.tick();
+
+  // Pending for the next tick and guard run, which the AI phase never triggers: a "finish"
+  // answer, a status comment on the finished run, a Draft restore.
+  await h.archon.app.request(`/__mock/runs/${h.app.queue.item(web).currentRunId}/finish`, {
+    method: "POST",
+    body: "{}",
+  });
+  const run = h.archon.runs.find((r) => r.id === h.app.queue.item(launched).currentRunId);
+  if (!run) throw new Error("no launched run");
+  run.status = "paused";
+  run.gate = DRAFT_GATE;
+  const pull = h.github.pulls.get("demo-org/demo-web")?.find((p) => p.head.ref === GOVERNED_BRANCH);
+  if (!pull) throw new Error("no governed PR");
+  pull.draft = false;
+
+  const state = h.app.orchestrator.view();
+  expect(state.entries.find((e) => e.item.id === held)?.blockers.join(" ")).toContain(
+    "another launcher (",
+  );
+  expect(h.app.orchestrator.launchBlockers().join(" ")).toContain("rate-limit hold");
+  expect(guard.status()).toBe("active");
+
+  return { h, imported, launched, held, web, runId: run.id };
+}
+
+const ARGS = (runId: string): Record<ToolName, Record<string, string>> => ({
+  list_projects: {},
+  get_project_status: { project: "cb-demo-docs" },
+  list_active_runs: {},
+  get_run_progress: { run: runId },
+  get_backlog: {},
+  get_pending_decisions: {},
+  get_recent_reports: {},
+  get_host_health: {},
+  get_resource_usage: {},
+  get_ci_status: {},
+  get_autonomy_status: {},
+  get_capacity: {},
+  get_pr_hygiene: {},
+});
+const INVALID = { unexpected: "merge_pr" };
+
+function tables(h: ReturnType<typeof harness>): string[] {
+  return h.app.db
+    .query<{ name: string }, []>(
+      "SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name",
+    )
+    .all()
+    .map((t) => t.name);
+}
+
+/** Every row of every table but the audit log, as `SELECT *` returns it. */
+function dump(h: ReturnType<typeof harness>): Record<string, string> {
+  return Object.fromEntries(
+    tables(h)
+      .filter((t) => t !== "audit_log")
+      .map((t) => [
+        t,
+        JSON.stringify(
+          h.app.db
+            .query(
+              t === "sqlite_sequence"
+                ? "SELECT * FROM sqlite_sequence WHERE name != 'audit_log' ORDER BY name"
+                : `SELECT * FROM "${t}" ORDER BY rowid`,
+            )
+            .all(),
+        ),
+      ]),
+  );
+}
+
+async function mcpHttp(
+  web: ReturnType<typeof createServer>,
+  token: string,
+  name: string,
+  args: unknown,
+) {
+  const res = await web.request(`${PUBLIC}/mcp`, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${token}`,
+      "content-type": "application/json",
+      accept: "application/json, text/event-stream",
+      "mcp-protocol-version": "2025-11-25",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: { name, arguments: args },
+    }),
+  });
+  const text = await res.text();
+  const body = res.headers.get("content-type")?.includes("text/event-stream")
+    ? (text
+        .split("\n")
+        .find((l) => l.startsWith("data: "))
+        ?.slice(6) ?? "null")
+    : text;
+  expect(res.status, `${name} over /mcp`).toBe(200);
+  return (JSON.parse(body) as { result: { structuredContent: unknown } }).result.structuredContent;
+}
+
+/**
+ * Walks an envelope: every string that carries a marker must sit inside an untrusted-text
+ * object. Returns the untrusted texts it met.
+ */
+function expectOnlyUntrusted(envelope: unknown, markers: string[], where: string): string[] {
+  const texts: string[] = [];
+  const walk = (v: unknown, path: string): void => {
+    if (typeof v === "string") {
+      for (const m of markers) expect(v, `${where} ${path}`).not.toContain(m);
+    } else if (Array.isArray(v)) {
+      for (const [i, x] of v.entries()) walk(x, `${path}.${i}`);
+    } else if (v && typeof v === "object") {
+      const t = untrustedTextSchema.safeParse(v);
+      if (t.success) texts.push(t.data.text);
+      else for (const [k, x] of Object.entries(v)) walk(x, `${path}.${k}`);
+    }
+  };
+  walk(envelope, "");
+  return texts;
+}
+
+describe("AI connectors under active autonomy", () => {
+  test("no AI path reaches a write while autonomy is active", async () => {
+    const { h, launched, runId } = await activeAutonomy();
+    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+    const service = new ReadService(h.app);
+    const http = connect(h);
+    const oauth = connect(h, { auth: "oauth", redirectUris: [`${PUBLIC}/callback`] });
+    const stdio = connect(h, { transport: "stdio" });
+    const staticToken = tokenOf(http.secret);
+    const stdioToken = tokenOf(stdio.secret);
+    const accessToken = signToken(h.app.db, {
+      k: "at",
+      c: oauth.connection.id,
+      exp: h.now() + 600_000,
+    });
+    const args = ARGS(runId);
+
+    const auditBefore = recentAudit(h.app.db, 100_000);
+    const before = dump(h);
+    const archonPosts = h.archonPosts().length;
+    const githubWrites = h.github.writes.length;
+    let toolCalls = 0;
+
+    for (const name of TOOL_NAMES) {
+      for (const input of [args[name], INVALID]) {
+        const valid = input !== INVALID;
+        const a = await service.call(http.connection.id, name, input, "read-api");
+        expect(a.ok, `read-api ${name} ${valid}`).toBe(valid);
+
+        const query = new URLSearchParams(input).toString();
+        const b = await web.request(
+          `${PUBLIC}/api/read/v1/tools/${name}${query ? `?${query}` : ""}`,
+          {
+            headers: { authorization: `Bearer ${staticToken}` },
+          },
+        );
+        expect(b.status, `/api/read/v1 ${name} ${valid}`).toBe(valid ? 200 : 400);
+
+        for (const token of [staticToken, accessToken]) {
+          const c = await mcpHttp(web, token, name, input);
+          expect(JSON.stringify(c)).toContain(valid ? '"data"' : '"invalid_input"');
+        }
+        toolCalls += 4;
+      }
+      for (const method of ["POST", "PUT", "DELETE"]) {
+        const refused = await web.request(`${PUBLIC}/api/read/v1/tools/${name}`, {
+          method,
+          headers: { authorization: `Bearer ${staticToken}` },
+        });
+        expect(refused.status, `${method} ${name}`).toBe(405);
+      }
+    }
+
+    const [server, client] = InMemoryTransport.createLinkedPair();
+    await mcpServer(service, stdio.connection.id, "mcp-stdio").connect(server);
+    const mcp = new Client({ name: "synthetic-client", version: "0.0.1" });
+    await mcp.connect(client);
+    for (const name of TOOL_NAMES)
+      for (const input of [args[name], INVALID]) {
+        const r = await mcp.callTool({ name, arguments: input });
+        expect(Boolean(r.isError), `stdio ${name}`).toBe(input === INVALID);
+        toolCalls++;
+      }
+    await mcp.close();
+
+    // An AI credential is not a dashboard session: every other route refuses it.
+    const item = `/items/${launched}`;
+    const routes = web.routes.filter(
+      (r) => r.method !== "ALL" && !/^\/(mcp|api\/read|\.well-known)/.test(r.path),
+    );
+    expect(routes.filter((r) => r.method === "POST").length).toBeGreaterThan(15);
+    for (const token of [staticToken, accessToken, stdioToken])
+      for (const r of routes) {
+        if (
+          r.method === "GET" &&
+          ["/healthz", "/static/app.css", "/static/client.js", "/login"].includes(r.path)
+        )
+          continue;
+        const path = r.path.replace("/items/:id", item).replace(/:\w+/, "x");
+        const res = await web.request(`${PUBLIC}${path}`, {
+          method: r.method,
+          headers: {
+            authorization: `Bearer ${token}`,
+            "content-type": "application/x-www-form-urlencoded",
+          },
+          ...(r.method === "POST"
+            ? {
+                body: new URLSearchParams({
+                  csrf: token,
+                  confirm: "true",
+                  mode: "disabled",
+                  engaged: "true",
+                  type: "cancel",
+                  itemId: launched,
+                  runId,
+                  grant_type: "refresh_token",
+                  refresh_token: token,
+                }).toString(),
+              }
+            : {}),
+        });
+        const location = res.headers.get("location") ?? "";
+        expect(
+          [401, 403].includes(res.status) ||
+            (res.status === 400 && path === "/oauth/token") ||
+            (res.status === 303 && location.startsWith("/login")),
+          `${r.method} ${path}: ${res.status} ${location}`,
+        ).toBe(true);
+      }
+
+    expect(h.archonPosts().length).toBe(archonPosts);
+    expect(h.github.writes.length).toBe(githubWrites);
+    expect(dump(h)).toEqual(before);
+    const auditAfter = recentAudit(h.app.db, 100_000);
+    const added = auditAfter.slice(0, auditAfter.length - auditBefore.length);
+    expect(auditAfter.slice(added.length)).toEqual(auditBefore);
+    expect(added.filter((e) => e.action.startsWith("ai.tool.")).length).toBe(toolCalls);
+    for (const e of added) {
+      expect(e.action, JSON.stringify(e)).toMatch(
+        /^(ai\.tool\.|ai\.auth$|ai\.oauth\.token$|login$)/,
+      );
+      if (!e.action.startsWith("ai.tool.")) expect(e.outcome).toBe("refused");
+    }
+
+    // What was pending still happens, on the dispatcher's and the guard's own turn.
+    h.github.failures.length = 0;
+    h.advance(20 * 60_000);
+    await h.app.orchestrator.tick();
+    await h.app.guard?.runOnce();
+    expect(h.archonPosts().map((p) => p.path)).toContain(`/api/workflows/runs/${runId}/answer`);
+    expect(h.github.writes.slice(githubWrites).map((w) => w.path)).toEqual(
+      expect.arrayContaining(["/repos/demo-org/demo-web/issues/40/comments", "/graphql"]),
+    );
+  });
+
+  test("mandate rules, imported text and decision text reach an assistant only as untrusted-text", async () => {
+    const { h, runId } = await activeAutonomy();
+    const service = new ReadService(h.app);
+    const { connection } = connect(h);
+    const args = ARGS(runId);
+    const rule = "demo-api only outside the Data & Analytics area";
+    const verbatim = "Keep the synthetic default of 60 requests per minute";
+    const markers = [
+      MANDATE_RULE_LABEL,
+      rule,
+      "mandate (",
+      "s mandate",
+      "Workstream C",
+      "AP-2",
+      verbatim,
+      "Imported ",
+      "Operator decision of",
+      "Universal ETL loader",
+      "another launcher",
+      "chat session",
+    ];
+    const seen: string[] = [];
+    const listArgs = { limit: "50" };
+    for (const name of TOOL_NAMES) {
+      const input = CONTRACTS[name].paged ? { ...args[name], ...listArgs } : args[name];
+      const out = await service.call(connection.id, name, input, "read-api");
+      expect(out.ok, name).toBe(true);
+      seen.push(...expectOnlyUntrusted(out.envelope, markers, name));
+    }
+    const all = seen.join("\n");
+    // Stored rules and verbatim operator decisions reach no tool today; the markers above keep
+    // them out of plain fields should one start to carry them.
+    for (const expected of [
+      "mandate (refused)",
+      "mandate (needs confirmation)",
+      "Workstream C",
+      "Imported from",
+      "stays UNVERIFIED",
+      "another launcher",
+    ])
+      expect(all, expected).toContain(expected);
+  });
+
+  test("realm filtering holds for /items/:id, the guard status, the holds and imported items", async () => {
+    const { h, imported, held, web: webItem } = await activeAutonomy();
+    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+    const biz = new Browser(web);
+    const login = await web.request(`${LOCAL}/login`, {
+      method: "POST",
+      headers: { "content-type": "application/x-www-form-urlencoded" },
+      body: new URLSearchParams({ token: LOGINS.biz }).toString(),
+    });
+    expect(login.status).toBe(303);
+    biz.cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const hidden = imported.filter((id) => h.app.queue.item(id).projectId !== "cb-demo-web");
+    expect(hidden.length).toBeGreaterThan(0);
+    for (const id of [held, ...hidden])
+      expect((await biz.get(`${LOCAL}/items/${id}`)).status, id).toBe(404);
+    expect((await biz.get(`${LOCAL}/items/${webItem}`)).status).toBe(200);
+    const operatorPage = await (await biz.get(`${LOCAL}/operator`)).text();
+    for (const leak of ["demo-org/demo-api", "demo-org/demo-docs", "run-chat-h"])
+      expect(operatorPage, leak).not.toContain(leak);
+
+    const business = new ReadModel(h.app, {
+      name: "biz-ops",
+      role: "operator",
+      realms: ["business"],
+    });
+    const everyone = new ReadModel(h.app, {
+      name: "ops",
+      role: "operator",
+      realms: ["private", "business"],
+    });
+    expect(Object.keys(everyone.draftGuard().state.lastObserved)).toContain("demo-org/demo-api");
+    expect(Object.keys(business.draftGuard().state.lastObserved)).toEqual(["demo-org/demo-web"]);
+    expect(business.itemTrace(held)).toBeNull();
+    for (const id of hidden) expect(business.itemTrace(id), id).toBeNull();
+    expect(everyone.itemTrace(held)?.waiting.join(" ")).toContain("another launcher (");
+
+    const service = new ReadService(h.app);
+    const scoped = connect(h, { scopes: ["cb-demo-web"] }).connection;
+    const titles = h.app.queue
+      .items()
+      .filter((i) => i.projectId !== "cb-demo-web")
+      .map((i) => i.title);
+    const args = {
+      ...ARGS(h.app.queue.item(webItem).currentRunId ?? ""),
+      get_project_status: { project: "cb-demo-web" },
+    };
+    for (const name of TOOL_NAMES) {
+      const input = CONTRACTS[name].paged ? { ...args[name], limit: "50" } : args[name];
+      const out = await service.call(scoped.id, name, input, "read-api");
+      expect(out.ok, name).toBe(true);
+      const text = JSON.stringify(out.envelope);
+      for (const leak of [
+        "cb-demo-api",
+        "cb-demo-docs",
+        "demo-org/demo-api",
+        "demo-org/demo-docs",
+        "run-chat-h",
+        "another launcher",
+        MANDATE_RULE_LABEL,
+        ...titles,
+      ])
+        expect(text, `${name} leaks ${leak}`).not.toContain(leak);
+    }
+    const backlog = envelopeOf(
+      CONTRACTS.get_backlog,
+      (await service.call(scoped.id, "get_backlog", {}, "read-api")).envelope,
+    );
+    expect(backlog.data.items.length).toBeGreaterThan(0);
+    for (const i of backlog.data.items) expect(i.project).toBe("cb-demo-web");
+  });
+});

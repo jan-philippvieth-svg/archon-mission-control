@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { Client } from "@modelcontextprotocol/client";
 import { InMemoryTransport } from "@modelcontextprotocol/server";
 import { authenticateBearer, signToken } from "../../src/ai/connections.ts";
@@ -426,10 +426,18 @@ describe("read tools", () => {
   });
 
   test("the registry is read-only: static check of its sources and runtime annotations", () => {
-    const sources = ["tools.ts", "service.ts", "contract.ts", "sanitize.ts", "mcp.ts"].map((f) => ({
+    const read = (f: string) => ({
       f,
       text: readFileSync(new URL(`../../src/ai/${f}`, import.meta.url), "utf8"),
-    }));
+    });
+    const sources = [
+      "tools.ts",
+      "service.ts",
+      "contract.ts",
+      "sanitize.ts",
+      "mcp.ts",
+      "http.ts",
+    ].map(read);
     const forbidden = [
       /\bINSERT\b/,
       /\bUPDATE\b/,
@@ -452,7 +460,48 @@ describe("read tools", () => {
     for (const { f, text } of sources)
       for (const pattern of forbidden) expect(text, `${f} ${pattern}`).not.toMatch(pattern);
     const auditImports = sources.filter(({ text }) => /from "\.\.\/store\/audit\.ts"/.test(text));
-    expect(auditImports.map((s) => s.f)).toEqual(["service.ts"]);
+    expect(auditImports.map((s) => s.f)).toEqual(["service.ts", "http.ts"]);
+
+    // The autonomous writers of plan parts A–G and K: the dispatcher and its status reports, the
+    // Draft guard, the legacy import, backups, intents, mode and quota state.
+    const writers = [
+      "orchestrator/orchestrator.ts",
+      "orchestrator/dispatch.ts",
+      "orchestrator/intents.ts",
+      "orchestrator/decisions.ts",
+      "orchestrator/reports.ts",
+      "github/guard.ts",
+      "github/draft-guard.ts",
+      "queue/import-legacy.ts",
+      "store/backup.ts",
+      "health/runbook.ts",
+    ];
+    const everyAiSource = readdirSync(new URL("../../src/ai/", import.meta.url)).map(read);
+    expect(everyAiSource.length).toBeGreaterThan(sources.length);
+    for (const { f, text } of everyAiSource) {
+      const imports = [...text.matchAll(/from "([^"]+)"/g)].map((m) => m[1]);
+      for (const w of writers) expect(imports, `${f} imports ${w}`).not.toContain(`../${w}`);
+      for (const name of [
+        /\bDraftGuard\b/,
+        /\brunOnce\b/,
+        /\bapplyImport\b/,
+        /\bbackupTo\b/,
+        /\bbackupUncommittedWork\b/,
+        /\bbeginIntent\b/,
+        /\bstatusReportBody\b/,
+        /\bsetMode\b/,
+        /\bsetEmergencyStop\b/,
+        /\bsetStrategyMode\b/,
+        /\brecordManualReading\b/,
+      ])
+        expect(text, `${f} ${name}`).not.toMatch(name);
+    }
+    // Connections are created and revoked from the dashboard only; an AI route only resolves them.
+    for (const f of ["http.ts", "oauth.ts", "service.ts", "mcp.ts", "tools.ts"]) {
+      const fromConnections = read(f).text.match(/import \{([^}]*)\} from "\.\/connections\.ts"/);
+      for (const name of fromConnections?.[1]?.split(",") ?? [])
+        expect(name.trim(), f).not.toMatch(/\b(create|revoke)/);
+    }
     expect(READ_TOOLS.map((t) => t.contract.name)).toEqual([
       "list_projects",
       "get_project_status",
