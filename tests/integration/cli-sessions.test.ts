@@ -110,6 +110,8 @@ describe("amc sessions", () => {
     const token = signIn("ops");
     expect((await amc("sessions", "revoke")).code).toBe(2);
     expect((await amc("sessions", "revoke", "--all", "--user", "ops")).code).toBe(2);
+    expect((await amc("sessions", "revoke", "--user", "")).code).toBe(2);
+    expect((await amc("sessions", "revoke", "--user", " ")).code).toBe(2);
     expect(signedIn(token)).toBe("ops");
   });
 });
