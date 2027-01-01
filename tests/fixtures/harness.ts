@@ -10,7 +10,13 @@ import { openMemoryDatabase } from "../../src/store/db.ts";
 export function simulatedSample(at: number, overrides: Partial<HostSample> = {}): HostSample {
   return {
     at: new Date(at).toISOString(),
-    tasks: { current: 300, max: 8192, source: "simulated", scope: "archon-cgroup" },
+    tasks: {
+      current: 300,
+      max: 8192,
+      source: "simulated",
+      scope: "archon-cgroup",
+      maxScope: "archon-cgroup",
+    },
     hostTasks: { current: 900, max: 4_194_304, source: "simulated" },
     processes: { scope: "host", total: 120, zombies: 0, zombieGroups: [], zombieParentIsPid1: 0 },
     pid1: { comm: "tini", knownInit: true },

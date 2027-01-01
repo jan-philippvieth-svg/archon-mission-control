@@ -65,6 +65,7 @@ function simulatedSample(at: number): HostSample {
       max: 8192,
       source: "simulated (synthetic demo)",
       scope: "archon-cgroup",
+      maxScope: "archon-cgroup",
     },
     hostTasks: {
       current: Math.round(1900 + 300 * wave),

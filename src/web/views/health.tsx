@@ -1,4 +1,4 @@
-import { type HostSample, SCOPE_LABELS } from "../../health/reader.ts";
+import { type HostSample, pidLimitLabel, SCOPE_LABELS } from "../../health/reader.ts";
 import {
   type InventoryEntry,
   restartInstructions,
@@ -29,7 +29,7 @@ export function HealthPage(props: { ctx: PageContext; history: HostSample[] }) {
                 </dd>
               </div>
               <div>
-                <dt>limit ({scope} pids.max)</dt>
+                <dt>limit ({pidLimitLabel(h.sample.tasks)})</dt>
                 <dd>
                   <Num v={h.sample.tasks.max} />
                 </dd>

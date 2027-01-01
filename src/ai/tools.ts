@@ -436,6 +436,7 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
             headroom: h.headroom,
             requiredHeadroom: h.requiredHeadroom,
             scope: s.tasks.scope,
+            maxScope: s.tasks.maxScope,
           },
           hostPids: { current: s.hostTasks.current, max: s.hostTasks.max },
           processes: {

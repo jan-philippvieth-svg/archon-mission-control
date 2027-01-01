@@ -59,7 +59,7 @@ real fine-grained read token, the Quickstart on a fresh Linux host, GHCR publish
 signing, bit-for-bit image reproducibility across two machines, connecting to a real Archon (start
 read-only),
 GitHub write actions against a real repository, the host-health panel on a real Docker host
-with a shared PID namespace, billing usage and budget reads with a real token on an
+with the read-only host overlay and Archon's cgroup, billing usage and budget reads with a real token on an
 enhanced-billing account, a real job refused for billing, the docs-only skip on a real
 documentation-only pull request, and the AI integrations with real clients: Claude Desktop and
 Claude Code over stdio, Claude Code over loopback HTTP, a Claude remote custom connector (bearer

@@ -31,6 +31,9 @@ subscription, and an owner's GitHub Actions usage — are `unavailable` unless t
 every project they cover (`get_capacity` reports such an owner as `hidden`). Its AI windows and
 host figures are instance-wide, like `get_host_health`; its items are only those in scope. Billed and estimated cost never share a field.
 
+`get_host_health`'s `pids.maxScope` says whose limit `pids.max` is: `host` when the monitored
+cgroup sets no PID limit of its own and the kernel's `pid_max` applies.
+
 ## Envelope
 
 Every answer has `apiVersion`, `tool`, `generatedAt` and either data or an error:

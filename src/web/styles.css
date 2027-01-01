@@ -238,6 +238,7 @@ th {
   color: var(--muted);
   font-size: 0.8rem;
   margin: 0.5rem 0 0;
+  overflow-wrap: anywhere;
 }
 
 .source.stale {

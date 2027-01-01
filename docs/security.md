@@ -81,8 +81,11 @@ an operator names.
 
 **Container.** Non-root user, read-only root file system, tini as PID 1, all capabilities
 dropped, `no-new-privileges`, PID, memory and CPU limits, state on a volume. No privileged mode
-and no Docker socket: host health reads the `/proc` and cgroup files the container can see, or
-Archon's when you share its PID namespace and mount its cgroup read-only.
+and no Docker socket: host health reads the `/proc` and cgroup files the container can see. With
+the optional overlay `compose.host.yaml` (`AMC_HOST_OVERLAY=on`) it reads the host's `/proc`,
+the cgroup tree and Archon's workspaces, all mounted read-only, and Archon's cgroup through
+`health.cgroupPath`. Sharing Archon's or the host's PID namespace stays rejected
+([deploy-linux](deploy-linux.md#monitoring-archon-and-the-host)).
 
 **Supply chain.** Three direct runtime dependencies (hono, zod and the official MCP SDK server
 package, which brings @modelcontextprotocol/core and the OpenTelemetry API), exact versions and a frozen lockfile, a

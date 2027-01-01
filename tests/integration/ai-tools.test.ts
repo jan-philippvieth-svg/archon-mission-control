@@ -81,7 +81,12 @@ describe("read tools", () => {
     const health = envelopeOf(CONTRACTS.get_host_health, await read("get_host_health")).data.sample;
     expect(health?.cpu).toEqual({ cores: 8, coresScope: "host", load1: 1 });
     expect(health?.memory).toMatchObject({ availableMiB: 12288, scope: "host" });
-    expect(health?.pids).toMatchObject({ current: 300, max: 8192, scope: "archon-cgroup" });
+    expect(health?.pids).toMatchObject({
+      current: 300,
+      max: 8192,
+      scope: "archon-cgroup",
+      maxScope: "archon-cgroup",
+    });
     expect(health?.hostPids).toEqual({ current: 900, max: 4_194_304 });
     expect(health?.processes).toMatchObject({ zombies: 0, scope: "host" });
     expect(health?.disks[0]).toEqual({ path: "/data", freeMiB: 50_000, totalMiB: 100_000 });

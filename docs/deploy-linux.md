@@ -71,6 +71,9 @@ Each figure names whose it is, on the page and in `get_host_health` (`scope`):
 | cores                                         | the monitored cgroup when it has a CPU quota, else the host; the load average is always the host's |
 | free disk                                     | each path in `resources.diskPaths`: the data volume and Archon's workspaces                        |
 
+When the monitored cgroup sets no PID limit of its own (`pids.max` is `max`), the limit shown is
+the host's kernel `pid_max`, labelled so, and `get_host_health` reports `pids.maxScope: "host"`.
+
 These cover what a host-side script logging Archon's `pids.current` and the zombie count records,
 every sampling interval, with 48 hours of history (`health.historyHours`). Admission judges PID
 headroom and the zombie limit on these figures, so with the host's `/proc` mounted, zombies

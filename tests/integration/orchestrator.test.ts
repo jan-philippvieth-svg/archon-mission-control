@@ -208,7 +208,13 @@ describe("launching", () => {
     const h = harness({
       sample: (at) =>
         simulatedSample(at, {
-          tasks: { current: 8100, max: 8192, source: "simulated", scope: "archon-cgroup" },
+          tasks: {
+            current: 8100,
+            max: 8192,
+            source: "simulated",
+            scope: "archon-cgroup",
+            maxScope: "archon-cgroup",
+          },
         }),
     });
     const id = createItem(h, "Task");
@@ -1369,7 +1375,13 @@ describe("capacity strategy", () => {
       config: quota,
       sample: (now) =>
         simulatedSample(now, {
-          tasks: { current: 8000, max: 8192, source: "simulated", scope: "archon-cgroup" },
+          tasks: {
+            current: 8000,
+            max: 8192,
+            source: "simulated",
+            scope: "archon-cgroup",
+            maxScope: "archon-cgroup",
+          },
         }),
     });
     const other = crowded.app.queue.apply(

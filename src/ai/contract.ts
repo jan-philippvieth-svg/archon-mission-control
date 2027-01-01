@@ -310,6 +310,7 @@ export const CONTRACTS = {
             headroom: z.number().nullable(),
             requiredHeadroom: z.number().nullable(),
             scope,
+            maxScope: scope,
           }),
           hostPids: z.strictObject({ current: z.number().nullable(), max: z.number().nullable() }),
           processes: z.strictObject({
