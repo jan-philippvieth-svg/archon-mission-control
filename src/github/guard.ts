@@ -94,6 +94,7 @@ export function releaseGuardLease(db: Db, instanceId: string): void {
 }
 
 const MAX_BACKOFF_MS = 15 * 60_000;
+const LEASE_LOST = "guard lease lost";
 const WATCHDOG_MS = 60_000;
 
 export interface DraftGuardDeps {
@@ -104,8 +105,16 @@ export interface DraftGuardDeps {
   instanceId: string;
 }
 
+/** A repository whose last read failed: it is not read again before `retryAt`. */
+interface RepoBackoff {
+  failures: number;
+  retryAt: number;
+  error: string;
+}
+
 export class DraftGuard {
   private seq = 0;
+  private readonly backoff = new Map<string, RepoBackoff>();
   private inFlight: { token: string; startedAt: number } | null = null;
   private readonly createdAt: number;
   private running = false;
@@ -155,17 +164,23 @@ export class DraftGuard {
     );
   }
 
+  /** Renews the lease if this run still holds it. */
+  private renew(token: string): boolean {
+    const now = this.now();
+    return (
+      this.d.db
+        .query(
+          `UPDATE draft_guard_state SET lease_expires_at = ?
+           WHERE id = 1 AND lease_owner = ? AND lease_expires_at >= ?`,
+        )
+        .run(this.iso(now + this.leaseTtlMs()), token, this.iso(now)).changes === 1
+    );
+  }
+
   /** Why this run may not write now, or null. Renews the lease when it may. */
   private writeBlocker(token: string): string | null {
     if (readState(this.d.db).emergencyStop) return "emergency stop engaged";
-    const now = this.now();
-    const renewed = this.d.db
-      .query(
-        `UPDATE draft_guard_state SET lease_expires_at = ?
-         WHERE id = 1 AND lease_owner = ? AND lease_expires_at >= ?`,
-      )
-      .run(this.iso(now + this.leaseTtlMs()), token, this.iso(now));
-    return renewed.changes === 1 ? null : "guard lease lost";
+    return this.renew(token) ? null : LEASE_LOST;
   }
 
   async runOnce(): Promise<GuardReport> {
@@ -192,13 +207,14 @@ export class DraftGuard {
       const observed: GuardObservation = {};
       const errors: string[] = [];
       const completed = await this.guardRepos(token, status, observed, errors, report);
-      if (errors.length > 0) {
-        this.recordFailure(errors.join("; "), status, observed);
-        report.notes.push(...errors.map((e) => `guard run failed: ${e}`));
-      } else if (completed) this.recordSuccess(observed);
+      report.notes.push(...errors.map((e) => `guard run failed: ${e}`));
+      if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
+      else if (errors.length > 0) this.recordFailure(errors.join("; "), status, observed);
+      else if (completed) this.recordSuccess(observed);
     } catch (err) {
-      this.recordFailure((err as Error).message, status);
       report.notes.push(`guard run failed: ${(err as Error).message}`);
+      if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
+      else this.recordFailure((err as Error).message, status, {}, true);
     } finally {
       if (this.inFlight === run) this.inFlight = null;
     }
@@ -207,7 +223,8 @@ export class DraftGuard {
 
   /**
    * False when the run had to stop writing part-way (lease lost or emergency stop). A failed read
-   * lands in `errors` and skips only its repository or pull request.
+   * lands in `errors` and skips only its repository or pull request; a repository whose read
+   * failed is skipped, with its last error, until its own backoff has passed.
    */
   private async guardRepos(
     token: string,
@@ -230,13 +247,22 @@ export class DraftGuard {
       if (!repo) continue;
       const records = readProvenance(this.d.db, project.codebaseId);
       const provenanceOf = (pull: PullRequest) => classifyProvenance(pull, repo, records, prefixes);
+      const backoff = this.backoff.get(repo);
+      if (backoff && this.now() < backoff.retryAt) {
+        errors.push(`${repo}: ${backoff.error} (next read after ${this.iso(backoff.retryAt)})`);
+        continue;
+      }
       let pulls: PullRequest[];
       try {
         pulls = await github.openPullsAll(repo);
       } catch (err) {
-        errors.push(`${repo}: ${(err as Error).message}`);
+        const error = (err as Error).message;
+        const failures = (backoff?.failures ?? 0) + 1;
+        this.backoff.set(repo, { failures, retryAt: this.now() + this.backoffMs(failures), error });
+        errors.push(`${repo}: ${error}`);
         continue;
       }
+      this.backoff.delete(repo);
       const notDraft = pulls.filter((p) => !p.draft).map((p) => provenanceOf(p).verdict);
       observed[repo] = {
         governedNotDraft: notDraft.filter((v) => v === "governed").length,
@@ -247,6 +273,10 @@ export class DraftGuard {
       for (const planned of planDraftActions(pulls, policy, provenanceOf)) {
         const target = `${repo}#${planned.pull.number}`;
         if (planned.kind === "escalate") {
+          if (!this.renew(token)) {
+            report.notes.push(`stopped before escalating ${target}: ${LEASE_LOST}`);
+            return false;
+          }
           this.escalate(project.codebaseId, target, planned);
           continue;
         }
@@ -385,12 +415,24 @@ export class DraftGuard {
     );
   }
 
-  /** `observed` holds the repositories this run still read; the others keep their last reading. */
-  private recordFailure(error: string, status: GuardStatus, observed: GuardObservation = {}): void {
+  private backoffMs(failures: number): number {
+    return Math.min(this.intervalMs() * 2 ** failures, MAX_BACKOFF_MS);
+  }
+
+  /**
+   * `observed` holds the repositories this run still read; the others keep their last reading.
+   * Failed reads back off per repository, so only a run that failed as a whole delays the loop.
+   */
+  private recordFailure(
+    error: string,
+    status: GuardStatus,
+    observed: GuardObservation,
+    wholeRun = false,
+  ): void {
     const before = readGuardState(this.d.db);
     const failures = before.consecutiveFailures + 1;
     const since = before.failingSince ?? this.iso();
-    const backoff = Math.min(this.intervalMs() * 2 ** failures, MAX_BACKOFF_MS);
+    const nextAttempt = wholeRun ? this.iso(this.now() + this.backoffMs(failures)) : null;
     this.d.db
       .query(
         `UPDATE draft_guard_state SET consecutive_failures = ?, failing_since = ?, last_error = ?,
@@ -400,7 +442,7 @@ export class DraftGuard {
         failures,
         since,
         error,
-        this.iso(this.now() + backoff),
+        nextAttempt,
         JSON.stringify({ ...before.lastObserved, ...observed }),
       );
     if (failures < 2 || !enforcing(status)) return;

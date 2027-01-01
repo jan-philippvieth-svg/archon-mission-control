@@ -60,22 +60,23 @@ function addPull(
   h: H,
   n: number,
   ref: string,
-  opts: { draft?: boolean; body?: string; headRepo?: string } = {},
+  opts: { draft?: boolean; body?: string; headRepo?: string; repo?: string } = {},
 ): SyntheticPull {
+  const repo = opts.repo ?? API;
   const pull: SyntheticPull = {
     number: n,
     node_id: `PR_guard_${n}`,
     title: `Synthetic ${ref}`,
-    html_url: `https://github.com/${API}/pull/${n}`,
+    html_url: `https://github.com/${repo}/pull/${n}`,
     draft: opts.draft ?? false,
     state: "open",
     body: opts.body ?? "Synthetic PR body.",
     updated_at: new Date(h.now()).toISOString(),
-    head: { ref, sha: pullSha(n), repo: { full_name: opts.headRepo ?? API } },
+    head: { ref, sha: pullSha(n), repo: { full_name: opts.headRepo ?? repo } },
     base: { ref: "main" },
     user: { login: "demo-bot" },
   };
-  h.github.pulls.get(API)?.push(pull);
+  h.github.pulls.get(repo)?.push(pull);
   return pull;
 }
 
@@ -327,19 +328,29 @@ describe("failure handling", () => {
   test("backs off and raises a visible decision on repeated failure, resolves on recovery", async () => {
     const h = guarded();
     const guard = guardOf(h);
+    const listReads = () => h.github.requests.filter((r) => /\/pulls$/.test(r.path)).length;
     h.github.failures.push({ path: /\/pulls$/, status: 503 });
     await guard.runOnce();
     let state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(1);
     expect(state.lastError).toContain("503");
-    expect(state.nextAttemptAt).toBe(new Date(h.now() + 120_000).toISOString());
+    expect(state.nextAttemptAt).toBeNull();
     expect(openDraftDecisions(h)).toEqual([]);
+    const reads = listReads();
 
-    h.advance(120_000);
+    h.advance(60_000);
     await guard.runOnce();
+    expect(listReads()).toBe(reads);
     state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(2);
-    expect(state.nextAttemptAt).toBe(new Date(h.now() + 240_000).toISOString());
+    expect(state.lastError).toContain("503");
+    expect(state.lastError).toContain("next read after");
+
+    h.advance(60_000);
+    await guard.runOnce();
+    expect(listReads()).toBe(2 * reads);
+    state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(3);
     const failing = openDraftDecisions(h).filter((d) =>
       d.title.includes("The Draft guard is failing"),
     );
@@ -367,6 +378,34 @@ describe("failure handling", () => {
     expect(state.lastError).toContain("demo-org/demo-web");
     expect(state.lastObserved[API]?.governedNotDraft).toBe(1);
     expect(report.notes.join()).toContain("guard run failed: demo-org/demo-web");
+  });
+
+  test("a failing repository backs off alone: the others keep the normal interval", async () => {
+    const h = guarded();
+    const guard = guardOf(h);
+    launchedItem(h, "fix/header-parsing");
+    const pull = addPull(h, 50, "fix/header-parsing");
+    h.github.failures.push({ path: /demo-web\/pulls$/, status: 503 });
+    await guard.runOnce();
+    expect(readGuardState(h.app.db).nextAttemptAt).toBeNull();
+    const webReads = () =>
+      h.github.requests.filter((r) => r.path.includes("demo-web/pulls")).length;
+    const failedReads = webReads();
+
+    pull.draft = false;
+    h.advance(60_000);
+    await guard.runOnce();
+    expect(restored(h)).toEqual(["PR_guard_50", "PR_guard_50"]);
+    expect(webReads()).toBe(failedReads);
+    expect(readGuardState(h.app.db).lastError).toContain("demo-org/demo-web");
+
+    h.github.failures.length = 0;
+    h.advance(60_000);
+    await guard.runOnce();
+    expect(webReads()).toBeGreaterThan(failedReads);
+    const state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(0);
+    expect(state.lastObserved["demo-org/demo-web"]).toBeDefined();
   });
 
   test("a failed re-read skips only that pull request", async () => {
@@ -472,6 +511,48 @@ describe("lease", () => {
     expect(report.notes.join()).toContain("guard lease lost");
     expect(restored(h)).toHaveLength(2);
     expectAllowlisted(h);
+  });
+  test("a run that lost its lease records no failure, no counts and no decision", async () => {
+    const h = guarded();
+    const first = guardOf(h);
+    const second = new DraftGuard({
+      db: h.app.db,
+      config: h.app.config,
+      github: h.app.github,
+      clock: h.now,
+      instanceId: "other-instance",
+    });
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    const list = github.openPullsAll.bind(github);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocked = true;
+    github.openPullsAll = async (repo) => {
+      if (blocked) {
+        blocked = false;
+        await gate;
+      }
+      return list(repo);
+    };
+    const hung = first.runOnce();
+    await Bun.sleep(10);
+    h.advance(first.leaseTtlMs() + 1_000);
+    expect((await second.runOnce()).lease).toBe(true);
+    const after = readGuardState(h.app.db);
+    expect(after.consecutiveFailures).toBe(0);
+    const decisions = openDraftDecisions(h);
+
+    h.github.failures.push({ path: /demo-api\/pulls$/, status: 503 });
+    addPull(h, 66, "archon/task-unrecorded", { repo: "demo-org/demo-web" });
+    release();
+    const report = await hung;
+    expect(report.notes.join()).toContain("guard lease lost");
+    expect(readGuardState(h.app.db)).toEqual(after);
+    expect(openDraftDecisions(h)).toEqual(decisions);
+    expect(h.github.writes).toEqual([]);
   });
 });
 
