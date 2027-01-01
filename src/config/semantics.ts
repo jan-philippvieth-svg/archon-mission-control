@@ -28,6 +28,20 @@ export function autonomyPossible(config: Config): boolean {
   return !config.access.readOnly && config.autonomy.allowedModes.length > 0;
 }
 
+export const repoOwner = (repo: string): string => repo.split("/")[0] ?? "";
+
+/** The GitHub owners of the configured repositories; their Actions minutes are what work spends. */
+export function repoOwners(config: Config): string[] {
+  return [...new Set(config.projects.flatMap((p) => (p.repo ? [repoOwner(p.repo)] : [])))];
+}
+
+/** Only an enforced owner with included minutes can hold work on its Actions minutes. */
+export function actionsEnforced(config: Config, owner: string): boolean {
+  return (
+    config.quota.githubActions.enforce && config.ci.accounts[owner]?.includedMinutes !== undefined
+  );
+}
+
 /**
  * What keeps Mission Control from holding autonomous work at every included limit; empty when
  * nothing does. Actions minutes matter only for owners of a configured repository.
@@ -36,9 +50,7 @@ export function includedUsageGaps(config: Config): string[] {
   const gaps: string[] = [];
   if (config.quota.windows.length === 0)
     gaps.push("quota.windows is empty, so no AI subscription window is measured");
-  const owners = [
-    ...new Set(config.projects.flatMap((p) => (p.repo ? [p.repo.split("/")[0] as string] : []))),
-  ];
+  const owners = repoOwners(config);
   if (owners.length > 0 && !config.quota.githubActions.enforce)
     gaps.push("quota.githubActions.enforce is off, so GitHub Actions minutes are not checked");
   else

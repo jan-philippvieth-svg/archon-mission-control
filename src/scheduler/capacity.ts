@@ -14,6 +14,7 @@ import {
 import { ciKeys } from "../ci/monitor.ts";
 import type { Config, QuotaWindowConfig, StrategyMode } from "../config/schema.ts";
 import { strategyModes } from "../config/schema.ts";
+import { actionsEnforced, repoOwners } from "../config/semantics.ts";
 import type { BillingUsageItem } from "../github/client.ts";
 import { type Actor, audit } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
@@ -339,10 +340,7 @@ export interface ActionsState {
 
 /** GitHub Actions minutes per owner of a configured repository, from round 2's billing snapshots. */
 export function actionsStates(db: Db, config: Config, now: number): ActionsState[] {
-  const owners = [
-    ...new Set(config.projects.flatMap((p) => (p.repo ? [p.repo.split("/")[0] as string] : []))),
-  ];
-  return owners.map((owner) => {
+  return repoOwners(config).map((owner) => {
     const limits = config.ci.accounts[owner];
     const period = billingPeriod(now, limits?.resetDay ?? 1);
     const usage = getSnapshot<BillingUsageItem[]>(db, ciKeys.usage(owner));
@@ -357,7 +355,7 @@ export function actionsStates(db: Db, config: Config, now: number): ActionsState
       includedMinutes,
       period,
       figures,
-      enforced: config.quota.githubActions.enforce && includedMinutes !== null,
+      enforced: actionsEnforced(config, owner),
     };
   });
 }
