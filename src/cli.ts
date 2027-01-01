@@ -256,7 +256,7 @@ async function sessionsCommand(config: Config, rest: string[], io: CliIo): Promi
       ? args(more, {})
       : args(more, { all: { type: "boolean" }, user: { type: "string" } });
   const user = v.user as string | undefined;
-  if (sub === "revoke" && Boolean(v.all) === (user !== undefined))
+  if (sub === "revoke" && (Boolean(v.all) === (user !== undefined) || user?.trim() === ""))
     throw new UsageError("sessions revoke needs --all or --user NAME");
   const db = openDatabase(config.dataDir);
   try {
@@ -271,7 +271,7 @@ async function sessionsCommand(config: Config, rest: string[], io: CliIo): Promi
     }
     const count = revokeSessions(db, { user });
     audit(db, SESSIONS_CLI, "sessions.revoke", user ?? null, "ok", {
-      scope: user ? "user" : "all",
+      scope: user === undefined ? "all" : "user",
       count,
     });
     io.stderr(`${count} session(s) revoked; their next request goes to the sign-in page\n`);
