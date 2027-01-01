@@ -28,9 +28,9 @@ import {
   parseManifest,
   planImport,
 } from "./queue/import-legacy.ts";
-import type { Actor } from "./store/audit.ts";
+import { type Actor, audit } from "./store/audit.ts";
 import { BackupError, backupTo, exportAudit, restoreFrom } from "./store/backup.ts";
-import { DB_FILE } from "./store/db.ts";
+import { DB_FILE, openDatabase } from "./store/db.ts";
 import { formatExposeHuman, runExposeCheck } from "./validate/expose.ts";
 import {
   exitCodeFor,
@@ -38,7 +38,13 @@ import {
   runValidate,
   type ValidateOptions,
 } from "./validate/validate.ts";
-import { LOCAL_OPERATOR, operatorActor, type User } from "./web/auth.ts";
+import {
+  LOCAL_OPERATOR,
+  listSessions,
+  operatorActor,
+  revokeSessions,
+  type User,
+} from "./web/auth.ts";
 import { ReadModel } from "./web/data.ts";
 
 const USAGE = `usage: amc <command> [options]
@@ -52,6 +58,9 @@ const USAGE = `usage: amc <command> [options]
   import-legacy --manifest FILE [--dry-run]
                                         read the file-kept backlog the manifest lists into the
                                         queue, every item paused; --dry-run writes nothing
+  sessions list                         signed-in sessions per user and the next to expire
+  sessions revoke (--all | --user NAME) sign out every session, or every session of one user;
+                                        run it after rotating a sign-in token
   mcp                                   read-only MCP server on stdio for one AI connection
                                         (its token in AMC_MCP_TOKEN or AMC_MCP_TOKEN_FILE)
   connection create --name N --client TYPE --transport stdio|http --scope PROJECT...
@@ -79,6 +88,7 @@ export interface CliIo {
 class UsageError extends Error {}
 
 const LEGACY_IMPORT: Actor = { name: "amc import-legacy", kind: "operator" };
+const SESSIONS_CLI: Actor = { name: "amc sessions", kind: "operator" };
 
 function args(
   argv: string[],
@@ -238,6 +248,39 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
   throw new UsageError("connection needs create, list, revoke or test");
 }
 
+async function sessionsCommand(config: Config, rest: string[], io: CliIo): Promise<number> {
+  const [sub, ...more] = rest;
+  if (sub !== "list" && sub !== "revoke") throw new UsageError("sessions needs list or revoke");
+  const v =
+    sub === "list"
+      ? args(more, {})
+      : args(more, { all: { type: "boolean" }, user: { type: "string" } });
+  const user = v.user as string | undefined;
+  if (sub === "revoke" && Boolean(v.all) === (user !== undefined))
+    throw new UsageError("sessions revoke needs --all or --user NAME");
+  const db = openDatabase(config.dataDir);
+  try {
+    if (sub === "list") {
+      const rows = listSessions(db, Date.now()).map((s) => [
+        s.user,
+        String(s.sessions),
+        s.nextExpiry,
+      ]);
+      await io.stdout(table([["USER", "SESSIONS", "NEXT EXPIRY"], ...rows]));
+      return 0;
+    }
+    const count = revokeSessions(db, { user });
+    audit(db, SESSIONS_CLI, "sessions.revoke", user ?? null, "ok", {
+      scope: user ? "user" : "all",
+      count,
+    });
+    io.stderr(`${count} session(s) revoked; their next request goes to the sign-in page\n`);
+    return 0;
+  } finally {
+    db.close();
+  }
+}
+
 async function run(command: string | undefined, rest: string[], io: CliIo): Promise<number> {
   const config = (): Config => loadConfig(io.env);
   const dbPath = () => join(config().dataDir, DB_FILE);
@@ -327,6 +370,8 @@ async function run(command: string | undefined, rest: string[], io: CliIo): Prom
         app.db.close();
       }
     }
+    case "sessions":
+      return await sessionsCommand(config(), rest, io);
     case "mcp": {
       args(rest, {});
       // stdout carries the protocol from here on; everything else goes to stderr.
