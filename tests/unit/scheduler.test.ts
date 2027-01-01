@@ -13,6 +13,7 @@ import { admit, type Candidate, type RunningWork } from "../../src/scheduler/adm
 import type { WindowState } from "../../src/scheduler/capacity.ts";
 import { conflicts, globsOverlap } from "../../src/scheduler/conflicts.ts";
 import { type CiHistory, estimate } from "../../src/scheduler/estimate.ts";
+import { type Reason, redact } from "../../src/scheduler/reason.ts";
 import { aiDemand, type StrategyContext } from "../../src/scheduler/strategy.ts";
 import { checkCounts } from "../../src/web/views/dashboard.tsx";
 import { simulatedSample } from "../fixtures/harness.ts";
@@ -66,6 +67,11 @@ const candidate = (i: WorkItem, agingMaxed = false): Candidate => ({
   blockers: [],
   agingMaxed,
 });
+/** The reasons a reader who sees only project p1 reads, joined. */
+const readInP1 = (reasons: Reason[] | undefined) =>
+  redact(reasons ?? [], (p) => p === "p1")
+    .map((r) => r.text)
+    .join("; ");
 const running = (
   id: string,
   taskClass: TaskClass,
@@ -216,6 +222,22 @@ describe("measured capacity", () => {
     expect(r.next).toBeNull();
     expect(r.decisions[1]?.reasons[0]?.text).toContain("capacity reserved for old-medium");
   });
+
+  test("capacity reserved for another realm's item does not name it", () => {
+    const r = admit(
+      [
+        candidate(item("wi-hidden", { projectId: "p2" }), true),
+        candidate(item("l", { taskClass: "light" })),
+      ],
+      [running("h", "heavy")],
+      healthy,
+      [],
+      config,
+    );
+    expect(readInP1(r.decisions[1]?.reasons)).toBe(
+      "capacity reserved for an item you cannot see, which has waited longest at higher priority",
+    );
+  });
 });
 
 describe("conflicts serialise work", () => {
@@ -248,6 +270,23 @@ describe("conflicts serialise work", () => {
       config,
     );
     expect(r.next).toBeNull();
+  });
+
+  test("a conflict with another realm's running work names neither the work nor its label", () => {
+    const hidden = item("wi-hidden", { projectId: "p2", ports: [8080] });
+    const r = admit(
+      [candidate(item("b", { ports: [8080] }))],
+      [running("ra", "light", { item: hidden, label: "Synthetic hidden run", projectId: "p2" })],
+      healthy,
+      [],
+      config,
+    );
+    expect(r.decisions[0]?.reasons.map((x) => x.text)).toEqual([
+      "conflicts with running Synthetic hidden run: both use port 8080",
+    ]);
+    expect(readInP1(r.decisions[0]?.reasons)).toBe(
+      "conflicts with running work you cannot see: both use port 8080",
+    );
   });
 
   test("independent work in other projects runs in parallel", () => {
@@ -432,6 +471,23 @@ describe("quota strategy", () => {
       `strategy (maximize-included-usage): prefers l, which can finish before the reset at ${minutes(30)}`,
     );
     expect(verdict(r, "m")?.until).toBe(minutes(30));
+  });
+
+  test("maximize does not name a preferred item of another realm", () => {
+    const r = admit(
+      [medium(), qcandidate(item("wi-hidden", { taskClass: "light", projectId: "p2" }))],
+      [],
+      healthy,
+      [],
+      qconfig,
+      ctx("maximize-included-usage", [win({ usedPercent: 50, resetAt: minutes(30) })]),
+    );
+    expect(r.next).toBe("wi-hidden");
+    const m = r.decisions.find((d) => d.itemId === "m");
+    expect(readInP1(m?.reasons)).toBe(
+      `strategy (maximize-included-usage): prefers an item you cannot see, which can finish before the reset at ${minutes(30)}`,
+    );
+    expect(readInP1(verdict(r, "m")?.reasons)).not.toContain("wi-hidden");
   });
 
   test("near exhaustion, maximize starts only small items and asks to downsize the rest", () => {
@@ -802,6 +858,33 @@ describe("quota strategy", () => {
           }),
         ],
       });
+    });
+
+    test("unknown usage names its gap only to a reader who sees every project of the owner", () => {
+      const held = judged(qcandidate(item("l", { taskClass: "light" }), cfg, ci()), null);
+      expect(held?.reasons.map((r) => r.text).join()).toContain(
+        "GitHub's billing usage report is unavailable",
+      );
+      expect(redact(held?.reasons ?? [], () => false).map((r) => r.text)).toEqual([
+        "GitHub Actions usage for demo-org is unknown this period; needs 15 min (measured per commit (4 commits, last 30 days)); no paid overage",
+      ]);
+    });
+
+    test("an owner's figures are restricted to its projects whatever the case of its login", () => {
+      const c = qcandidate(item("m"), cfg, ci());
+      const r = admit(
+        [c],
+        [],
+        healthy,
+        [],
+        cfg,
+        ctx("maximize-included-usage", [], {
+          config: cfg,
+          actions: [actions(86)],
+          owners: new Map([...owners, ["p3", "Demo-Org"]]),
+        }),
+      );
+      expect(readInP1(verdict(r, "m")?.reasons)).not.toContain("86 of 100");
     });
 
     test("maximize: an item needing more than what remains minus the reserve waits until the reset; light downsize advice", () => {
