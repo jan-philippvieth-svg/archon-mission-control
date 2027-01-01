@@ -19,7 +19,7 @@ import {
 import { mcpServer } from "../../src/ai/mcp.ts";
 import { ReadService } from "../../src/ai/service.ts";
 import { listLedger } from "../../src/ci/ledger.ts";
-import { listDecisions } from "../../src/orchestrator/decisions.ts";
+import { listDecisions, raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { beginIntent, completeIntent } from "../../src/orchestrator/intents.ts";
 import { setMode } from "../../src/orchestrator/state.ts";
 import {
@@ -908,5 +908,40 @@ describe("references across realms", () => {
         .envelope,
     );
     expect(decisions.data.decisions.map((d) => d.title.text)).toContain(title);
+  });
+
+  test("dismissing an owner's budget alert is audited for exactly the readers of the alert", async () => {
+    const h = harness({
+      config: {
+        projects: [
+          ...SYNTHETIC_PROJECTS,
+          {
+            ...SYNTHETIC_PROJECTS[0],
+            codebaseId: "cb-lab",
+            name: "lab",
+            repo: "lab-org/lab",
+            realm: "lab",
+          },
+        ],
+      },
+    });
+    const alert = raiseDecision(
+      h.app.db,
+      { kind: "operator", category: "ci-budget", owner: "demo-org", title: "t", why: "w" },
+      h.now(),
+    );
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: alert?.id ?? "", note: "" },
+      OPERATOR,
+    );
+    const dismissals = (realms: string[]) =>
+      new ReadModel(h.app, { name: "r", role: "operator", realms })
+        .audit()
+        .filter((a) => a.action === "decision.dismiss")
+        .map((a) => a.target);
+    // Sees every demo-org project but not lab-org's, so the read model filters its audit.
+    expect(dismissals(["private", "business"])).toEqual([alert?.id ?? "missing"]);
+    expect(dismissals(["business"])).toEqual([]);
+    expect(dismissals(["private"])).toEqual([]);
   });
 });
