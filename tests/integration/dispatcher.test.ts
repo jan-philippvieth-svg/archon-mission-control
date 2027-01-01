@@ -141,10 +141,11 @@ describe("quota reset", () => {
     const [held] = open(h, "capacity-exhausted:");
     expect(held?.title).toBe("5-hour window is exhausted; new work waits for its reset");
     const why = held?.why ?? "";
-    expect(
-      MIGRATIONS.find((m) => m.version === 8)?.sql,
-      "migration 8 writes today's text",
-    ).toContain(why.slice(0, why.indexOf(" Running work")));
+    const migration8 = MIGRATIONS.find((m) => m.version === 8)?.sql;
+    expect(migration8, "migration 8 writes today's text").toContain(
+      why.slice(0, why.indexOf(" Running work")),
+    );
+    expect(migration8).toContain(`evidence = '${JSON.stringify(held?.evidence)}'`);
 
     for (const hours of [5, 24, 72]) {
       h.advance(hours * 3_600_000);
