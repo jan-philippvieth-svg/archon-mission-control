@@ -85,6 +85,20 @@ Mission Control, and with it the Draft guard, would die with every Archon restar
 start while Archon is down. `pid: host` would let Mission Control signal host processes that run
 under its UID. Both stay rejected.
 
+#### Recreating by hand
+
+Compose reads only the files a command names. A plain `docker compose up` recreates Mission
+Control without the host overlay's mounts (and without the ports `compose.https.yaml` publishes
+for Caddy), even with `AMC_HOST_OVERLAY=on` in `.env`; `.env` switches only what the
+`deploy/` scripts pass. So every manual recreate names each overlay `.env` turns on:
+
+```sh
+docker compose -f compose.yaml [-f compose.host.yaml] [-f compose.https.yaml] up -d --force-recreate
+```
+
+Leave out the bracketed files whose switch is `off`; with both off, `-f compose.yaml` alone is the
+plain command. The `deploy/` scripts add the overlays from `.env` themselves.
+
 #### Finding Archon's cgroup
 
 With the systemd cgroup driver (the default on current distributions) a container's cgroup is

@@ -154,7 +154,8 @@ longer covers its projects; in proxy mode remove connections yourself when peopl
 - Prefer `*_FILE` with Docker or orchestrator secrets over plain variables in `.env`; keep `.env`
   mode 0600 (the installer does).
 - `amc validate` warns when the GitHub token is a classic token with write scopes.
-- Rotate by replacing the value and running `docker compose up -d --force-recreate`. For user
+- Rotate by replacing the value and recreating the container with the overlays `.env` turns on
+  ([recreating by hand](deploy-linux.md#recreating-by-hand)). For user
   sign-in tokens, replace the hash and revoke the sessions, as below.
 - Credentials are redacted from every log line, audit entry and validate report.
 
@@ -299,7 +300,8 @@ Two keys, held by different people where possible:
 
 1. **Configuration key — allow writes.** A reviewed change to `mission-control.config.json` sets
    `access.readOnly: false`, the `autonomy` policy, budgets and operating hours, and any
-   `actions.*` switches. Deploy it with `docker compose up -d --force-recreate`; the
+   `actions.*` switches. Deploy it by recreating the container with the overlays `.env` turns on
+   ([recreating by hand](deploy-linux.md#recreating-by-hand)); the
    `service.start` audit entry records `readOnly: false`. Before this, `amc validate` must pass
    and the dashboard must match Archon for at least a few days.
 2. **Operator key — enable autonomy.** An operator who covers every realm switches a mode on in
