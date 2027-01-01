@@ -35,11 +35,20 @@ export function requiredHeadroom(max: number, cfg: HealthConfig): number {
   );
 }
 
-/** Task growth per minute between the oldest sample inside the window and the current one. */
+/**
+ * Task growth per minute between the oldest sample inside the window and the current one. Only
+ * samples of the same cgroup compare: setting `health.cgroupPath` or a slice's tightest child
+ * changing switches what `pids.current` counts.
+ */
 export function growthRate(current: HostSample, history: HostSample[]): number | null {
   const now = Date.parse(current.at);
   const base = history
-    .filter((s) => s.tasks.current !== null && now - Date.parse(s.at) <= GROWTH_WINDOW_MS)
+    .filter(
+      (s) =>
+        s.tasks.current !== null &&
+        s.tasks.source === current.tasks.source &&
+        now - Date.parse(s.at) <= GROWTH_WINDOW_MS,
+    )
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
   if (!base || current.tasks.current === null || base.tasks.current === null) return null;
   const minutes = (now - Date.parse(base.at)) / 60_000;
@@ -125,21 +134,25 @@ export function recordSample(db: Db, sample: HostSample, cfg: HealthConfig): voi
   db.query("DELETE FROM health_samples WHERE at < ?").run(cutoff);
 }
 
+/** Samples recorded before source labels existed read as none; the next interval replaces them. */
+function labelled(data: string): HostSample | null {
+  const sample = JSON.parse(data) as HostSample;
+  return sample.hostTasks ? sample : null;
+}
+
 export function sampleHistory(db: Db, sinceIso: string): HostSample[] {
   return db
     .query<{ data: string }, [string]>("SELECT data FROM health_samples WHERE at >= ? ORDER BY at")
     .all(sinceIso)
-    .map((r) => JSON.parse(r.data) as HostSample);
+    .map((r) => labelled(r.data))
+    .filter((s): s is HostSample => s !== null);
 }
 
 export function latestSample(db: Db): HostSample | null {
   const row = db
     .query<{ data: string }, []>("SELECT data FROM health_samples ORDER BY id DESC LIMIT 1")
     .get();
-  if (!row) return null;
-  const sample = JSON.parse(row.data) as HostSample;
-  // Samples recorded before source labels existed read as none; the next interval replaces them.
-  return sample.hostTasks ? sample : null;
+  return row ? labelled(row.data) : null;
 }
 
 /** The assessment of the newest recorded sample, read without taking a new one. */
