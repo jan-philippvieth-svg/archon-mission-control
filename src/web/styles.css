@@ -420,7 +420,8 @@ button {
   padding: 0.35rem 0.55rem;
 }
 
-input[type="checkbox"] {
+input[type="checkbox"],
+input[type="radio"] {
   width: auto;
 }
 

@@ -273,7 +273,7 @@ function Controls(props: { ctx: PageContext; c: Capacity }) {
   return (
     <>
       <Form ctx={ctx} action="/actions/strategy" class="stack">
-        <fieldset>
+        <fieldset class="choices">
           <legend>Strategy mode</legend>
           {strategyModes.map((m) => (
             <label>
