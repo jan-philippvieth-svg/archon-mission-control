@@ -424,6 +424,16 @@ script rollback --yes >/dev/null
 [ "$(id_of archon-mission-control:0.2.1)" = sha256:next ] && [ "$(running_id)" = sha256:next ]
 check $? "a record with only a tag= line, as the recovery instructions write it, rolls back to that image"
 
+docker tag sha256:later archon-mission-control:0.2.1
+out=$(script update --version 0.3.0)
+grep -q -x "tag=sha256:later" "$B/.amc-state/previous-image-id" &&
+  grep -q -x "container=sha256:next" "$B/.amc-state/previous-image-id" &&
+  printf "%s" "$out" | grep -q "a rollback returns to sha256:next"
+check $? "an update whose current tag moved off the running image records both IDs"
+script rollback --yes >/dev/null
+[ "$(running_id)" = sha256:next ] && [ "$(id_of archon-mission-control:0.2.1)" = sha256:next ]
+check $? "that rollback runs the image the container ran, not the one the tag named"
+
 if [ "$failures" -gt 0 ]; then
   printf '%s deploy script check(s) failed\n' "$failures"
   exit 1
