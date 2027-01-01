@@ -333,7 +333,7 @@ function planPendingCi(
   for (const e of file.items) {
     const headSha = e.head.toLowerCase();
     const inLedger = headSha.length === 40;
-    const key = `import:ci:${plan.projectId}:${e.repo}#${e.pr}@${headSha}`;
+    const key = `import:ci:${e.repo}#${e.pr}@${headSha}`;
     const repeated = planned.has(key);
     planned.add(key);
     if (repeated)
