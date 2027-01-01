@@ -13,6 +13,7 @@ import { assess } from "../health/monitor.ts";
 import {
   type HostSample,
   monitoredCgroup,
+  pidLimitLabel,
   readHostSample,
   SCOPE_LABELS,
 } from "../health/reader.ts";
@@ -440,7 +441,7 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateReport
     const failing = alerts.filter(
       (a) => a.severity === "critical" && a.rule !== "tasks-unreadable",
     );
-    const tasks = `tasks ${sample.tasks.current ?? "?"}/${sample.tasks.max ?? "?"} (${SCOPE_LABELS[sample.tasks.scope]}), PID 1 ${sample.pid1.comm ?? "?"}, ${sample.processes.zombies} zombie(s)`;
+    const tasks = `tasks ${sample.tasks.current ?? "?"} (${SCOPE_LABELS[sample.tasks.scope]} pids.current) / ${sample.tasks.max ?? "?"} (${pidLimitLabel(sample.tasks)}), PID 1 ${sample.pid1.comm ?? "?"}, ${sample.processes.zombies} zombie(s)`;
     checks.push(
       check(
         "host.health",

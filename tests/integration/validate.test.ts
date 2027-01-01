@@ -1,11 +1,12 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createMockArchon } from "../../mocks/archon.ts";
 import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
 import { main } from "../../src/cli.ts";
 import { parseConfig } from "../../src/config/load.ts";
+import { type HostSample, readHostSample } from "../../src/health/reader.ts";
 import {
   exitCodeFor,
   formatHuman,
@@ -25,7 +26,12 @@ const NOW = Date.parse("2026-06-01T10:00:00.000Z");
 const DATA_DIR = join(import.meta.dir, "../../.amc-tmp/validate-never-created");
 
 function validate(
-  options: { version?: string; missing?: string[]; config?: Record<string, unknown> } = {},
+  options: {
+    version?: string;
+    missing?: string[];
+    config?: Record<string, unknown>;
+    sampleHost?: () => HostSample;
+  } = {},
   fetchArchon?: typeof fetch,
 ) {
   const archon = createMockArchon({ now: () => NOW, ...options });
@@ -40,7 +46,7 @@ function validate(
     secrets: SECRETS,
     fetchArchon: fetchArchon ?? fetchInto(archon.app),
     fetchGitHub: fetchInto(github.app),
-    sampleHost: () => simulatedSample(NOW),
+    sampleHost: options.sampleHost ?? (() => simulatedSample(NOW)),
     now: () => NOW,
   });
 }
@@ -102,6 +108,29 @@ describe("validate", () => {
     });
     expect(statusOf(gone, "host.cgroup")).toBe("fail");
     expect(exitCodeFor(gone)).toBe(1);
+  });
+
+  test("host health names whose limit the task count is measured against", async () => {
+    const healthSummary = async (pidsMax: number | "max") => {
+      const tree = buildHost({
+        processes: [{ pid: 1, comm: "tini" }],
+        cgroups: { "archon.slice": { pidsCurrent: 300, pidsMax } },
+      });
+      mkdirSync(join(tree.procRoot, "sys/kernel"), { recursive: true });
+      writeFileSync(join(tree.procRoot, "sys/kernel/pid_max"), "4194304\n");
+      const health = { ...tree, cgroupPath: "archon.slice" };
+      const report = await validate({
+        config: { health },
+        sampleHost: () => readHostSample({ ...health, diskPaths: [], now: () => NOW }),
+      });
+      return report.checks.find((c) => c.id === "host.health")?.summary;
+    };
+    expect(await healthSummary(4096)).toContain(
+      "tasks 300 (Archon cgroup pids.current) / 4096 (Archon cgroup pids.max)",
+    );
+    expect(await healthSummary("max")).toContain(
+      "tasks 300 (Archon cgroup pids.current) / 4194304 (host kernel pid_max)",
+    );
   });
 
   test("an untested version is reported read-only; a missing action is named", async () => {
