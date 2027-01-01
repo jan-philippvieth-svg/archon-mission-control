@@ -81,6 +81,7 @@ import {
 } from "./views/dashboard.tsx";
 import { HealthPage, RunbookPage } from "./views/health.tsx";
 import { PrHygienePage } from "./views/hygiene.tsx";
+import { ItemPage } from "./views/item.tsx";
 import { LoginPage } from "./views/login.tsx";
 import { DecisionsPage, OperatorPage } from "./views/operator.tsx";
 import { QueuePage } from "./views/queue.tsx";
@@ -383,6 +384,10 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
       ),
     }),
   );
+  page("/items/:id", "developer", (c, ctx) => {
+    const trace = ctx.model.itemTrace(c.req.param("id") ?? "");
+    return trace ? ItemPage({ ctx, trace }) : c.text("not found", 404);
+  });
   page("/runs/:id", "developer", async (c, ctx) => {
     const stored = ctx.model.storedRun(c.req.param("id") ?? "");
     if (!stored) return c.text("not found", 404);

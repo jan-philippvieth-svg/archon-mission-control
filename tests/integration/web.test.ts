@@ -8,6 +8,7 @@ import { readings } from "../../src/scheduler/capacity.ts";
 import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { createServer } from "../../src/web/server.ts";
+import { Browser, flash } from "../fixtures/browser.ts";
 import { harness, simulatedSample } from "../fixtures/harness.ts";
 
 const TOKENS = {
@@ -60,50 +61,12 @@ const VIEWS = [
   "/runs/run-api-0001",
 ];
 
+type Web = ReturnType<typeof createServer>;
+
 function setup(config: Record<string, unknown> = {}) {
   const h = harness({ config });
   const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
   return { h, web };
-}
-
-type Web = ReturnType<typeof setup>["web"];
-
-class Browser {
-  cookie = "";
-  constructor(private readonly web: Web) {}
-
-  async get(path: string) {
-    return this.web.request(path, { headers: this.cookie ? { cookie: this.cookie } : {} });
-  }
-
-  async post(path: string, fields: Record<string, string>) {
-    return this.web.request(path, {
-      method: "POST",
-      headers: {
-        "content-type": "application/x-www-form-urlencoded",
-        ...(this.cookie ? { cookie: this.cookie } : {}),
-      },
-      body: new URLSearchParams(fields).toString(),
-    });
-  }
-
-  async csrf(path = "/"): Promise<string> {
-    const html = await (await this.get(path)).text();
-    const m = html.match(/name="csrf" value="([^"]+)"/);
-    if (!m?.[1]) throw new Error(`no CSRF token on ${path}`);
-    return m[1];
-  }
-
-  async login(token: string) {
-    const res = await this.post("/login", { token });
-    expect(res.status).toBe(303);
-    this.cookie = (res.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
-    return res;
-  }
-}
-
-function flash(res: Response, kind: "ok" | "error" = "error"): string {
-  return new URL(res.headers.get("location") ?? "/", "http://test").searchParams.get(kind) ?? "";
 }
 
 async function queueIds(b: Browser): Promise<string[]> {
@@ -115,9 +78,13 @@ describe("views", () => {
   test("every view renders for the operator, with security headers", async () => {
     const { h, web } = setup();
     h.app.sampleHealth();
+    const item = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-docs", title: "Traced synthetic task" },
+      operatorActor,
+    );
     await h.app.orchestrator.tick();
     const b = new Browser(web);
-    for (const path of VIEWS) {
+    for (const path of [...VIEWS, `/items/${item}`]) {
       const res = await b.get(path);
       expect(res.status, path).toBe(200);
       expect(res.headers.get("content-security-policy")).toContain("script-src 'self'");
@@ -862,6 +829,14 @@ describe("realm separation", () => {
       }
     }
     expect((await dev.get("/runs/run-api-0001")).status).toBe(404);
+    expect((await dev.get(`/items/${privateItem}`)).status).toBe(404);
+    const businessItem = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-web", title: "Business synthetic task" },
+      { name: "seed", kind: "operator" },
+    ) as string;
+    const trace = await dev.get(`/items/${businessItem}`);
+    expect(trace.status).toBe(200);
+    expect(await trace.text()).toContain("Business synthetic task");
     const ci = (await (await dev.get("/api/ci")).json()) as {
       accounts: Array<{ owner: string; hidden: string | null }>;
       ledger: unknown[];
@@ -937,7 +912,7 @@ describe("backlog without JavaScript", () => {
     expect(h.app.queue.item(id as string).state).toBe("dropped");
     for (const page of ["/queue", "/activity"]) {
       expect(await (await b.get(page)).text()).toMatch(
-        /drop[^<]*&quot;Synthetic drop&quot;|drop[^<]*"Synthetic drop"/,
+        /drop (<a href="\/items\/[^"]+">)?[^<]*(<\/a>)?[^<]*(&quot;|")Synthetic drop(&quot;|")/,
       );
     }
   });

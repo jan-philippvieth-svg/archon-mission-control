@@ -146,7 +146,7 @@ export function intents(
   args.push(filter.limit ?? 500);
   return db
     .query<Row, (string | number)[]>(
-      `SELECT * FROM action_intents ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC LIMIT ?`,
+      `SELECT * FROM action_intents ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY created_at DESC, rowid DESC LIMIT ?`,
     )
     .all(...args)
     .map(toIntent);

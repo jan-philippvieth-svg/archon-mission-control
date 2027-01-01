@@ -43,11 +43,22 @@ import {
 import type { HealthAssessment } from "../health/monitor.ts";
 import { computeMetrics, costTrend } from "../metrics/metrics.ts";
 import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
+import { type Intent, intents } from "../orchestrator/intents.ts";
 import type { QueueView } from "../orchestrator/planner.ts";
 import type { PullWithChecks } from "../orchestrator/poller.ts";
-import { type CompletionReport, getReport, listReports } from "../orchestrator/reports.ts";
-import { type OrchestratorState, readState, timeboxEnd } from "../orchestrator/state.ts";
-import type { Project } from "../queue/queue.ts";
+import {
+  type CompletionReport,
+  getReport,
+  itemReports,
+  listReports,
+} from "../orchestrator/reports.ts";
+import {
+  type OrchestratorState,
+  readState,
+  timeboxEnd,
+  withinWindows,
+} from "../orchestrator/state.ts";
+import type { Project, WorkItem } from "../queue/queue.ts";
 import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
 import {
   forecastWindow,
@@ -63,7 +74,7 @@ import {
   modeReservePercent,
   type StrategyVerdict,
 } from "../scheduler/strategy.ts";
-import { type AuditEntry, type AuditFilter, recentAudit } from "../store/audit.ts";
+import { type AuditEntry, type AuditFilter, auditOf, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
 import { type Freshness, freshness, getSnapshot, type Snapshot } from "../store/snapshots.ts";
 import { type User, visibleProjectIds } from "./auth.ts";
@@ -185,6 +196,43 @@ export interface ActivityEntry {
   actor: string;
   text: string;
   href: string | null;
+}
+
+export interface TraceEntry {
+  at: string;
+  kind: "queue" | "decision" | "intent" | "run" | "report" | "audit";
+  actor: string;
+  text: string;
+  detail: string | null;
+  href: string | null;
+}
+
+/** Everything recorded about one work item, for its trace page. */
+export interface ItemTrace {
+  item: WorkItem;
+  project: Project | null;
+  /** Why it does not start now, from the same queue view the orchestrator launches from. */
+  waiting: string[];
+  runs: StoredRun[];
+  /** The item's and its runs' decisions, newest first. */
+  decisions: Decision[];
+  /** Open decisions about its project as a whole, such as another launcher; they may hold it. */
+  projectDecisions: Decision[];
+  intents: Intent[];
+  backups: Array<{ at: string; action: string; runId: string | null; location: string }>;
+  reports: CompletionReport[];
+  /** Oldest first. */
+  entries: TraceEntry[];
+}
+
+/** Keys a form or intent carries that the trace already shows elsewhere. */
+const TRACE_OMIT = new Set(["type", "itemId", "csrf", "back"]);
+
+function traceDetail(fields: Record<string, unknown>): string | null {
+  const shown = Object.entries(fields).filter(([k, v]) => !TRACE_OMIT.has(k) && v !== null);
+  return shown.length === 0
+    ? null
+    : shown.map(([k, v]) => `${k}: ${typeof v === "string" ? v : JSON.stringify(v)}`).join("; ");
 }
 
 export class ReadModel {
@@ -536,6 +584,140 @@ export class ReadModel {
     return r && this.canSee(r.projectId) ? r : null;
   }
 
+  /** Null for an unknown item or one outside the user's realms. */
+  itemTrace(itemId: string): ItemTrace | null {
+    let item: WorkItem;
+    try {
+      item = this.app.queue.item(itemId);
+    } catch {
+      return null;
+    }
+    if (!this.canSee(item.projectId)) return null;
+    const { db } = this.app;
+    const runs = this.storedRunRows(
+      "SELECT * FROM runs WHERE item_id = ? ORDER BY started_at",
+      item.id,
+    );
+    const runIds = new Set(runs.map((r) => r.run.id));
+    const byId = new Map<string, Decision>();
+    for (const d of listDecisions(db, { itemId: item.id, limit: 1000 })) byId.set(d.id, d);
+    for (const runId of runIds)
+      for (const d of listDecisions(db, { runId, limit: 1000 })) byId.set(d.id, d);
+    const decisions = [...byId.values()].sort((a, b) => b.at.localeCompare(a.at));
+    const projectDecisions = this.decisions({ status: "open", limit: 1000 }).filter(
+      (d) => d.projectId === item.projectId && !d.itemId && !(d.runId && runIds.has(d.runId)),
+    );
+    const itemIntents = intents(db, { itemId: item.id, limit: 1000 });
+    const reports = itemReports(db, item.id);
+    const audit = auditOf(db, [item.id, ...runIds]);
+    const view = this.queueView();
+    const entry = view.entries.find((e) => e.item.id === item.id);
+    const waiting = entry
+      ? entry.admission?.startable
+        ? []
+        : (entry.admission?.reasons ?? entry.blockers)
+      : [];
+    const backups = itemIntents
+      .filter((i) => typeof i.params.backup === "string")
+      .map((i) => ({
+        at: i.createdAt,
+        action: i.kind,
+        runId: i.runId,
+        location: i.params.backup as string,
+      }));
+    const runHref = (id: string | null) =>
+      id && runIds.has(id) ? `/runs/${encodeURIComponent(id)}` : null;
+    const entries: TraceEntry[] = [];
+    // Newest-first reads are reversed so that entries recorded at the same instant keep their order.
+    for (const e of this.app.queue.history(item.id, 1000).reverse())
+      entries.push({
+        at: e.at,
+        kind: "queue",
+        actor: `${e.actor} (${e.actor_kind})`,
+        text: e.command,
+        detail: traceDetail(json<Record<string, unknown>>(e.payload, {})),
+        href: null,
+      });
+    for (const d of [...decisions].reverse()) {
+      entries.push({
+        at: d.at,
+        kind: "decision",
+        actor: d.kind === "autonomous" ? "Mission Control" : "needs operator",
+        text: `${d.category}: ${d.title}`,
+        detail: d.why,
+        href: runHref(d.runId),
+      });
+      if (d.kind === "operator" && d.resolvedAt)
+        entries.push({
+          at: d.resolvedAt,
+          kind: "decision",
+          actor: d.resolvedBy ?? "unknown",
+          text: `resolved ${d.category}: ${d.title}`,
+          detail: d.resolution,
+          href: null,
+        });
+    }
+    for (const i of [...itemIntents].reverse())
+      entries.push({
+        at: i.createdAt,
+        kind: "intent",
+        actor: `${i.actor} (${i.actorKind})`,
+        text: `${i.kind}${i.runId ? ` ${i.runId}` : ""}: ${i.outcome}`,
+        detail: traceDetail(i.params),
+        href: runHref(i.runId),
+      });
+    for (const r of runs) {
+      entries.push({
+        at: r.run.started_at,
+        kind: "run",
+        actor: r.launchedBy,
+        text: `run ${r.run.id} (${r.run.workflow_name}) started`,
+        detail: null,
+        href: runHref(r.run.id),
+      });
+      if (r.run.completed_at)
+        entries.push({
+          at: r.run.completed_at,
+          kind: "run",
+          actor: "Archon",
+          text: `run ${r.run.id} ${r.run.status}`,
+          detail: null,
+          href: runHref(r.run.id),
+        });
+    }
+    for (const r of reports)
+      entries.push({
+        at: r.at,
+        kind: "report",
+        actor: "Mission Control",
+        text: `completion report: ${r.outcome}`,
+        detail: r.error,
+        href: `/reports/${encodeURIComponent(r.id)}`,
+      });
+    for (const a of audit)
+      entries.push({
+        at: a.at,
+        kind: "audit",
+        actor: `${a.actor} (${a.actor_kind})`,
+        text: `${a.action}${a.target === item.id ? "" : ` ${a.target}`}: ${a.outcome}`,
+        detail: traceDetail(json<Record<string, unknown>>(a.detail, {})),
+        href: runHref(a.target),
+      });
+    entries.sort((a, b) => a.at.localeCompare(b.at));
+    return {
+      item,
+      project: this.projects().find((p) => p.id === item.projectId) ?? null,
+      waiting,
+      runs,
+      decisions,
+      projectDecisions,
+      intents: itemIntents,
+      backups,
+      reports,
+      entries,
+    };
+  }
+
   queueView(): QueueView {
     const view = this.app.orchestrator.view();
     const visible = (projectId: string) => this.canSee(projectId);
@@ -620,7 +802,7 @@ export class ReadModel {
         kind: "queue",
         actor: `${e.actor} (${e.actor_kind})`,
         text: `${e.command}${e.item_id ? ` ${e.item_id}` : ""}${e.item_title ? ` "${e.item_title}"` : ""}${e.project_id ? ` in ${e.project_id}` : ""}`,
-        href: null,
+        href: e.item_id ? `/items/${encodeURIComponent(e.item_id)}` : null,
       });
     }
     // Assistant reads are listed on the AI integrations view, not in the activity feed.
@@ -640,7 +822,7 @@ export class ReadModel {
         kind: "decision",
         actor: d.kind === "autonomous" ? "Mission Control" : "needs operator",
         text: d.title,
-        href: "/decisions",
+        href: d.itemId ? `/items/${encodeURIComponent(d.itemId)}` : "/decisions",
       });
     }
     return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
@@ -675,9 +857,15 @@ export function autonomySummary(model: ReadModel): {
     return { label: "Read-only instance — autonomy inactive", tone: "muted" };
   if (s.mode === "disabled") return { label: "Autonomy disabled", tone: "muted" };
   const label = activeModeLabel(s, config.autonomy.maxTimeboxHours);
-  const paused = config.autonomy.allowedModes.includes(s.mode)
-    ? model.app.orchestrator.launchBlockers()[0]
-    : `${s.mode} mode is not allowed by autonomy.allowedModes`;
+  const { operatingHours, timezone } = config.orchestrator;
+  const until = timeboxEnd(s, config.autonomy.maxTimeboxHours);
+  const paused = !config.autonomy.allowedModes.includes(s.mode)
+    ? `${s.mode} mode is not allowed by autonomy.allowedModes`
+    : s.mode === "hours" && !withinWindows(operatingHours, timezone, model.now)
+      ? `outside operating hours (orchestrator.operatingHours, ${timezone})`
+      : s.mode === "timeboxed" && (until === null || until <= model.now)
+        ? "time box ended; the next tick disables autonomy"
+        : model.app.orchestrator.launchBlockers()[0];
   return paused
     ? { label: `${label} — paused`, tone: "paused", pausedBy: paused }
     : { label, tone: "running" };

@@ -53,3 +53,12 @@ export function recentAudit(db: Db, limit = 200, filter: AuditFilter = {}): Audi
     )
     .all(prefix.length, prefix, exclude, exclude.length, exclude, limit);
 }
+
+export function auditOf(db: Db, targets: string[]): AuditEntry[] {
+  if (targets.length === 0) return [];
+  return db
+    .query<AuditEntry, string[]>(
+      `SELECT * FROM audit_log WHERE target IN (${targets.map(() => "?").join(", ")}) ORDER BY id`,
+    )
+    .all(...targets);
+}
