@@ -23,7 +23,7 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
   that PID 1 is an init that reaps, growth rate, history, and an operator-confirmed recovery
   runbook.
 - **AI assistant access**: ChatGPT, Claude and any MCP client can read project state — runs,
-  backlog, decisions, reports, host health, cost, CI, autonomy — through twelve read-only tools
+  backlog, decisions, reports, host health, cost, CI, autonomy — through thirteen read-only tools
   over MCP (stdio or Streamable HTTP) or a plain read API, with per-connection project scopes,
   expiry, immediate revocation, redaction and an audit entry per call.
 - **Autonomy is disabled by default.** It never merges, marks a PR ready, publishes, deploys,
