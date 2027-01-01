@@ -1399,6 +1399,81 @@ describe("capacity strategy", () => {
     });
   });
 
+  describe("in-flight Actions reservation", () => {
+    const held =
+      "strategy (maximize-included-usage): GitHub Actions demo-org: 80 of 110 included minutes used, 20 reserved for running work, needs 15 (measured per commit (2 commits, last 30 days)); no paid overage";
+
+    /** Each item fits the included minutes alone (80 used + 15 reserved + 15 needed), not both. */
+    function twoItems(first: { projectId: string; branch?: string }) {
+      const h = harness({
+        config: {
+          ...quota,
+          quota: { ...quota.quota, githubActions: { enforce: true } },
+          ci: { accounts: { "demo-org": { includedMinutes: 110 } } },
+        },
+      });
+      setStrategyMode(h.app.db, "maximize-included-usage", operator, h.now());
+      recordManualReading(
+        h.app.db,
+        h.app.config,
+        { windowId: "five-hour", used: 10 },
+        operator,
+        h.now(),
+      );
+      h.github.ci.usage["demo-org"] = [
+        {
+          date: "2026-06-01",
+          product: "actions",
+          sku: "actions_linux",
+          quantity: 80,
+          unitType: "minutes",
+          grossAmount: 0,
+          discountAmount: 0,
+          netAmount: 0,
+        },
+      ];
+      const a = createItem(h, "First", first.projectId, {
+        taskClass: "light",
+        ...(first.branch ? { branch: first.branch } : {}),
+      });
+      const b = createItem(h, "Second", "cb-demo-docs", { taskClass: "light" });
+      enable(h, 600);
+      const reasons = () =>
+        h.app.orchestrator.view().entries.find((e) => e.item.id === b)?.admission?.reasons;
+      return { h, a, b, reasons };
+    }
+
+    test("a running item's minutes stay reserved, so a second item waits until it finishes", async () => {
+      const { h, a, b, reasons } = twoItems({ projectId: "cb-demo-docs" });
+      expect((await h.app.orchestrator.tick()).launched).toBe(a);
+      expect(reasons()).toEqual([held]);
+      expect((await h.app.orchestrator.tick()).launched).toBeNull();
+
+      const runId = h.app.queue.item(a).currentRunId as string;
+      await h.archon.app.request(`/__mock/runs/${runId}/finish`, { method: "POST", body: "{}" });
+      expect((await h.app.orchestrator.tick()).launched).toBe(b);
+      expect(h.app.queue.item(a).state).toBe("done");
+    });
+
+    test("an item waiting on external CI keeps its minutes reserved", async () => {
+      const { h, a, reasons } = twoItems({
+        projectId: "cb-demo-api",
+        branch: "archon/task-validate-headers",
+      });
+      h.github.checkRuns.set(pullSha(41), [
+        { name: "lint", status: "completed", conclusion: "success" },
+        { name: "e2e", status: "completed", conclusion: "failure" },
+      ]);
+      expect((await h.app.orchestrator.tick()).launched).toBe(a);
+      const run = h.archon.runs.find((r) => r.id === h.app.queue.item(a).currentRunId);
+      if (!run) throw new Error("not launched");
+      run.status = "paused";
+      expect((await h.app.orchestrator.tick()).launched).toBeNull();
+      expect(h.app.queue.item(a).phase).toBe("waiting_external_ci");
+      expect(reasons()).toEqual([held]);
+    });
+  });
+
   test("unconfigured included usage holds autonomous launches and says why; an operator may still start", async () => {
     const h = harness({ config: { quota: { holdUntilConfigured: true } } });
     const id = createItem(h, "Unmetered task", "cb-demo-docs", { taskClass: "light" });
