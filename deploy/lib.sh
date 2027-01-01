@@ -127,17 +127,24 @@ backup_database() {
     say "[dry-run] back up the database to $BACKUP_FILE"
     return 0
   fi
+  # Private to the installing user: the database holds ai_signing_key, which signs AI OAuth codes
+  # and tokens. chmod also narrows a backups/ an earlier version created.
   mkdir -p "$BACKUP_DIR"
-  if is_running; then
-    compose exec -T mission-control amc backup --stdout >"$BACKUP_FILE.partial"
-  else
-    compose run --rm --no-deps -T mission-control amc backup --stdout >"$BACKUP_FILE.partial"
-  fi || {
+  chmod 700 "$BACKUP_DIR"
+  (
+    umask 077
+    if is_running; then
+      compose exec -T mission-control amc backup --stdout >"$BACKUP_FILE.partial"
+    else
+      compose run --rm --no-deps -T mission-control amc backup --stdout >"$BACKUP_FILE.partial"
+    fi
+  ) || {
     rm -f "$BACKUP_FILE.partial"
     die "backup failed; nothing was changed"
   }
   mv "$BACKUP_FILE.partial" "$BACKUP_FILE"
-  printf '%s  %s\n' "$(sha256_file "$BACKUP_FILE")" "$(basename -- "$BACKUP_FILE")" >"$BACKUP_FILE.sha256"
+  sum=$(sha256_file "$BACKUP_FILE")
+  (umask 077 && printf '%s  %s\n' "$sum" "$(basename -- "$BACKUP_FILE")" >"$BACKUP_FILE.sha256")
   say "backup written: $BACKUP_FILE"
 }
 

@@ -94,10 +94,16 @@ printf 'unlisted\n' >"$R/other.tar"
 check $? "an archive missing from SHA256SUMS is refused"
 
 # --- backup, update, rollback ---------------------------------------------------------------
+umask 022
+mkdir -m 755 "$B/backups"
 reset_log
 STUB_RUNNING=1 script backup --label drill >/dev/null
 ls "$B"/backups/amc-1.2.3-test-drill-*.db.sha256 >/dev/null 2>&1
 check $? "backup writes a file and its checksum"
+[ -n "$(find "$B/backups" -maxdepth 0 -perm 700)" ]
+check $? "backup makes an existing backups/ private"
+[ -z "$(find "$B/backups" -type f ! -perm 600)" ]
+check $? "backup files are private under a permissive umask"
 logged "exec -T mission-control amc backup --stdout"
 check $? "backup reads from the running service"
 
@@ -222,6 +228,8 @@ STUB_RUNNING=1 script uninstall --purge-data --yes >/dev/null
 check $? "a confirmed purge takes a final backup first"
 [ "$(find "$B/backups" -type f | wc -l)" -gt "$backups_before" ] && ls "$B"/backups/*final*.db >/dev/null 2>&1
 check $? "backups/ survives every script"
+[ -z "$(find "$B/backups" -type f ! -perm 600)" ]
+check $? "every script writes its backups private"
 [ -f "$B/.env" ] && [ -f "$B/mission-control.config.json" ]
 check $? ".env and the configuration survive uninstall"
 

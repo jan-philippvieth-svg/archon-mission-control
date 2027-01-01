@@ -12,8 +12,10 @@ server use `token` sign-in or an authenticating reverse proxy (`proxy`), and pub
 loopback behind TLS.
 
 **Authentication.** Token mode stores only SHA-256 hashes of sign-in tokens in the configuration
-and only SHA-256 hashes of session tokens in the database. The session cookie is `HttpOnly`,
-`SameSite=Strict`, and `Secure` whenever the browser uses HTTPS — directly, or through a reverse
+and only SHA-256 hashes of session tokens in the database. Rotating a sign-in token ends its
+sessions only with `amc sessions revoke`
+([rotation](enterprise-installation.md#rotating-a-sign-in-token)). The session cookie is
+`HttpOnly`, `SameSite=Strict`, and `Secure` whenever the browser uses HTTPS — directly, or through a reverse
 proxy listed in `server.trustedProxies` that sends `X-Forwarded-Proto: https` — and always once an
 `https` `ai.http.publicUrl` is configured. Over HTTPS it is named `__Host-amc_session`, which binds
 it to the exact origin. `X-Forwarded-Proto` from any other peer is ignored, and forwarded headers
@@ -87,6 +89,17 @@ the optional overlay `compose.host.yaml` (`AMC_HOST_OVERLAY=on`) it reads the ho
 the cgroup tree and Archon's workspaces, all mounted read-only, and Archon's cgroup through
 `health.cgroupPath`. Sharing Archon's or the host's PID namespace stays rejected
 ([deploy-linux](deploy-linux.md#monitoring-archon-and-the-host)).
+
+**Files on the host.** The deploy scripts keep these modes in the installation directory:
+
+| File                          | Mode | Why                                                                                                                                                                                                 |
+| ----------------------------- | ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `.env`                        | 0600 | it may hold the GitHub tokens and Archon's identity value; the installer creates it so and every edit by the scripts keeps it                                                                       |
+| `mission-control.config.json` | 0644 | it holds only SHA-256 hashes of 256-bit random sign-in tokens, and the container's non-root user must read the bind mount whatever user owns the file on the host                                   |
+| `backups/`                    | 0700 | `deploy/backup.sh`, `update.sh` and `uninstall.sh` narrow it on every backup, also one an earlier version created                                                                                   |
+| `backups/*.db`, `*.db.sha256` | 0600 | the database holds `ai_signing_key`, the key that signs AI OAuth codes and tokens; backups written before 0.2.0 keep their mode, so run `chmod 600 backups/*` once after updating from an older one |
+
+The container itself is unchanged by the host overlay: it adds read-only mounts only.
 
 **Supply chain.** Three direct runtime dependencies (hono, zod and the official MCP SDK server
 package, which brings @modelcontextprotocol/core and the OpenTelemetry API), exact versions and a frozen lockfile, a
