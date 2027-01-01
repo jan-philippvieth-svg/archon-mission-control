@@ -130,6 +130,42 @@ describe("store", () => {
     }
   });
 
+  test("migration 9 moves an Actions budget alert from the owner's first project to the owner", () => {
+    const dir = join(import.meta.dir, `../../.amc-tmp/store-${crypto.randomUUID()}`);
+    mkdirSync(dir, { recursive: true });
+    try {
+      const old = new Database(join(dir, DB_FILE), { create: true, strict: true });
+      old.exec(
+        "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+      );
+      for (const m of MIGRATIONS.filter((m) => m.version <= 8)) {
+        old.exec(m.sql);
+        old
+          .query("INSERT INTO schema_version (version, applied_at) VALUES (?, 't')")
+          .run(m.version);
+      }
+      const decision = old.query(
+        `INSERT INTO decisions (id, at, kind, category, project_id, title, why, evidence, status, dedupe_key)
+         VALUES (?, 't', 'operator', ?, 'cb-demo-api', 'synthetic', 'synthetic', '[]', 'open', ?)`,
+      );
+      decision.run(
+        "dec-budget",
+        "ci-budget",
+        "ci-budget:demo-org:2026-06-01T00:00:00.000Z:used-minutes:90",
+      );
+      decision.run("dec-blocked", "ci-blocked", "ci-blocked:demo-org/demo-api:not_started:t");
+      old.close();
+      const db = openDatabase(dir);
+      expect(db.query("SELECT id, project_id, owner FROM decisions ORDER BY id").all()).toEqual([
+        { id: "dec-blocked", project_id: "cb-demo-api", owner: null },
+        { id: "dec-budget", project_id: null, owner: "demo-org" },
+      ]);
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("ai_connections accepts exactly the transports and sign-ins the code knows", () => {
     const sql = MIGRATIONS.find((m) => m.version === 3)?.sql ?? "";
     const allowed = (column: string) =>

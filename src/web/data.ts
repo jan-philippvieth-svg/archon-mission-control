@@ -301,6 +301,18 @@ export class ReadModel {
     return projectId != null && this.projectIds.includes(projectId);
   }
 
+  /**
+   * An owner's usage figures and budget alerts span its repositories, so only a user who sees
+   * every configured project of that owner reads them. GitHub logins are case-insensitive.
+   */
+  seesOwner(owner: string): boolean {
+    const login = owner.toLowerCase();
+    const mine = this.app.config.projects.filter(
+      (p) => p.repo && repoOwner(p.repo).toLowerCase() === login,
+    );
+    return mine.length > 0 ? mine.every((p) => this.canSee(p.codebaseId)) : this.seesEveryProject;
+  }
+
   private staleAfterMs(): number {
     return this.app.config.orchestrator.tickSeconds * 3 * 1000;
   }
@@ -518,17 +530,13 @@ export class ReadModel {
     return repos;
   }
 
-  /**
-   * Usage reports name repositories, so an owner's figures are shown only to a user who sees
-   * every configured project of that owner.
-   */
+  /** Usage reports name repositories, so an owner's figures follow `seesOwner`. */
   ciAccounts(): CiAccount[] {
     const owners = [...new Set(this.ciRepos().map((r) => r.owner))];
     return owners.map((owner) => {
-      const ownerProjects = this.app.config.projects.filter((p) => p.repo?.startsWith(`${owner}/`));
       const limits = this.app.config.ci.accounts[owner] ?? null;
       const period = this.period(owner);
-      if (!ownerProjects.every((p) => this.canSee(p.codebaseId)))
+      if (!this.seesOwner(owner))
         return { owner, hidden: "spans projects in realms you cannot see", period, limits };
       const usage = this.ciSourced<BillingUsageItem[]>(
         ciKeys.usage(owner),
@@ -668,6 +676,7 @@ export class ReadModel {
 
   private decisionVisible(d: Decision): boolean {
     if (d.projectId) return this.canSee(d.projectId);
+    if (d.owner) return this.seesOwner(d.owner);
     if (d.itemId) return this.itemVisible(d.itemId);
     if (d.runId) return this.storedRun(d.runId) !== null;
     return true;
