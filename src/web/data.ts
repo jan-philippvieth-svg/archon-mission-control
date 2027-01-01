@@ -39,6 +39,7 @@ import {
   type RepoGuardRow,
   readGuardState,
   repoGuardRows,
+  UNRECORDED,
 } from "../github/guard.ts";
 import {
   type AncestrySnapshot,
@@ -344,7 +345,9 @@ export class ReadModel {
     );
     const only = <T>(byRepo: Record<string, T>) =>
       Object.fromEntries(Object.entries(byRepo).filter(([repo]) => visible.has(repo)));
-    const errorRepos = state.lastErrorRepos?.filter((repo) => visible.has(repo)) ?? null;
+    const errorRepos = Array.isArray(state.lastErrorRepos)
+      ? state.lastErrorRepos.filter((repo) => visible.has(repo))
+      : state.lastErrorRepos;
     const scoped = {
       ...state,
       lastError:
@@ -874,12 +877,14 @@ export class ReadModel {
   }
 }
 
-/** `mine`: the user's repositories the error concerns; null when it is not tied to repositories. */
-function withheldGuardError(mine: string[] | null): string {
+/** `mine`: the user's repositories the error concerns, as `GuardState.lastErrorRepos`. */
+function withheldGuardError(mine: GuardState["lastErrorRepos"]): string {
   const why = "withheld: it can name repositories in realms you cannot see";
   if (mine === null) return `${why}. It is not attributed to single repositories.`;
+  if (mine === UNRECORDED)
+    return `${why}. It was stored before Mission Control recorded which repositories an error concerns; the next failed run records that.`;
   if (mine.length === 0) return `${why}. It concerns none of your repositories.`;
-  return `${why}. Of your repositories it concerns ${mine.join(", ")}; their rows show the state.`;
+  return `${why}. Of your repositories it concerns ${mine.join(", ")}.`;
 }
 
 export function activeModeLabel(s: OrchestratorState, maxTimeboxHours: number): string {

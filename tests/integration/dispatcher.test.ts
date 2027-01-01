@@ -18,6 +18,7 @@ import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
 import { MANDATE_RULE_LABEL } from "../../src/queue/import-legacy.ts";
 import { setStrategyMode } from "../../src/scheduler/capacity.ts";
 import { type Actor, recentAudit } from "../../src/store/audit.ts";
+import { MIGRATIONS } from "../../src/store/migrations.ts";
 import { type Harness, harness, SYNTHETIC_PROJECTS } from "../fixtures/harness.ts";
 
 const operator: Actor = { name: "ops", kind: "operator" };
@@ -139,6 +140,11 @@ describe("quota reset", () => {
     expect((await h.app.orchestrator.tick()).launched).toBeNull();
     const [held] = open(h, "capacity-exhausted:");
     expect(held?.title).toBe("5-hour window is exhausted; new work waits for its reset");
+    const why = held?.why ?? "";
+    expect(
+      MIGRATIONS.find((m) => m.version === 8)?.sql,
+      "migration 8 writes today's text",
+    ).toContain(why.slice(0, why.indexOf(" Running work")));
 
     for (const hours of [5, 24, 72]) {
       h.advance(hours * 3_600_000);

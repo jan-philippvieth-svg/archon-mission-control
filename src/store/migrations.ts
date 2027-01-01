@@ -328,13 +328,15 @@ ALTER TABLE draft_guard_state ADD COLUMN repo_backoff TEXT NOT NULL DEFAULT '{}'
 `,
   },
   // Decisions without a project are read in every realm; those raised before this version named
-  // the guard's error or the run behind a usage-limit report, so their text is replaced.
+  // the guard's error or the run behind a usage-limit report, so their text is replaced. A guard
+  // error already stored gets guard.ts UNRECORDED: which repositories it concerns is unknown.
   {
     version: 8,
     sql: `
 ALTER TABLE draft_guard_state ADD COLUMN last_error_repos TEXT;
+UPDATE draft_guard_state SET last_error_repos = '"unrecorded"' WHERE last_error IS NOT NULL;
 UPDATE decisions
-SET why = 'Draft guard runs failed without a success in between. Until a run succeeds, pull requests marked ready are not restored to Draft. The Draft guard card on the Operator page shows the error and each repository''s state, limited to the realms of whoever reads it.',
+SET why = 'Draft guard runs failed without a success in between. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff. Operators find the error and each repository''s state on the Draft guard card of the Operator page, limited to their realms.',
   evidence = '[{"label":"Draft guard card","url":"/operator"}]'
 WHERE dedupe_key LIKE 'draft-guard:failing:%';
 UPDATE decisions
