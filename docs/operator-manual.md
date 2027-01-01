@@ -234,7 +234,8 @@ worktree is left exactly as found, and Mission Control never runs `reset`, `clea
   backup directory in the intent, the audit entry and a `recovery` decision, and shows it in the
   result.
 - **Cancel** (Pause running item, Cancel launched runs) tries the backup and always goes ahead;
-  the result, the intent and the audit entry record the directory or `no backup: <reason>`.
+  the intent and the audit entry record the directory or `no backup: <reason>`, and the result
+  says `backed up to <dir>` or `not backed up: <reason>`.
 - A backup that skipped untracked files (cap, symlinks, files gone meanwhile) says how many in the
   result and the decision, and records the count as `backupSkipped` in the intent and audit
   entry; `manifest.json` lists each one with its reason.
