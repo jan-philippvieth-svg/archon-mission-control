@@ -178,8 +178,9 @@ check $? "a failed rollback restores AMC_VERSION and keeps the update record"
 printf "%s" "$err" | grep -q "rollback failed: AMC_VERSION is 2.0.0 again" && ! logged "up -d"
 check $? "a failed rollback says what state it left and starts nothing"
 printf "%s" "$err" | grep -q "only if the error above says \"the database is unchanged\"; then start" &&
-  printf "%s" "$err" | grep -q "Otherwise, before starting it, check in the data volume"
-check $? "a failed rollback says to start only on an unchanged database and to check otherwise"
+  printf "%s" "$err" | grep -q "Otherwise, before starting it, check in the data volume" &&
+  printf "%s" "$err" | grep -q "list the volume with: docker compose run --rm --no-deps mission-control ls -lR /var/lib/archon-mission-control"
+check $? "a failed rollback says to start only on an unchanged database, to check otherwise, and how"
 
 reset_log
 script rollback --yes >/dev/null

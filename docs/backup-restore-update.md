@@ -47,7 +47,9 @@ incomplete and names the `pre-restore/` directory to move back before starting t
 the error does not say "the database is unchanged" (the restore was killed, Docker failed, or an
 older image without this check ran it), check in the data volume that `mission-control.db` exists
 and move back every file in a `pre-restore/<time>/` directory the attempt created before you start
-the service. A restore onto an empty data volume keeps nothing and prints `database restored`.
+the service; this lists the volume:
+`docker compose run --rm --no-deps mission-control ls -lR /var/lib/archon-mission-control`.
+A restore onto an empty data volume keeps nothing and prints `database restored`.
 
 Restored state keeps its recorded mode; check the Operator view and set it to "disabled" first if
 you are unsure. Pending action intents are reconciled against Archon on the first tick and never
