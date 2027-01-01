@@ -64,14 +64,15 @@ metrics). CI captures every view at 1920×1080 and 390×844 as the `screenshots`
 
 Mission Control runs in Docker next to an Archon that already runs, or with Bun on the Archon host
 ([local install](docs/install-local.md)). The `deploy/` scripts call `docker`: run them as a user
-in the `docker` group (or with a `docker` wrapper that runs `sudo docker`).
+in the `docker` group, or through a `docker` wrapper around `sudo docker`
+([docker that needs sudo](docs/deploy-linux.md#docker-that-needs-sudo)).
 
 - **From a release bundle** (`archon-mission-control-0.2.0.tar.gz`, the image archive and
   `SHA256SUMS`): verify the checksums, unpack, and run
-  `./deploy/install.sh --image-archive ../archon-mission-control-0.2.0-image.tar`. The
+  `./deploy/install.sh --image-archive ../archon-mission-control-0.2.0-image.tar --no-start`. The
   [Quickstart](docs/quickstart.md) walks through it.
-- **From a source checkout**: `git clone` this repository and run `./deploy/install.sh --build`
-  ([Linux server deployment](docs/deploy-linux.md)).
+- **From a source checkout**: `git clone` this repository and run
+  `./deploy/install.sh --build --no-start` ([Linux server deployment](docs/deploy-linux.md)).
 
 Then set the Archon URL and a read-only GitHub token in `.env`, start it with `docker compose up -d`,
 sign in with the printed operator token at `http://127.0.0.1:4310`, and run
