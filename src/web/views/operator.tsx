@@ -3,7 +3,7 @@ import { REQUIRED_OPERATIONS } from "../../archon/compat.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import { readState } from "../../orchestrator/state.ts";
 import { atLeast } from "../auth.ts";
-import { autonomySummary } from "../data.ts";
+import { activeModeLabel, autonomySummary } from "../data.ts";
 import { archonRunUrl } from "./dashboard.tsx";
 import {
   archonBlockers,
@@ -44,6 +44,11 @@ function ModeForms(props: { ctx: PageContext }) {
         )}
       </p>
       {summary.pausedBy && <p class="muted">Paused: {summary.pausedBy}</p>}
+      {s.emergencyStop && s.mode !== "disabled" && (
+        <p class="muted">
+          Mode once the stop is cleared: {activeModeLabel(s, config.autonomy.maxTimeboxHours)}
+        </p>
+      )}
       {s.mode !== "disabled" && (
         <Form ctx={ctx} action="/actions/mode" class="inline">
           <input type="hidden" name="mode" value="disabled" />
