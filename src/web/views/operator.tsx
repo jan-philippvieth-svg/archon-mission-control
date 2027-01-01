@@ -166,13 +166,22 @@ function StopForms(props: { ctx: PageContext }) {
 
 function DraftGuardStatus(props: { ctx: PageContext }) {
   const { status, state } = props.ctx.model.draftGuard();
+  if (status === "off")
+    return (
+      <p>
+        <Pill text="off" tone="cancelled" /> The Draft guard reads and writes nothing: there is no
+        GitHub token, or both <code>actions.enforceDraft</code> and{" "}
+        <code>actions.rewriteClosingKeywords</code> are off.
+      </p>
+    );
+  const failing = state.consecutiveFailures > 0;
   const observed = Object.entries(state.lastObserved);
   return (
     <>
       <p>
         <Pill
-          text={status}
-          tone={status === "active" ? "active" : status === "off" ? "cancelled" : "paused"}
+          text={failing ? `${status}, failing` : status}
+          tone={failing ? "failed" : status === "active" ? "active" : "paused"}
         />
       </p>
       <ul class="list">
@@ -197,8 +206,14 @@ function DraftGuardStatus(props: { ctx: PageContext }) {
         <ul class="list">
           {observed.map(([repo, o]) => (
             <li>
-              {repo}: {o.governedNotDraft} governed pull request(s) not Draft at{" "}
-              <When at={o.readAt} />
+              {repo}: {o.governedNotDraft} governed pull request(s) not Draft
+              {o.ambiguousNotDraft > 0 && (
+                <>
+                  , {o.ambiguousNotDraft} with ambiguous provenance (see{" "}
+                  <a href="/decisions">Decisions</a>)
+                </>
+              )}{" "}
+              at <When at={o.readAt} />
             </li>
           ))}
         </ul>
