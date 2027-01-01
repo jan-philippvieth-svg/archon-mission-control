@@ -82,7 +82,8 @@ such an entry: it stays unverified until the pull request's head moves or it clo
 the CI monitor lists it with the reason `unrecognised` and keeps that reason's `ci-blocked`
 decision open, although there is no cause to fix; its replay step has no rerun command and
 nothing to confirm, and links the pull request. The decision closes once the entry is superseded and no other unrecognised entry
-of that repository remains. An entry listed in two files is recorded once. An abbreviated SHA
+of that repository remains. An entry listed in two files, or one head listed under two pull
+requests, is recorded once, with a warning. An abbreviated SHA
 cannot be matched against GitHub, so it becomes an open operator decision instead; resolve it
 once CI ran on that head.
 
