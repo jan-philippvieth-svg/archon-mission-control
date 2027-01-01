@@ -43,6 +43,7 @@ import {
 } from "../orchestrator/state.ts";
 import { createCommandSchema, type QueueCommand, queueCommandSchema } from "../queue/queue.ts";
 import { QuotaError, recordManualReading, setStrategyMode } from "../scheduler/capacity.ts";
+import { texts } from "../scheduler/reason.ts";
 import { type AuditEntry, audit, recentAudit } from "../store/audit.ts";
 import { json } from "../store/db.ts";
 import {
@@ -507,7 +508,7 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
         pinned: e.item.pinned,
         paused: e.item.paused,
         priority: e.priority,
-        waiting: e.admission?.reasons ?? e.blockers,
+        waiting: texts(e.admission?.reasons ?? e.blockers),
       })),
       active: view.active.map((e) => ({
         id: e.item.id,

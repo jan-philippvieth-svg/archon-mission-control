@@ -31,6 +31,7 @@ import {
   refreshOfficialReadings,
   type WindowState,
 } from "../scheduler/capacity.ts";
+import { reason, redact, texts } from "../scheduler/reason.ts";
 import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
@@ -337,7 +338,9 @@ export class Orchestrator {
         const spent = this.itemCost(e.item.id);
         if (spent >= maxCost && e.admission) {
           e.admission.startable = false;
-          e.admission.reasons.push(`item cost budget used ($${spent.toFixed(2)} of $${maxCost})`);
+          e.admission.reasons.push(
+            reason(`item cost budget used ($${spent.toFixed(2)} of $${maxCost})`),
+          );
           if (e.isNext) e.isNext = false;
         }
       }
@@ -2194,7 +2197,10 @@ export class Orchestrator {
         if (!entry) throw new ActionError("item is not queued");
         if (this.launching.has(entry.item.id))
           throw new ActionError("a launch of this item is already in progress");
-        const reasons = operatorStartReasons(entry);
+        // Read by everyone who sees the item, so work of other projects stays unnamed.
+        const reasons = texts(
+          redact(operatorStartReasons(entry), (p) => p === entry.item.projectId),
+        );
         const overridable = strategyOverridable(entry);
         if (reasons.length > 0 && !(overridable && action.overrideStrategy))
           throw new ActionError(

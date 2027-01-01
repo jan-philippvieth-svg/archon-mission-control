@@ -90,7 +90,7 @@ describe("slot caps", () => {
       config,
     );
     expect(r.next).toBeNull();
-    expect(r.decisions[0]?.reasons).toContain("medium slots full (2/2)");
+    expect(r.decisions[0]?.reasons.map((r) => r.text)).toContain("medium slots full (2/2)");
   });
 
   test("one heavy task excludes medium tasks but admits light background work", () => {
@@ -101,7 +101,9 @@ describe("slot caps", () => {
       [],
       config,
     );
-    expect(r.decisions[0]?.reasons).toContain("a heavy task is running; medium tasks wait");
+    expect(r.decisions[0]?.reasons.map((r) => r.text)).toContain(
+      "a heavy task is running; medium tasks wait",
+    );
     expect(r.next).toBe("l");
   });
 
@@ -113,7 +115,7 @@ describe("slot caps", () => {
       [],
       config,
     );
-    expect(r.decisions[0]?.reasons[0]).toContain("a heavy task waits");
+    expect(r.decisions[0]?.reasons[0]?.text).toContain("a heavy task waits");
   });
 
   test("work waiting on external CI only holds a light slot", () => {
@@ -146,7 +148,7 @@ describe("measured capacity", () => {
     );
     const r = admit([candidate(item("l", { taskClass: "light" }))], [], low, [], config);
     expect(r.next).toBeNull();
-    expect(r.decisions[0]?.reasons.join()).toContain("PID headroom");
+    expect(r.decisions[0]?.reasons.map((r) => r.text).join()).toContain("PID headroom");
   });
 
   test("too many zombies refuse starts", () => {
@@ -164,7 +166,9 @@ describe("measured capacity", () => {
       config.health,
     );
     expect(
-      admit([candidate(item("a"))], [], zombies, [], config).decisions[0]?.reasons.join(),
+      admit([candidate(item("a"))], [], zombies, [], config)
+        .decisions[0]?.reasons.map((r) => r.text)
+        .join(),
     ).toContain("zombie");
   });
 
@@ -189,16 +193,16 @@ describe("measured capacity", () => {
       [],
       config,
     );
-    expect(r.decisions[0]?.reasons[0]).toContain(
+    expect(r.decisions[0]?.reasons[0]?.text).toContain(
       "memory: 2384 MiB available, 1024 MiB reserved, needs 1536 MiB",
     );
     expect(r.next).toBe("l");
   });
 
   test("no measurement means no start", () => {
-    expect(admit([candidate(item("a"))], [], null, [], config).decisions[0]?.reasons).toEqual([
-      "no host measurement yet",
-    ]);
+    expect(
+      admit([candidate(item("a"))], [], null, [], config).decisions[0]?.reasons.map((r) => r.text),
+    ).toEqual(["no host measurement yet"]);
   });
 
   test("an aged item blocked by capacity reserves it against lower-priority backfill", () => {
@@ -210,7 +214,7 @@ describe("measured capacity", () => {
       config,
     );
     expect(r.next).toBeNull();
-    expect(r.decisions[1]?.reasons[0]).toContain("capacity reserved for old-medium");
+    expect(r.decisions[1]?.reasons[0]?.text).toContain("capacity reserved for old-medium");
   });
 });
 
@@ -424,7 +428,7 @@ describe("quota strategy", () => {
     expect(r.next).toBe("l");
     const m = r.decisions.find((d) => d.itemId === "m");
     expect(m?.startable).toBe(false);
-    expect(m?.reasons.join()).toContain(
+    expect(m?.reasons.map((r) => r.text).join()).toContain(
       `strategy (maximize-included-usage): prefers l, which can finish before the reset at ${minutes(30)}`,
     );
     expect(verdict(r, "m")?.until).toBe(minutes(30));
@@ -440,7 +444,11 @@ describe("quota strategy", () => {
       ctx("maximize-included-usage", [win({ usedPercent: 86 })]),
     );
     expect(verdict(r, "m")?.verdict).toBe("downsize");
-    expect(verdict(r, "m")?.reasons.join()).toContain("near exhaustion");
+    expect(
+      verdict(r, "m")
+        ?.reasons.map((r) => r.text)
+        .join(),
+    ).toContain("near exhaustion");
     expect(verdict(r, "l")?.verdict).toBe("start");
     expect(r.next).toBe("l");
   });
@@ -526,7 +534,11 @@ describe("quota strategy", () => {
     expect(verdict(r, "m")).toMatchObject({
       verdict: "wait",
       limit: "5-hour window reset unknown",
-      reasons: [expect.stringContaining("until a reading with a reset time arrives")],
+      reasons: [
+        expect.objectContaining({
+          text: expect.stringContaining("until a reading with a reset time arrives"),
+        }),
+      ],
     });
     expect(r.next).toBe("l");
   });
@@ -548,7 +560,11 @@ describe("quota strategy", () => {
     );
     expect(verdict(r, "m")).toMatchObject({
       verdict: "downsize",
-      reasons: [expect.stringContaining("only light items start in conservative mode")],
+      reasons: [
+        expect.objectContaining({
+          text: expect.stringContaining("only light items start in conservative mode"),
+        }),
+      ],
       limit: "conservative mode",
     });
   });
@@ -589,7 +605,11 @@ describe("quota strategy", () => {
       ctx("maximize-included-usage", w),
     );
     expect(r.next).toBeNull();
-    expect(verdict(r, "m")?.reasons.join()).toContain("8% reserved for running work");
+    expect(
+      verdict(r, "m")
+        ?.reasons.map((r) => r.text)
+        .join(),
+    ).toContain("8% reserved for running work");
   });
 
   test("security, operator and host refusals stand whatever the strategy says", () => {
@@ -610,7 +630,7 @@ describe("quota strategy", () => {
     const host = admit([light()], [], crowded, [], qconfig, ample);
     const stop = admit([light()], [], healthy, ["emergency stop: drill"], qconfig, ample);
     const paused = admit(
-      [{ ...light(), blockers: ["paused by operator"] }],
+      [{ ...light(), blockers: [{ text: "paused by operator", restricted: null }] }],
       [],
       healthy,
       [],
@@ -623,7 +643,7 @@ describe("quota strategy", () => {
       [paused, "paused by operator"],
     ] as const) {
       expect(r.next).toBeNull();
-      expect(r.decisions[0]?.reasons.some((x) => x.startsWith(reason))).toBe(true);
+      expect(r.decisions[0]?.reasons.some((x) => x.text.startsWith(reason))).toBe(true);
       expect(r.decisions[0]?.strategy?.verdict).toBe("start");
     }
   });
@@ -658,7 +678,11 @@ describe("quota strategy", () => {
       until: period.end,
       limit: "GitHub Actions minutes (demo-org)",
     });
-    expect(verdict(run(true), "m")?.reasons.join()).toContain("no paid overage");
+    expect(
+      verdict(run(true), "m")
+        ?.reasons.map((r) => r.text)
+        .join(),
+    ).toContain("no paid overage");
     expect(run(false).next).toBe("m");
   });
 
@@ -668,7 +692,9 @@ describe("quota strategy", () => {
       resources: { classes: { ...classes, medium: { ...classes.medium, pids: 7000 } } },
     });
     const r = admit([qcandidate(item("m"), cfg)], [], healthy, [], cfg);
-    expect(r.decisions[0]?.reasons).toContain("PIDs: headroom 7892, required 1639, needs 7000");
+    expect(r.decisions[0]?.reasons.map((r) => r.text)).toContain(
+      "PIDs: headroom 7892, required 1639, needs 7000",
+    );
     expect(admit([medium()], [], healthy, [], config).decisions[0]?.reasons).toEqual([]);
   });
 
@@ -721,7 +747,9 @@ describe("quota strategy", () => {
         paid: true,
         limit: "GitHub Actions minutes (demo-org)",
         reasons: [
-          "GitHub Actions demo-org: 86 of 100 included minutes used, 0 reserved for running work, needs 15 (measured per commit (4 commits, last 30 days)); no paid overage",
+          expect.objectContaining({
+            text: "GitHub Actions demo-org: 86 of 100 included minutes used, 0 reserved for running work, needs 15 (measured per commit (4 commits, last 30 days)); no paid overage",
+          }),
         ],
       });
     });
@@ -734,7 +762,11 @@ describe("quota strategy", () => {
       const inFlight = running("m1", "medium", { projectId: "p1" });
       expect(judged(second, 71, { running: [inFlight] })).toMatchObject({
         verdict: "wait",
-        reasons: [expect.stringContaining("71 of 100 included minutes used, 15 reserved")],
+        reasons: [
+          expect.objectContaining({
+            text: expect.stringContaining("71 of 100 included minutes used, 15 reserved"),
+          }),
+        ],
       });
       const waitingOnCi = running("m1", "medium", {
         projectId: "p1",
@@ -752,7 +784,9 @@ describe("quota strategy", () => {
         until: null,
         limit: "GitHub Actions minutes (demo-org): larger runners",
         reasons: [
-          "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage; the hold lifts once none of its CI runs in the last 30 days used larger runners",
+          expect.objectContaining({
+            text: "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage; the hold lifts once none of its CI runs in the last 30 days used larger runners",
+          }),
         ],
       });
     });
@@ -762,7 +796,11 @@ describe("quota strategy", () => {
         verdict: "wait",
         until: null,
         paid: true,
-        reasons: [expect.stringContaining("GitHub Actions usage for demo-org is unknown")],
+        reasons: [
+          expect.objectContaining({
+            text: expect.stringContaining("GitHub Actions usage for demo-org is unknown"),
+          }),
+        ],
       });
     });
 
@@ -782,13 +820,17 @@ describe("quota strategy", () => {
       expect(run(88)).toMatchObject({
         verdict: "downsize",
         until: null,
-        reasons: [expect.stringContaining("it would fit as a light item")],
+        reasons: [
+          expect.objectContaining({
+            text: expect.stringContaining("it would fit as a light item"),
+          }),
+        ],
       });
       expect(run(94)).toMatchObject({
         verdict: "wait",
         until: minutes(240),
         limit: "5-hour window remaining",
-        reasons: [expect.stringContaining("keeps a 5% reserve")],
+        reasons: [expect.objectContaining({ text: expect.stringContaining("keeps a 5% reserve") })],
       });
     });
 
@@ -798,7 +840,11 @@ describe("quota strategy", () => {
       expect(judged(c, 76, { mode: "conservative" })).toMatchObject({
         verdict: "wait",
         paid: false,
-        reasons: [expect.stringContaining("keeps a 20% reserve; no paid overage")],
+        reasons: [
+          expect.objectContaining({
+            text: expect.stringContaining("keeps a 20% reserve; no paid overage"),
+          }),
+        ],
       });
       expect(judged(c, 96, { mode: "conservative" })?.paid).toBe(true);
     });

@@ -11,6 +11,7 @@ import {
 import type { Candidate, RunningWork } from "./admission.ts";
 import type { ActionsState, WindowState } from "./capacity.ts";
 import { CI_HISTORY_DAYS, type Estimate, type Figure } from "./estimate.ts";
+import type { Reason } from "./reason.ts";
 
 export interface StrategyContext {
   mode: StrategyMode;
@@ -27,7 +28,7 @@ export const verdicts = ["start", "wait", "downsize"] as const;
 export interface StrategyVerdict {
   /** `downsize` is advice: the item is held, and only an operator changes its class. */
   verdict: (typeof verdicts)[number];
-  reasons: string[];
+  reasons: Reason[];
   /** The limit holding the item, when one does. */
   limit: string | null;
   /** When the hold is expected to lift; null when nothing known lifts it by itself. */
@@ -101,6 +102,7 @@ const pct = (v: number) => `${Math.round(v * 10) / 10}%`;
 interface Outcome {
   verdict: "wait" | "downsize";
   reason: string;
+  restricted?: Reason["restricted"];
   limit: string;
   until: string | null;
   paid?: boolean;
@@ -219,6 +221,9 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
   const need = c.estimate.ciMinutes;
   if (!state || state.includedMinutes === null || !need) return null;
   const limit = `GitHub Actions minutes (${state.owner})`;
+  // The owner's figures span its projects, so only a reader who sees all of them reads them.
+  const projects = [...ctx.owners].flatMap(([id, o]) => (o === state.owner ? [id] : []));
+  const needs = `needs ${need.value} min (${need.basis}); no paid overage`;
   if (c.estimate.ciLargerRunners)
     return {
       verdict: "wait",
@@ -233,7 +238,11 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
       ? null
       : {
           verdict: "wait",
-          reason: `GitHub Actions usage for ${state.owner} is unknown this period: ${state.usageGap ?? "GitHub's report gives no minutes"}; needs ${need.value} min (${need.basis}); no paid overage`,
+          reason: `GitHub Actions usage for ${state.owner} is unknown this period: ${state.usageGap ?? "GitHub's report gives no minutes"}; ${needs}`,
+          restricted: {
+            projects,
+            redacted: `GitHub Actions usage for ${state.owner} is unknown this period; ${needs}`,
+          },
           limit,
           until: null,
           paid: true,
@@ -246,6 +255,10 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
   return {
     verdict: "wait",
     reason: `GitHub Actions ${state.owner}: ${reported} of ${state.includedMinutes} included minutes used, ${reserved} reserved for running work, needs ${need.value} (${need.basis})${margin ? ", keeps a 20% reserve" : ""}; no paid overage`,
+    restricted: {
+      projects,
+      redacted: `GitHub Actions ${state.owner}: included minutes would run out (its figures span projects you cannot see); ${needs}`,
+    },
     limit,
     until: state.period.end,
     paid: reported + reserved + need.value > state.includedMinutes,
@@ -266,7 +279,10 @@ export function judge(c: Candidate, running: RunningWork[], ctx: StrategyContext
   const until = known.length === binding.length ? new Date(Math.max(...known)).toISOString() : null;
   return {
     verdict: waits.length > 0 ? "wait" : "downsize",
-    reasons: [...new Set(outcomes.map((o) => o.reason))],
+    reasons: [...new Map(outcomes.map((o) => [o.reason, o])).values()].map((o) => ({
+      text: o.reason,
+      restricted: o.restricted ?? null,
+    })),
     limit: [...new Set(binding.map((o) => o.limit))].join(", "),
     until,
     paid: outcomes.some((o) => o.paid),

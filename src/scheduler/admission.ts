@@ -3,6 +3,7 @@ import type { HealthAssessment } from "../health/monitor.ts";
 import type { Phase, WorkItem } from "../queue/queue.ts";
 import { conflicts } from "./conflicts.ts";
 import type { Estimate } from "./estimate.ts";
+import { prefixed, type Reason, reason, restricted } from "./reason.ts";
 import {
   judge,
   minutesToNearestReset,
@@ -24,7 +25,7 @@ export interface Candidate {
   item: WorkItem;
   estimate: Estimate;
   /** Queue-level reasons (paused, deferred, dependencies) computed before admission. */
-  blockers: string[];
+  blockers: Reason[];
   agingMaxed: boolean;
 }
 
@@ -38,7 +39,7 @@ export interface AdmissionResult {
   decisions: Array<{
     itemId: string;
     startable: boolean;
-    reasons: string[];
+    reasons: Reason[];
     /** Null when no quota is configured, so the strategy did not judge. */
     strategy: StrategyVerdict | null;
   }>;
@@ -136,25 +137,37 @@ export function admit(
   let next: string | null = null;
   let reservedFor: Candidate | null = null;
   for (const c of candidates) {
-    const reasons = [...globalBlockers, ...c.blockers];
+    const reasons = [...globalBlockers.map(reason), ...c.blockers];
     for (const r of running) {
       if (!r.item) continue;
-      const found = conflicts(c.item, r.item);
-      if (found.length > 0) reasons.push(`conflicts with running ${r.label}: ${found.join(", ")}`);
+      const found = conflicts(c.item, r.item).join(", ");
+      if (found)
+        reasons.push(
+          restricted(
+            `conflicts with running ${r.label}: ${found}`,
+            [r.item.projectId],
+            `conflicts with running work you cannot see: ${found}`,
+          ),
+        );
     }
     const capacity = [
       ...slotReasons(c.estimate.taskClass, slots),
       ...resourceReasons(c.estimate, health, config),
     ];
-    reasons.push(...capacity);
+    reasons.push(...capacity.map(reason));
     if (reasons.length === 0 && reservedFor) {
+      const why = "which has waited longest at higher priority";
       reasons.push(
-        `capacity reserved for ${reservedFor.item.id}, which has waited longest at higher priority`,
+        restricted(
+          `capacity reserved for ${reservedFor.item.id}, ${why}`,
+          [reservedFor.item.projectId],
+          `capacity reserved for an item you cannot see, ${why}`,
+        ),
       );
     }
     const verdict = strategy ? judge(c, running, strategy) : null;
     for (const r of verdict?.reasons ?? [])
-      reasons.push(`${STRATEGY_PREFIX}${strategy?.mode}): ${r}`);
+      reasons.push(prefixed(`${STRATEGY_PREFIX}${strategy?.mode}): `, r));
     const startable = reasons.length === 0;
     if (startable && next === null) next = c.item.id;
     if (
@@ -183,23 +196,29 @@ function preferCompletable(
   strategy: StrategyContext,
 ): string | null {
   const left = minutesToNearestReset(strategy);
-  const runtime = (id: string) =>
-    candidates.find((c) => c.item.id === id)?.estimate.runtimeMin.value ?? 0;
+  const candidate = (id: string) => candidates.find((c) => c.item.id === id);
+  const runtime = (id: string) => candidate(id)?.estimate.runtimeMin.value ?? 0;
   if (next === null || left === null || runtime(next) <= left) return next;
   const from = decisions.findIndex((d) => d.itemId === next);
   const better = decisions.slice(from + 1).find((d) => d.startable && runtime(d.itemId) <= left);
+  const preferred = better && candidate(better.itemId);
   const skipped = decisions[from];
-  if (!better || !skipped) return next;
+  if (!preferred || !skipped) return next;
   const resetAt = new Date(strategy.now + left * 60_000).toISOString();
-  const reason = `prefers ${better.itemId}, which can finish before the reset at ${resetAt}`;
+  const why = `which can finish before the reset at ${resetAt}`;
+  const prefers = restricted(
+    `prefers ${preferred.item.id}, ${why}`,
+    [preferred.item.projectId],
+    `prefers an item you cannot see, ${why}`,
+  );
   skipped.startable = false;
-  skipped.reasons.push(`${STRATEGY_PREFIX}${strategy.mode}): ${reason}`);
+  skipped.reasons.push(prefixed(`${STRATEGY_PREFIX}${strategy.mode}): `, prefers));
   skipped.strategy = {
     verdict: "wait",
-    reasons: [...(skipped.strategy?.reasons ?? []), reason],
+    reasons: [...(skipped.strategy?.reasons ?? []), prefers],
     limit: "nearest reset",
     until: resetAt,
     paid: false,
   };
-  return better.itemId;
+  return preferred.item.id;
 }

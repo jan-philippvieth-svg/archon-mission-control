@@ -554,7 +554,7 @@ describe("GitHub rate limit", () => {
       `GitHub rate limit: Mission Control sends no GitHub request until ${until}`,
     );
     const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
-    expect(entry?.admission?.reasons).toContain(
+    expect(entry?.admission?.reasons.map((r) => r.text)).toContain(
       `GitHub API budget: rate-limit hold until ${until}`,
     );
     expect(h.app.queue.item(id).state).toBe("queued");
@@ -572,7 +572,7 @@ describe("GitHub rate limit", () => {
     h.github.rateLimit.remaining = 120;
     expect((await h.app.orchestrator.tick()).launched).toBeNull();
     const entry = h.app.orchestrator.view().entries.find((e) => e.item.id === id);
-    expect(entry?.admission?.reasons.join()).toContain(
+    expect(entry?.admission?.reasons.map((r) => r.text).join()).toContain(
       "GitHub API budget low: 120 of 5000 core requests left",
     );
     h.github.rateLimit.remaining = 4000;

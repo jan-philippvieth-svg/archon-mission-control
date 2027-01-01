@@ -52,7 +52,7 @@ import type { HealthAssessment } from "../health/monitor.ts";
 import { computeMetrics, costTrend } from "../metrics/metrics.ts";
 import { type Decision, listDecisions } from "../orchestrator/decisions.ts";
 import { type Intent, intents } from "../orchestrator/intents.ts";
-import type { QueueView } from "../orchestrator/planner.ts";
+import type { QueueEntry, QueueView } from "../orchestrator/planner.ts";
 import type { PullWithChecks } from "../orchestrator/poller.ts";
 import {
   type Classification,
@@ -87,6 +87,7 @@ import {
   type WindowState,
 } from "../scheduler/capacity.ts";
 import type { Figure } from "../scheduler/estimate.ts";
+import { type Reason, redact, texts } from "../scheduler/reason.ts";
 import {
   aiDemand,
   inFlightReserve,
@@ -198,6 +199,9 @@ export interface CapacityItem {
 
 /** Stands in for the id of a run the user may not see. */
 export const HIDDEN_RUN = "hidden";
+
+/** Stands in for the id of an item the user may not see. */
+const HIDDEN_ITEM = "an item you cannot see";
 
 /** One entry of the recovery log: an audited `recovery.<action>` entry, as the Recovery page shows it. */
 export interface RecoveryLogEntry {
@@ -599,7 +603,7 @@ export class ReadModel {
       host: this.app.health(),
       forecast,
       items: view.entries.map((e) => {
-        const reasons = e.admission?.reasons ?? [];
+        const reasons = texts(e.admission?.reasons ?? []);
         const held = e.admission?.strategy?.verdict ?? "start";
         const onlyStrategy = reasons.every((r) => r.startsWith(STRATEGY_PREFIX));
         return {
@@ -690,6 +694,17 @@ export class ReadModel {
     }
   }
 
+  /** A queue command's dependency or neighbour may be an item of another realm. */
+  private readableQueueCommand(cmd: Record<string, unknown>): Record<string, unknown> {
+    const readable = (id: unknown) =>
+      typeof id === "string" && !this.itemVisible(id) ? HIDDEN_ITEM : id;
+    const out = { ...cmd };
+    for (const key of ["dependsOn", "beforeItemId"])
+      if (key in out)
+        out[key] = Array.isArray(out[key]) ? out[key].map(readable) : readable(out[key]);
+    return out;
+  }
+
   decisions(filter: Parameters<typeof listDecisions>[1] = {}): Decision[] {
     return listDecisions(this.app.db, filter).filter((d) => this.decisionVisible(d));
   }
@@ -738,7 +753,7 @@ export class ReadModel {
         ...(autonomy.active ? [] : [autonomy.reason]),
         ...(!entry || entry.admission?.startable
           ? []
-          : (entry.admission?.reasons ?? entry.blockers)),
+          : texts(entry.admission?.reasons ?? entry.blockers)),
       ]),
     ];
     const backups = itemIntents
@@ -754,7 +769,7 @@ export class ReadModel {
     const entries: TraceEntry[] = [];
     // Newest-first reads are reversed so that entries recorded at the same instant keep their order.
     for (const e of this.app.queue.history(item.id, 1000).reverse()) {
-      const payload = json<Record<string, unknown>>(e.payload, {});
+      const payload = this.readableQueueCommand(json<Record<string, unknown>>(e.payload, {}));
       entries.push({
         at: e.at,
         kind: "queue",
@@ -844,13 +859,27 @@ export class ReadModel {
     };
   }
 
+  /** Reasons and dependencies name other work only when the user may see it. */
   queueView(): QueueView {
     const view = this.app.orchestrator.view();
     const visible = (projectId: string) => this.canSee(projectId);
+    const readable = (reasons: Reason[]) => redact(reasons, visible);
+    const readableVerdict = (v: StrategyVerdict | null) =>
+      v && { ...v, reasons: readable(v.reasons) };
+    const readableEntry = (e: QueueEntry): QueueEntry => ({
+      ...e,
+      item: { ...e.item, dependsOn: e.item.dependsOn.filter((d) => this.itemVisible(d)) },
+      blockers: readable(e.blockers),
+      admission: e.admission && {
+        ...e.admission,
+        reasons: readable(e.admission.reasons),
+        strategy: readableVerdict(e.admission.strategy),
+      },
+    });
     return {
       ...view,
-      entries: view.entries.filter((e) => visible(e.item.projectId)),
-      active: view.active.filter((e) => visible(e.item.projectId)),
+      entries: view.entries.filter((e) => visible(e.item.projectId)).map(readableEntry),
+      active: view.active.filter((e) => visible(e.item.projectId)).map(readableEntry),
       // Hidden work still occupies slots, so it stays in the list without its details.
       running: view.running.map((w) =>
         (w.item ? visible(w.item.projectId) : this.storedRun(w.id) !== null)
@@ -859,7 +888,13 @@ export class ReadModel {
       ),
       admission: {
         ...view.admission,
-        decisions: view.admission.decisions.filter((d) => this.itemVisible(d.itemId)),
+        decisions: view.admission.decisions
+          .filter((d) => this.itemVisible(d.itemId))
+          .map((d) => ({
+            ...d,
+            reasons: readable(d.reasons),
+            strategy: readableVerdict(d.strategy),
+          })),
         next:
           view.admission.next && this.itemVisible(view.admission.next) ? view.admission.next : null,
       },
