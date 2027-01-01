@@ -41,9 +41,13 @@ written by a newer schema ("restore with the image that wrote it"). It copies th
 the database, syncs the copy and checks it against the backup's SHA-256 and SQLite's integrity
 check; only then does it move the replaced database into `pre-restore/<time>/` inside the volume —
 it never deletes it — and rename the copy into place. A restore that fails removes the copy and
-leaves the database as it was, and the service is not started; the error says so. Should moving
-the replaced files back fail too, the error says the database is incomplete and names the
-`pre-restore/` directory to move back before starting the service.
+leaves the database as it was, and the service is not started; the error says "the database is
+unchanged". Should moving the replaced files back fail too, the error says the database is
+incomplete and names the `pre-restore/` directory to move back before starting the service. When
+the error does not say "the database is unchanged" (the restore was killed, Docker failed, or an
+older image without this check ran it), check in the data volume that `mission-control.db` exists
+and move back every file in a `pre-restore/<time>/` directory the attempt created before you start
+the service. A restore onto an empty data volume keeps nothing and prints `database restored`.
 
 Restored state keeps its recorded mode; check the Operator view and set it to "disabled" first if
 you are unsure. Pending action intents are reconciled against Archon on the first tick and never
@@ -87,8 +91,10 @@ Returns to the previous image tag **and** the pre-update backup recorded by the 
 nothing written by the newer version stays behind (migrations only run forward). The replaced
 database is kept under `pre-restore/`. Without `--yes` it says what it would do and exits with an
 error; `--dry-run` previews without one. If the restore fails, `AMC_VERSION` is set back, the
-database is unchanged (see [Restore](#restore)), the service is not started and the update record
-is kept, so the rollback can be retried.
+service is not started and the update record is kept, so the rollback can be retried. The restore
+runs with the previous version's image, which, for 0.1.0, does not yet restore through a verified
+copy: start the service only when the error says "the database is unchanged", otherwise check the
+database first as described under [Restore](#restore).
 
 ## Updating an installation built from a source checkout
 

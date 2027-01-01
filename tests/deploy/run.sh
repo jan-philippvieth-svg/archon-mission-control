@@ -177,9 +177,9 @@ grep -q "^AMC_VERSION=2.0.0$" "$B/.env" && [ -f "$B/.amc-state/previous-version"
 check $? "a failed rollback restores AMC_VERSION and keeps the update record"
 printf "%s" "$err" | grep -q "rollback failed: AMC_VERSION is 2.0.0 again" && ! logged "up -d"
 check $? "a failed rollback says what state it left and starts nothing"
-printf "%s" "$err" | grep -q "so it is unchanged unless the error above says it is incomplete" &&
-  ! printf "%s" "$err" | grep -q "pre-restore"
-check $? "a failed rollback says the database is unchanged, not that it was replaced"
+printf "%s" "$err" | grep -q "only if the error above says \"the database is unchanged\"; then start" &&
+  printf "%s" "$err" | grep -q "Otherwise, before starting it, check in the data volume"
+check $? "a failed rollback says to start only on an unchanged database and to check otherwise"
 
 reset_log
 script rollback --yes >/dev/null
@@ -216,9 +216,9 @@ check $? "restore --dry-run changes nothing"
 reset_log
 ! err=$(STUB_RESTORE_FAIL=1 script restore "$backup" --yes 2>&1 >/dev/null)
 check $? "a failed restore exits with an error"
-printf "%s" "$err" | grep -q "failed and the service is not started; amc restore replaces the database only with a complete, verified copy" &&
+printf "%s" "$err" | grep -q "failed and the service is not started; the database is known to be as it was only if" &&
   ! logged "up -d"
-check $? "a failed restore says the database is unchanged and starts nothing"
+check $? "a failed restore says when the database is unchanged and starts nothing"
 reset_log
 printf 'x' >>"$backup"
 ! script restore "$backup" --yes 2>/dev/null >/dev/null && ! mutating

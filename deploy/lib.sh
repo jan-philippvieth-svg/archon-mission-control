@@ -188,7 +188,7 @@ replace_database() {
 }
 
 # What a failed replace_database left, for the caller's error message.
-UNRESTORED="amc restore replaces the database only with a complete, verified copy, so it is unchanged unless the error above says it is incomplete; if it does not, start the service on it with: docker compose up -d"
+UNRESTORED="the database is known to be as it was only if the error above says \"the database is unchanged\"; then start the service with: docker compose up -d. Otherwise, before starting it, check in the data volume that mission-control.db exists and move back every file in a pre-restore/<time>/ directory this attempt created"
 
 # restore_database FILE: stops the service, restores FILE with the configured image, starts it.
 restore_database() {
