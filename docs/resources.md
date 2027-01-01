@@ -18,9 +18,11 @@ Before every start the scheduler takes a fresh host measurement and checks, in o
 5. conflicts with running work: same repository and same branch, one branch stacked on the other,
    overlapping file globs, or the same interface, database or port. Conflicting work waits;
    independent work in other projects runs in parallel;
-6. queue rules: paused, deferred, unmet dependencies, project paused;
-7. the quota strategy, only when quota is configured: it can only add reasons, never remove one
-   (see [capacity](capacity.md)).
+6. queue rules: paused, deferred, unmet dependencies, project paused; and, while included usage is
+   not fully configured, a hold on autonomous starts only
+   ([capacity](capacity.md#no-paid-overage-what-has-to-be-configured));
+7. the quota strategy, for configured windows and enforced GitHub Actions owners: it can only add
+   reasons, never remove one (see [capacity](capacity.md)).
 
 Every refusal is shown with its reason next to the item on the Backlog page.
 

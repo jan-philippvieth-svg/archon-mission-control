@@ -103,7 +103,10 @@ const archon = createMockArchon();
 const github = createMockGitHub();
 seedCi();
 
-/** Readable Actions usage and a stacked pull request whose head was also refused for billing. */
+/**
+ * Readable Actions usage, a stacked pull request whose head was also refused for billing, and a
+ * repository measured on a larger runner.
+ */
 function seedCi(): void {
   const [base] = github.pulls.get("demo-org/demo-api") ?? [];
   if (!base) return;
@@ -133,6 +136,13 @@ function seedCi(): void {
       { name: "e2e", conclusion: "failure", annotations: [BILLING_REFUSAL] },
     ],
   });
+  github.ci.addRun({
+    repo: "demo-org/demo-web",
+    sha: "f".repeat(40),
+    branch: "main",
+    ago: 120,
+    jobs: [{ name: "build", conclusion: "success", minutes: 6, labels: ["ubuntu-24.04-16core"] }],
+  });
   const day = new Date().toISOString().slice(0, 10);
   github.ci.usage["demo-org"] = [
     { sku: "actions_linux", quantity: 2310, grossAmount: 18.48, discountAmount: 18.48 },
@@ -158,8 +168,12 @@ const config = parseConfig({
   // The synthetic runs were started outside Mission Control in every project.
   orchestrator: { tickSeconds: 10, holdForeignLaunches: false },
   billing: { monthlyUsd: 100, label: "synthetic subscription" },
-  // The demo configures no AI window; its synthetic queue still launches autonomously.
-  quota: { holdUntilConfigured: false },
+  // Fully configured included usage: no reading yet, so only light items start; demo-web runs
+  // on a larger runner, so its items wait rather than use paid minutes.
+  quota: {
+    windows: [{ id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 }],
+    githubActions: { enforce: true },
+  },
   ci: { accounts: { "demo-org": { includedMinutes: 3000, resetDay: 1 } } },
   ai: { http: { publicUrl: `http://127.0.0.1:${port}` } },
   auth: tokenMode
