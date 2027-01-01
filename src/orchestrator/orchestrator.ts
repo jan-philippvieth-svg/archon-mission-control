@@ -10,6 +10,7 @@ import type { CiMonitor } from "../ci/monitor.ts";
 import type { Config } from "../config/schema.ts";
 import type { GitHubClient } from "../github/client.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
+import { backupUncommittedWork, checkoutInventory } from "../health/runbook.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
 import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
@@ -24,10 +25,12 @@ import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
 import {
+  appendEvidence,
   type Evidence,
   hasDecision,
   type NewDecision,
   openByKeyPrefix,
+  openDecisionByKey,
   raiseDecision,
   resolveByKeyPrefix,
   resolveDecision,
@@ -39,6 +42,7 @@ import {
   type Intent,
   IntentConflict,
   type IntentKind,
+  intents,
   openIntents,
 } from "./intents.ts";
 import {
@@ -105,7 +109,14 @@ const UNKNOWN_RESET_ADVICE =
 
 export class ActionError extends Error {}
 
+type ActResult =
+  | { ok: true; result: unknown; intentId: string }
+  /** `contested`: another instance acts, or another launch of the item is open; nothing failed. */
+  | { ok: false; error: string; status: number | null; contested?: true };
+
 const LEASE_HELD = "another instance holds the orchestrator lease";
+
+const AUTO_RECOVERY_SKIPPED = "automatic recovery skipped";
 
 /** A launched run must show up in Archon within this time, or the launch is reported as lost. */
 const LAUNCH_LINK_TIMEOUT_MS = 10 * 60_000;
@@ -260,6 +271,7 @@ export class Orchestrator {
       this.syncGates(archon.attention);
       this.syncCapacity(report.autonomy.active);
       this.syncRunHealth(archon.runs);
+      if (report.autonomy.active) await this.recoverOwnerDiedRuns(runs, report);
       this.syncOutsideLaunches(report.autonomy.active);
       if (report.autonomy.active) {
         if (!archon.runsRead)
@@ -307,6 +319,15 @@ export class Orchestrator {
 
   // ---- Archon actions -------------------------------------------------------------------
 
+  private availability(op: OperationId): { ok: boolean; reason: string } {
+    return this.d.config.access.readOnly
+      ? { ok: false, reason: READ_ONLY_REASON }
+      : actionAvailable(
+          this.compat ?? getSnapshot<CompatReport>(this.d.db, "archon:compat")?.data ?? null,
+          op,
+        );
+  }
+
   private async act(
     kind: IntentKind,
     op: OperationId,
@@ -314,11 +335,7 @@ export class Orchestrator {
     params: Record<string, unknown>,
     actor: Actor,
     call: () => Promise<unknown>,
-  ): Promise<
-    | { ok: true; result: unknown; intentId: string }
-    /** `contested`: another instance acts, or another launch of the item is open; nothing failed. */
-    | { ok: false; error: string; status: number | null; contested?: true }
-  > {
+  ): Promise<ActResult> {
     const refuse = (reason: string, contested: boolean) => {
       audit(this.d.db, actor, `archon.${kind}`, target.runId ?? target.itemId ?? null, "refused", {
         reason,
@@ -327,12 +344,7 @@ export class Orchestrator {
         ? ({ ok: false, error: reason, status: null, contested } as const)
         : ({ ok: false, error: reason, status: null } as const);
     };
-    const available = this.d.config.access.readOnly
-      ? { ok: false, reason: READ_ONLY_REASON }
-      : actionAvailable(
-          this.compat ?? getSnapshot<CompatReport>(this.d.db, "archon:compat")?.data ?? null,
-          op,
-        );
+    const available = this.availability(op);
     if (!available.ok) return refuse(available.reason, false);
     if (
       actor.kind === "orchestrator" &&
@@ -441,6 +453,7 @@ export class Orchestrator {
   ): Promise<{ launched: boolean; refusal?: string }> {
     const { item, project } = entry;
     if (!project) return { launched: false };
+    const startedAt = this.now();
     const workflow = item.workflow ?? project.workflow;
     const { competingWorkflows, mergeWorkflows } = this.d.config.orchestrator;
     if (competingWorkflows.includes(workflow) || mergeWorkflows.includes(workflow))
@@ -479,6 +492,7 @@ export class Orchestrator {
         ? item.currentRunId
         : undefined;
     let conversationId = item.conversationId;
+    let createdConversation = false;
     if (!conversationId) {
       const created = await this.act(
         "conversation",
@@ -494,6 +508,7 @@ export class Orchestrator {
           : this.launchFailed(item, created.error);
       conversationId = (created.result as { conversationId: string }).conversationId;
       this.d.queue.lifecycle({ type: "conversation", itemId: item.id, conversationId }, actor);
+      createdConversation = true;
     }
     const conv = conversationId;
     const launched = await this.act(
@@ -509,13 +524,57 @@ export class Orchestrator {
           adoptRunId,
         }),
     );
-    if (!launched.ok)
-      return launched.contested
-        ? { launched: false, refusal: launched.error }
-        : this.launchFailed(item, launched.error);
+    if (!launched.ok) {
+      if (!launched.contested) return this.launchFailed(item, launched.error);
+      if (createdConversation) this.lostLaunchClaim(item, conv, startedAt, actor);
+      return { launched: false, refusal: launched.error };
+    }
     const intent = getIntent(this.d.db, launched.intentId);
     if (intent) await this.reconcileLaunch(intent);
     return { launched: true };
+  }
+
+  /**
+   * A launch that lost the claim to a concurrent one (an operator start beside the orchestrator of
+   * another process) may already have created its own Archon conversation. The item keeps the
+   * conversation the winner launched into, and the unused one becomes a recovery decision; Mission
+   * Control never deletes anything in Archon.
+   */
+  private lostLaunchClaim(
+    item: WorkItem,
+    conversationId: string,
+    since: number,
+    actor: Actor,
+  ): void {
+    const used = intents(this.d.db, { itemId: item.id }).find(
+      (i) =>
+        i.kind === "launch" &&
+        Date.parse(i.createdAt) >= since &&
+        i.params.conversationId !== conversationId,
+    )?.params.conversationId;
+    if (typeof used !== "string") return;
+    if (this.d.queue.item(item.id).conversationId !== used)
+      this.d.queue.lifecycle(
+        { type: "conversation", itemId: item.id, conversationId: used },
+        actor,
+      );
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "operator",
+        category: "recovery",
+        itemId: item.id,
+        projectId: item.projectId,
+        title: `Archon conversation ${conversationId} of "${item.title}" was created but never used`,
+        why: `Two launches of this item started at the same moment. The other one won the launch claim and launched into conversation ${used} after ${actor.name} had already created conversation ${conversationId}, which stays empty in Archon. Mission Control never deletes anything in Archon; delete it there if you like, then dismiss this decision.`,
+        evidence: [
+          { label: `Archon conversation ${conversationId}`, detail: "empty, not used by any run" },
+          { label: `Archon conversation ${used}`, detail: "holds the item's launch" },
+        ],
+        dedupeKey: `unused-conversation:${conversationId}`,
+      },
+      this.now(),
+    );
   }
 
   private launchFailed(item: WorkItem, error: string): { launched: false } {
@@ -866,17 +925,21 @@ export class Orchestrator {
       evidence.push({ label: `failing node ${failingNode}`, detail: error ?? undefined });
 
     if (run.status === "cancelled") {
-      const pausedByOperator = this.d.db
-        .query<{ id: string }, [string]>(
-          "SELECT id FROM action_intents WHERE kind = 'cancel-for-pause' AND run_id = ? AND outcome = 'done'",
+      const stoppedBy = this.d.db
+        .query<{ kind: string }, [string]>(
+          `SELECT kind FROM action_intents WHERE run_id = ? AND outcome = 'done'
+           AND (kind = 'cancel-for-pause' OR (kind = 'abandon' AND actor_kind = 'orchestrator'))`,
         )
         .get(run.id);
-      if (pausedByOperator) {
+      if (stoppedBy) {
         this.d.queue.lifecycle(
           {
             type: "released",
             itemId: item.id,
-            reason: "paused by operator; run cancelled, work kept for adopt",
+            reason:
+              stoppedBy.kind === "abandon"
+                ? "owner died; run abandoned after a backup, work kept for adopt"
+                : "paused by operator; run cancelled, work kept for adopt",
           },
           ORCHESTRATOR,
         );
@@ -1096,7 +1159,7 @@ export class Orchestrator {
     );
   }
 
-  /** Runs whose owner died or that went silent are offered the documented recovery; nothing is changed automatically. */
+  /** Runs whose owner died or that went silent are offered the documented recovery; only `recoverOwnerDiedRuns` acts, and only when enabled. */
   private syncRunHealth(runs: ArchonRun[]): void {
     const staleMs = this.d.config.orchestrator.staleRunAfterMinutes * 60_000;
     const ownerDied = new Set<string>();
@@ -1153,6 +1216,43 @@ export class Orchestrator {
       this.now(),
     );
     resolveByKeyPrefix(this.d.db, "stale:", stale, "run active again or finished", this.now());
+  }
+
+  /**
+   * Opt-in (`orchestrator.recovery.autoAdopt`): an active item whose run has had an open
+   * owner-died decision for `ownerDeadMinutes` is backed up and abandoned; `handleTerminal` then
+   * releases it and the next launch adopts the run. Each run gets one attempt: a failed backup or
+   * abandon is added to the owner-died decision and left to the operator.
+   */
+  private async recoverOwnerDiedRuns(
+    runs: Map<string, ArchonRun>,
+    report: TickReport,
+  ): Promise<void> {
+    const { autoAdopt, ownerDeadMinutes } = this.d.config.orchestrator.recovery;
+    if (!autoAdopt) return;
+    for (const item of this.d.queue.items({ states: ["active"] })) {
+      const run = item.currentRunId ? runs.get(item.currentRunId) : undefined;
+      if (run?.status !== "running" || run.owner_observation !== "unreachable") continue;
+      const decision = openDecisionByKey(this.d.db, `owner-died:${run.id}`);
+      if (!decision || this.now() - Date.parse(decision.at) < ownerDeadMinutes * 60_000) continue;
+      const attempted =
+        decision.evidence.some((e) => e.label === AUTO_RECOVERY_SKIPPED) ||
+        this.d.db
+          .query<{ id: string }, [string]>(
+            "SELECT id FROM action_intents WHERE kind = 'abandon' AND run_id = ? AND actor_kind = 'orchestrator'",
+          )
+          .get(run.id);
+      if (attempted) continue;
+      const r = await this.abandonAfterBackup(
+        { itemId: item.id, runId: run.id },
+        { reason: "owner-died recovery" },
+        ORCHESTRATOR,
+        `Archon has reported no live owner for run ${run.id} since ${decision.at}, longer than orchestrator.recovery.ownerDeadMinutes (${ownerDeadMinutes}), and orchestrator.recovery.autoAdopt is on. Once Archon reports the run cancelled, the item is released and the next launch adopts its worktree and branch.`,
+      );
+      if (r.ok) report.notes.push(`abandoned ${run.id} after a backup; its item is adopted next`);
+      else if (!r.contested)
+        appendEvidence(this.d.db, decision, { label: AUTO_RECOVERY_SKIPPED, detail: r.error });
+    }
   }
 
   /**
@@ -1220,6 +1320,101 @@ export class Orchestrator {
     resolveByKeyPrefix(this.d.db, "foreign-launcher:", keep, gone, this.now());
   }
 
+  /**
+   * Backs up a run's uncommitted work into the data volume before it is cancelled or abandoned.
+   * The checkout is only read, through the stored run's `working_path` under the worktree mount.
+   */
+  private backupBeforeStop(
+    runId: string,
+  ): { ok: true; dir: string } | { ok: false; reason: string } {
+    const row = this.d.db
+      .query<{ data: string }, [string]>("SELECT data FROM runs WHERE id = ?")
+      .get(runId);
+    if (!row) return { ok: false, reason: `run ${runId} is not known to Mission Control` };
+    const run = JSON.parse(row.data) as ArchonRun;
+    const [entry] = checkoutInventory(
+      [
+        {
+          id: run.id,
+          status: run.status,
+          working_path: run.working_path ?? null,
+          owner_observation: run.owner_observation ?? null,
+        },
+      ],
+      this.d.config.archon,
+    );
+    if (!entry) return { ok: false, reason: `run ${runId} is ${run.status}, not unfinished` };
+    try {
+      const { dir } = backupUncommittedWork(entry, this.d.config.dataDir, new Date(this.now()));
+      return { ok: true, dir };
+    } catch (err) {
+      return { ok: false, reason: (err as Error).message };
+    }
+  }
+
+  /**
+   * Sends an abandon only after the run's uncommitted work is backed up, and records the backup on
+   * the intent, the audit entry and an autonomous recovery decision. Archon's own UI stays the way
+   * to abandon without a backup.
+   */
+  private async abandonAfterBackup(
+    target: { itemId: string | null; runId: string },
+    params: Record<string, unknown>,
+    actor: Actor,
+    why: string,
+  ): Promise<ActResult> {
+    const runId = target.runId;
+    const available = this.availability("abandon");
+    const backup = available.ok ? this.backupBeforeStop(runId) : null;
+    if (!backup?.ok) {
+      const reason = backup
+        ? `no backup possible: ${backup.reason}; Mission Control abandons only after a backup. Back up by hand and abandon in Archon if you accept the loss`
+        : available.reason;
+      audit(this.d.db, actor, "archon.abandon", runId, "refused", { ...params, reason });
+      return { ok: false, error: reason, status: null };
+    }
+    const r = await this.act(
+      "abandon",
+      "abandon",
+      target,
+      { ...params, backup: backup.dir },
+      actor,
+      () => this.d.archon.abandon(runId),
+    );
+    if (r.ok)
+      raiseDecision(
+        this.d.db,
+        {
+          kind: "autonomous",
+          category: "recovery",
+          itemId: target.itemId,
+          runId,
+          projectId:
+            this.d.db
+              .query<{ codebase_id: string | null }, [string]>(
+                "SELECT codebase_id FROM runs WHERE id = ?",
+              )
+              .get(runId)?.codebase_id ?? null,
+          title: `Abandoned run ${runId} after backing up its uncommitted work`,
+          why,
+          evidence: [
+            { label: `Archon run ${runId}`, url: this.runUrl(runId) },
+            {
+              label: "backup",
+              detail: `${backup.dir} (uncommitted.patch, untracked/, manifest.json)`,
+            },
+          ],
+        },
+        this.now(),
+      );
+    return r;
+  }
+
+  private backupParam(runId: string): string {
+    const backup = this.backupBeforeStop(runId);
+    return backup.ok ? backup.dir : `no backup: ${backup.reason}`;
+  }
+
   // ---- Operator actions -----------------------------------------------------------------
 
   async operatorAction(action: OperatorAction, actor: Actor): Promise<string> {
@@ -1262,11 +1457,12 @@ export class Orchestrator {
         );
         if (item.state !== "active" || !item.currentRunId) return "paused";
         const runId = item.currentRunId;
+        const backup = this.backupParam(runId);
         const r = await this.act(
           "cancel-for-pause",
           "cancel",
           { itemId: item.id, runId },
-          {},
+          { backup },
           actor,
           () => this.d.archon.cancel(runId),
         );
@@ -1277,7 +1473,7 @@ export class Orchestrator {
               : r.error,
           );
         }
-        return `paused ${item.id}; run ${runId} cancelled, its worktree and branch stay for the next launch to adopt`;
+        return `paused ${item.id}; run ${runId} cancelled, its worktree and branch stay for the next launch to adopt (backup: ${backup})`;
       }
       case "resume":
       case "abandon":
@@ -1312,15 +1508,16 @@ export class Orchestrator {
             { type: "pause", itemId: item.id, paused: true, confirmRunning: true },
             actor,
           );
+          const backup = this.backupParam(runId);
           const r = await this.act(
             "cancel-for-pause",
             "cancel",
             { itemId: item.id, runId },
-            { reason: "emergency stop" },
+            { reason: "emergency stop", backup },
             actor,
             () => this.d.archon.cancel(runId),
           );
-          results.push(`${runId}: ${r.ok ? "cancelled" : r.error}`);
+          results.push(`${runId}: ${r.ok ? "cancelled" : r.error} (backup: ${backup})`);
         }
         return results.length ? results.join("; ") : "no Mission Control runs were active";
       }
@@ -1336,7 +1533,7 @@ export class Orchestrator {
         .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
         .get(action.runId)?.item_id ?? null;
     const target = { runId: action.runId, itemId };
-    let r: Awaited<ReturnType<Orchestrator["act"]>>;
+    let r: ActResult;
     switch (action.type) {
       case "resume":
         r = await this.act("resume", "resume", target, {}, actor, () =>
@@ -1358,12 +1555,12 @@ export class Orchestrator {
         }
         break;
       case "abandon":
-        if (!action.confirm)
-          throw new ActionError(
-            "abandoning a run must be confirmed; back up uncommitted work first",
-          );
-        r = await this.act("abandon", "abandon", target, {}, actor, () =>
-          this.d.archon.abandon(action.runId),
+        if (!action.confirm) throw new ActionError("abandoning a run must be confirmed");
+        r = await this.abandonAfterBackup(
+          target,
+          {},
+          actor,
+          `${actor.name} abandoned the run after Mission Control backed up its uncommitted work. Its worktree and branch stay in Archon; requeue the item to adopt them.`,
         );
         break;
       case "approve":

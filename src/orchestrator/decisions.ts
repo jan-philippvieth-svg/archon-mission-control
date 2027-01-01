@@ -126,6 +126,20 @@ export function hasDecision(db: Db, dedupeKey: string): boolean {
   );
 }
 
+export function openDecisionByKey(db: Db, dedupeKey: string): Decision | null {
+  const r = db
+    .query<Row, [string]>("SELECT * FROM decisions WHERE dedupe_key = ? AND status = 'open'")
+    .get(dedupeKey);
+  return r ? toDecision(r) : null;
+}
+
+export function appendEvidence(db: Db, decision: Decision, evidence: Evidence): void {
+  db.query("UPDATE decisions SET evidence = ? WHERE id = ?").run(
+    JSON.stringify([...decision.evidence, evidence]),
+    decision.id,
+  );
+}
+
 export function getDecision(db: Db, id: string): Decision | null {
   const r = db.query<Row, [string]>("SELECT * FROM decisions WHERE id = ?").get(id);
   return r ? toDecision(r) : null;

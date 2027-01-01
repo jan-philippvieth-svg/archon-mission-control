@@ -317,6 +317,30 @@ describe("single orchestrator", () => {
     );
   });
 
+  test("an operator start racing another instance's launch leaves its unused conversation as a recovery decision", async () => {
+    const h = harness();
+    await h.app.orchestrator.tick();
+    const id = createItem(h, "Contested task", "cb-demo-docs", { taskClass: "light" });
+    await Promise.allSettled([
+      h.app.orchestrator.launchNext(ORCHESTRATOR),
+      secondInstance(h).operatorAction({ type: "start", itemId: id }, operator),
+    ]);
+    expect(h.archonPosts().filter((p) => p.path === "/api/conversations")).toHaveLength(2);
+    const [run] = runPosts(h);
+    expect(runPosts(h)).toHaveLength(1);
+    const used = (run?.body as { conversationId?: string } | undefined)?.conversationId ?? null;
+    const unused = used === "conv-mc-1" ? "conv-mc-2" : "conv-mc-1";
+    expect(h.app.queue.item(id).conversationId).toBe(used);
+    const [decision] = listDecisions(h.app.db, { status: "open" }).filter(
+      (d) => d.category === "recovery",
+    );
+    expect(decision).toMatchObject({
+      itemId: id,
+      title: `Archon conversation ${unused} of "Contested task" was created but never used`,
+    });
+    expect(openKeys(h, "unused-conversation:")).toEqual([`unused-conversation:${unused}`]);
+  });
+
   test("a tick that lost its lease sends nothing", async () => {
     const h = harness();
     createItem(h, "Task behind a hung search", "cb-demo-docs", { taskClass: "light" });
@@ -1199,7 +1223,7 @@ describe("capacity strategy", () => {
       h.now(),
     );
     await h.app.orchestrator.tick();
-    const restarted = harness({ config: quota, db: h.app.db });
+    const restarted = harness({ config: quota, restartOf: h });
     restarted.advance(60_000);
     await restarted.app.orchestrator.tick();
     expect(listDecisions(h.app.db).filter((d) => d.category === "capacity")).toEqual([

@@ -555,8 +555,8 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
         form(
           run("abandon"),
           <label>
-            <input type="checkbox" name="confirm" value="true" required /> uncommitted work is
-            backed up (Host health → runbook)
+            <input type="checkbox" name="confirm" value="true" required /> back up uncommitted work,
+            then abandon (refused without a backup)
           </label>,
           "Abandon run",
           true,

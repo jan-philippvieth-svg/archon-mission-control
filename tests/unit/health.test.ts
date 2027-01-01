@@ -1,6 +1,16 @@
 import { Database } from "bun:sqlite";
 import { describe, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseConfig } from "../../src/config/load.ts";
@@ -10,10 +20,12 @@ import {
   backupArchonDatabase,
   backupUncommittedWork,
   checkoutInventory,
+  UNTRACKED_COPY_CAP_BYTES,
   verifyAfterRestart,
 } from "../../src/health/runbook.ts";
 import { openMemoryDatabase } from "../../src/store/db.ts";
 import { buildHost } from "../fixtures/proc-tree.ts";
+import { linkedWorktree, treeState } from "../fixtures/worktree.ts";
 
 const health = parseConfig({}).health;
 const BTIME = 1_700_000_000;
@@ -124,27 +136,7 @@ describe("recovery runbook", () => {
     expect(copy.query<{ n: number }, []>("SELECT COUNT(*) AS n FROM runs").get()?.n).toBe(2);
   });
 
-  test("checkout inventory maps working paths onto the read-only mount and backs up uncommitted work", () => {
-    const dir = mkdtempSync(join(tmpdir(), "amc-wt-"));
-    const checkout = join(dir, "mount/demo-api/run-1");
-    Bun.spawnSync(["git", "init", "-q", checkout]);
-    const git = (...args: string[]) =>
-      Bun.spawnSync([
-        "git",
-        "-C",
-        checkout,
-        "-c",
-        "user.name=t",
-        "-c",
-        "user.email=t@example.com",
-        ...args,
-      ]);
-    writeFileSync(join(checkout, "a.txt"), "one\n");
-    git("add", "a.txt");
-    git("commit", "-q", "-m", "init");
-    writeFileSync(join(checkout, "a.txt"), "two\n");
-    writeFileSync(join(checkout, "new.txt"), "x\n");
-
+  test("checkout inventory maps working paths onto the read-only mount", () => {
     const [entry, ...rest] = checkoutInventory(
       [
         {
@@ -155,14 +147,86 @@ describe("recovery runbook", () => {
         },
         { id: "run-2", status: "completed", working_path: "/srv/archon/worktrees/demo-api/run-2" },
       ],
-      { worktreesMount: join(dir, "mount"), worktreesPrefix: "/srv/archon/worktrees" },
+      { worktreesMount: "/mnt/archon", worktreesPrefix: "/srv/archon/worktrees" },
     );
     expect(rest).toEqual([]);
-    expect(entry?.readablePath).toBe(checkout);
-    if (!entry) throw new Error("inventory entry missing");
-    const backup = backupUncommittedWork(entry, join(dir, "data"));
-    expect(readFileSync(join(backup.dir, "uncommitted.patch"), "utf8")).toContain("+two");
-    expect(backup.untracked).toEqual(["new.txt"]);
+    expect(entry?.readablePath).toBe("/mnt/archon/demo-api/run-1");
+  });
+
+  describe("backup of uncommitted work", () => {
+    function setup() {
+      const root = mkdtempSync(join(tmpdir(), "amc-wt-"));
+      const { repo, worktree } = linkedWorktree(join(root, "workspaces"));
+      const [entry] = checkoutInventory(
+        [{ id: "run-1", status: "running", working_path: worktree }],
+        { worktreesMount: join(root, "workspaces"), worktreesPrefix: join(root, "workspaces") },
+      );
+      if (!entry) throw new Error("inventory entry missing");
+      return { root, repo, worktree, entry, data: join(root, "data") };
+    }
+
+    test("writes the patch, copies untracked files and a manifest, and leaves the worktree as found", () => {
+      const { repo, worktree, entry, data } = setup();
+      symlinkSync("a.txt", join(worktree, "link.txt"));
+      const before = { repo: treeState(repo), worktree: treeState(worktree) };
+
+      const { dir, manifest } = backupUncommittedWork(
+        entry,
+        data,
+        new Date("2026-06-01T10:00:00Z"),
+      );
+
+      expect(dir).toBe(join(data, "recovery", "run-1", "2026-06-01T10-00-00-000Z"));
+      const patch = readFileSync(join(dir, "uncommitted.patch"));
+      expect(patch.toString()).toContain("+two");
+      expect(readFileSync(join(dir, "untracked/notes/new.txt"), "utf8")).toBe("untracked\n");
+      expect(existsSync(join(dir, "untracked/ignored.log"))).toBe(false);
+      expect(statSync(join(dir, "manifest.json")).mode & 0o777).toBe(0o600);
+      expect(JSON.parse(readFileSync(join(dir, "manifest.json"), "utf8"))).toEqual(manifest);
+      expect(manifest).toMatchObject({
+        runId: "run-1",
+        workingPath: worktree,
+        branch: "archon/task-1",
+        patch: {
+          path: "uncommitted.patch",
+          bytes: patch.length,
+          sha256: createHash("sha256").update(patch).digest("hex"),
+        },
+        copied: [{ path: "notes/new.txt", bytes: 10 }],
+        skipped: [{ path: "link.txt", reason: "symlink" }],
+      });
+      expect(manifest.head).toMatch(/^[0-9a-f]{40}$/);
+      expect({ repo: treeState(repo), worktree: treeState(worktree) }).toEqual(before);
+    });
+
+    test("lists untracked files beyond the size cap without copying them", () => {
+      const { worktree, entry, data } = setup();
+      writeFileSync(join(worktree, "big.bin"), Buffer.alloc(UNTRACKED_COPY_CAP_BYTES + 1));
+      const { dir, manifest } = backupUncommittedWork(entry, data);
+      expect(manifest.skipped).toEqual([{ path: "big.bin", reason: "not copied: cap" }]);
+      expect(manifest.copied.map((f) => f.path)).toEqual(["notes/new.txt"]);
+      expect(existsSync(join(dir, "untracked/big.bin"))).toBe(false);
+    });
+
+    test("a second backup never overwrites the first", () => {
+      const { worktree, entry, data } = setup();
+      const at = new Date("2026-06-01T10:00:00Z");
+      const first = backupUncommittedWork(entry, data, at);
+      writeFileSync(join(worktree, "a.txt"), "three\n");
+      const same = backupUncommittedWork(entry, data, at);
+      const later = backupUncommittedWork(entry, data, new Date("2026-06-01T11:00:00Z"));
+      expect(new Set([first.dir, same.dir, later.dir]).size).toBe(3);
+      expect(readFileSync(join(first.dir, "uncommitted.patch"), "utf8")).toContain("+two");
+      expect(readFileSync(join(same.dir, "uncommitted.patch"), "utf8")).toContain("+three");
+    });
+
+    test("a worktree mounted under another path is unreadable and nothing is written", () => {
+      const { root, entry, data } = setup();
+      renameSync(join(root, "workspaces"), join(root, "moved"));
+      const moved = { ...entry, readablePath: join(root, "moved/worktrees/archon/task-1") };
+      expect(() => backupUncommittedWork(moved, data)).toThrow(/git diff failed/);
+      expect(existsSync(join(data, "recovery"))).toBe(false);
+    });
   });
 
   test("a working path outside the configured prefix is not readable", () => {

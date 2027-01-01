@@ -169,6 +169,17 @@ describe("semantic validation", () => {
     ]);
   });
 
+  test("a worktree mount at another path than Archon's is a warning", () => {
+    const issues = (worktreesMount: string) =>
+      configIssues(
+        parseConfig({ archon: { worktreesMount, worktreesPrefix: "/srv/archon/workspaces" } }),
+      ).warnings;
+    expect(issues("/srv/archon/workspaces/")).toEqual([]);
+    expect(issues("/archon-worktrees")).toEqual([
+      expect.stringMatching(/^archon\.worktreesMount: "\/archon-worktrees" must equal/),
+    ]);
+  });
+
   test("the defaults raise no issue", () => {
     expect(configIssues(parseConfig({}), {})).toEqual({ errors: [], warnings: [] });
   });

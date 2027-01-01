@@ -1,11 +1,11 @@
 // Wires Mission Control to the mock Archon and mock GitHub with simulated host metrics.
 
-import { createMockArchon } from "../../mocks/archon.ts";
+import { createMockArchon, type MockArchon } from "../../mocks/archon.ts";
 import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
 import { createApp } from "../../src/app.ts";
 import { parseConfig } from "../../src/config/load.ts";
 import type { HostSample } from "../../src/health/reader.ts";
-import { type Db, openMemoryDatabase } from "../../src/store/db.ts";
+import { openMemoryDatabase } from "../../src/store/db.ts";
 
 export function simulatedSample(at: number, overrides: Partial<HostSample> = {}): HostSample {
   return {
@@ -48,20 +48,31 @@ export const SYNTHETIC_PROJECTS = [
   },
 ];
 
+export interface Harness {
+  app: ReturnType<typeof createApp>;
+  archon: MockArchon;
+  github: ReturnType<typeof createMockGitHub>;
+  advance(ms: number): void;
+  now: () => number;
+  archonPosts: () => MockArchon["actions"];
+}
+
 export function harness(
   options: {
     config?: Record<string, unknown>;
     sample?: (at: number) => HostSample;
     archonVersion?: string;
     writeToken?: boolean;
-    /** Reopen an earlier harness's database, as a restarted instance would. */
-    db?: Db;
+    /** Restart Mission Control on an earlier harness's database, Archon, GitHub and clock. */
+    restartOf?: Harness;
   } = {},
-) {
+): Harness {
+  const previous = options.restartOf;
   let now = Date.parse("2026-06-01T10:00:00.000Z");
-  const clock = () => now;
-  const archon = createMockArchon({ now: clock, version: options.archonVersion });
-  const github = createMockGitHub(clock);
+  const clock = previous?.now ?? (() => now);
+  const archon =
+    previous?.archon ?? createMockArchon({ now: clock, version: options.archonVersion });
+  const github = previous?.github ?? createMockGitHub(clock);
   const config = parseConfig({
     dataDir: "./data",
     access: { readOnly: false },
@@ -80,20 +91,22 @@ export function harness(
       githubReadToken: "synthetic-read-token",
       ...(options.writeToken ? { githubWriteToken: "synthetic-write-token" } : {}),
     },
-    db: options.db ?? openMemoryDatabase(),
+    db: previous?.app.db ?? openMemoryDatabase(),
     clock,
     fetchArchon: fetchInto(archon.app),
     fetchGitHub: fetchInto(github.app),
-    sampleHost: () => (options.sample ?? simulatedSample)(now),
+    sampleHost: () => (options.sample ?? simulatedSample)(clock()),
     instanceId: "test-instance",
   });
   return {
     app,
     archon,
     github,
-    advance(ms: number) {
-      now += ms;
-    },
+    advance:
+      previous?.advance ??
+      ((ms: number) => {
+        now += ms;
+      }),
     now: clock,
     archonPosts: () => archon.actions.filter((a) => a.method === "POST"),
   };

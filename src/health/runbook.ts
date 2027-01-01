@@ -1,8 +1,8 @@
 // The operator-confirmed recovery runbook. Every step runs only on an explicit operator
 // request; Mission Control never restarts or reconfigures a host, it only shows the commands.
 import { Database } from "bun:sqlite";
-import { existsSync, mkdirSync, statSync, writeFileSync } from "node:fs";
-import { join, relative, resolve } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import type { HealthAssessment } from "./monitor.ts";
 
 export interface BackupResult {
@@ -100,41 +100,109 @@ export function checkoutInventory(runs: RecoveryRun[], mount: WorktreeMount): In
     });
 }
 
-export interface PatchBackup {
-  runId: string;
-  dir: string;
-  patchBytes: number;
-  untracked: string[];
+/** Untracked files beyond this total are listed in the manifest but not copied. */
+export const UNTRACKED_COPY_CAP_BYTES = 50 * 1024 * 1024;
+
+export interface BackupFile {
+  path: string;
+  bytes: number;
+  sha256: string;
 }
 
-/** Writes the uncommitted diff and the untracked-file list of a checkout; it never changes the checkout. */
-export function backupUncommittedWork(entry: InventoryEntry, dataDir: string): PatchBackup {
+export interface BackupManifest {
+  runId: string;
+  createdAt: string;
+  workingPath: string | null;
+  readablePath: string;
+  head: string | null;
+  branch: string | null;
+  patch: BackupFile;
+  copied: BackupFile[];
+  skipped: Array<{ path: string; reason: string }>;
+}
+
+export interface PatchBackup {
+  dir: string;
+  manifest: BackupManifest;
+}
+
+const sha256 = (data: Uint8Array) => new Bun.CryptoHasher("sha256").update(data).digest("hex");
+
+/**
+ * Writes the uncommitted diff, copies of the untracked files and a manifest into a new
+ * `recovery/<run>/<UTC stamp>/` directory. Git only reads: optional locks are off, so not even the
+ * index is refreshed, and the checkout is left exactly as found. `safe.directory=*` lets git read a
+ * checkout another user owns.
+ */
+export function backupUncommittedWork(
+  entry: InventoryEntry,
+  dataDir: string,
+  now = new Date(),
+): PatchBackup {
   if (!SAFE_ID.test(entry.runId)) throw new Error(`unexpected run id ${entry.runId}`);
-  if (!entry.readablePath)
-    throw new Error(`checkout of run ${entry.runId} is not readable from Mission Control`);
+  const root = entry.readablePath;
+  if (!root) throw new Error(`checkout of run ${entry.runId} is not readable from Mission Control`);
+  const run = (args: string[]) =>
+    Bun.spawnSync(["git", "--no-optional-locks", "-c", "safe.directory=*", "-C", root, ...args]);
   const git = (args: string[]) => {
-    const r = Bun.spawnSync([
-      "git",
-      "--no-optional-locks",
-      "-C",
-      entry.readablePath as string,
-      ...args,
-    ]);
+    const r = run(args);
     if (r.exitCode !== 0) throw new Error(`git ${args[0]} failed: ${r.stderr.toString().trim()}`);
     return r.stdout;
   };
+  const optional = (args: string[]) => {
+    const r = run(args);
+    return r.exitCode === 0 ? r.stdout.toString().trim() || null : null;
+  };
   const patch = git(["diff", "--binary", "HEAD"]);
-  const status = git(["status", "--porcelain"]).toString();
-  const untracked = status
-    .split("\n")
-    .filter((l) => l.startsWith("?? "))
-    .map((l) => l.slice(3));
-  const dir = join(dataDir, "recovery", entry.runId);
-  mkdirSync(dir, { recursive: true });
-  writeFileSync(join(dir, "uncommitted.patch"), patch);
-  writeFileSync(join(dir, "status.txt"), status);
-  writeFileSync(join(dir, "untracked.txt"), untracked.join("\n"));
-  return { runId: entry.runId, dir, patchBytes: patch.length, untracked };
+  const untracked = git(["ls-files", "--others", "--exclude-standard", "-z"])
+    .toString()
+    .split("\0")
+    .filter(Boolean);
+  const head = optional(["rev-parse", "--verify", "-q", "HEAD"]);
+  const branch = optional(["symbolic-ref", "--short", "-q", "HEAD"]);
+
+  const runDir = join(dataDir, "recovery", entry.runId);
+  mkdirSync(runDir, { recursive: true, mode: 0o700 });
+  const stamp = now.toISOString().replace(/[:.]/g, "-");
+  let dir = join(runDir, stamp);
+  for (let n = 2; existsSync(dir); n++) dir = join(runDir, `${stamp}-${n}`);
+  mkdirSync(join(dir, "untracked"), { recursive: true, mode: 0o700 });
+  writeFileSync(join(dir, "uncommitted.patch"), patch, { mode: 0o600 });
+  const copied: BackupFile[] = [];
+  const skipped: BackupManifest["skipped"] = [];
+  let total = 0;
+  for (const path of untracked) {
+    const source = join(root, path);
+    const stat = lstatSync(source, { throwIfNoEntry: false });
+    if (!stat) skipped.push({ path, reason: "gone before it could be copied" });
+    else if (stat.isSymbolicLink()) skipped.push({ path, reason: "symlink" });
+    else if (!stat.isFile()) skipped.push({ path, reason: "not a regular file" });
+    else if (total + stat.size > UNTRACKED_COPY_CAP_BYTES)
+      skipped.push({ path, reason: "not copied: cap" });
+    else {
+      const data = readFileSync(source);
+      const target = join(dir, "untracked", path);
+      mkdirSync(dirname(target), { recursive: true, mode: 0o700 });
+      writeFileSync(target, data, { mode: 0o600 });
+      total += data.length;
+      copied.push({ path, bytes: data.length, sha256: sha256(data) });
+    }
+  }
+  const manifest: BackupManifest = {
+    runId: entry.runId,
+    createdAt: now.toISOString(),
+    workingPath: entry.workingPath,
+    readablePath: root,
+    head,
+    branch,
+    patch: { path: "uncommitted.patch", bytes: patch.length, sha256: sha256(patch) },
+    copied,
+    skipped,
+  };
+  writeFileSync(join(dir, "manifest.json"), `${JSON.stringify(manifest, null, 2)}\n`, {
+    mode: 0o600,
+  });
+  return { dir, manifest };
 }
 
 export function restartInstructions(): { title: string; commands: string[]; notes: string[] } {

@@ -22,8 +22,8 @@
     "baseUrl": "http://archon:3090",
     "webUrl": "https://archon.example.com",
     "sqlitePath": "/archon-data/archon.db",
-    "worktreesMount": "/archon-worktrees",
-    "worktreesPrefix": "/srv/archon/worktrees"
+    "worktreesMount": "/srv/archon/workspaces",
+    "worktreesPrefix": "/srv/archon/workspaces"
   },
   "projects": [
     {
