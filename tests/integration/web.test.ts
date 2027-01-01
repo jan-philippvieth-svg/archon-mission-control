@@ -288,6 +288,21 @@ describe("read-only instance", () => {
     expect(page).not.toContain("sends nothing to Archon or GitHub");
   });
 
+  test("the stop pill names who engaged the stop and when, not who set the mode", async () => {
+    const { h, web } = setup();
+    await h.app.orchestrator.tick();
+    setMode(h.app.db, { mode: "continuous", confirm: true }, operatorActor, h.app.config, h.now());
+    const modeSetAt = new Date(h.now()).toISOString();
+    h.advance(3_600_000);
+    const stopper = { name: "second-operator", kind: "operator" as const };
+    setEmergencyStop(h.app.db, true, "synthetic drill", stopper, h.now());
+    const stoppedAt = new Date(h.now()).toISOString();
+    const page = await (await new Browser(web).get("/operator")).text();
+    const pill = page.split('aria-label="Autonomy mode"')[1]?.split("</p>")[0];
+    expect(pill).toContain(`set by second-operator <time datetime="${stoppedAt}">`);
+    expect(pill).not.toContain(modeSetAt);
+  });
+
   test("an active mode Archon refuses shows as paused, with the reason", async () => {
     const h = harness({ archonVersion: "0.14.0" });
     const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
