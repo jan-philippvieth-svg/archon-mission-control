@@ -222,7 +222,9 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
   if (!state || state.includedMinutes === null || !need) return null;
   const limit = `GitHub Actions minutes (${state.owner})`;
   // The owner's figures span its projects, so only a reader who sees all of them reads them.
-  const projects = [...ctx.owners].flatMap(([id, o]) => (o === state.owner ? [id] : []));
+  // GitHub logins are case-insensitive.
+  const login = state.owner.toLowerCase();
+  const projects = [...ctx.owners].flatMap(([id, o]) => (o.toLowerCase() === login ? [id] : []));
   const needs = `needs ${need.value} min (${need.basis}); no paid overage`;
   if (c.estimate.ciLargerRunners)
     return {
