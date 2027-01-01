@@ -42,6 +42,25 @@ What the image and `compose.yaml` set, and why:
 Inside the container Mission Control listens on `0.0.0.0`, so `auth.mode` must be `token` or
 `proxy` (local mode refuses non-loopback addresses).
 
+### Docker that needs sudo
+
+The `deploy/` scripts call `docker` and `docker compose` and write `.env`, the configuration,
+`backups/` and `.amc-state/` as the user that runs them. Run them, and the `docker compose`
+commands in these docs, as the user that owns the installation directory and is in the `docker`
+group. Do not run the scripts with `sudo`: the files they create would belong to root.
+
+Where Docker is only reachable through `sudo`, put a wrapper named `docker` first on that user's
+`PATH`, for example `~/bin/docker`:
+
+```sh
+#!/bin/sh
+exec sudo --preserve-env=AMC_VERSION /usr/bin/docker "$@"
+```
+
+`--preserve-env=AMC_VERSION` matters: `update.sh --build` and a registry pull pass the target
+version to Compose in `AMC_VERSION`, and without it `sudo` drops the variable, so Compose reads the
+old version from `.env` and the build replaces the image the rollback returns to.
+
 ### Monitoring Archon and the host
 
 By default the Host health page and `get_host_health` show Mission Control's own container. The

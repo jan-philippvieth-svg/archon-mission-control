@@ -5,12 +5,17 @@ minutes. It starts **read-only**: it reads Archon and GitHub and changes nothing
 is installed into Archon, and Archon's configuration and database are never touched.
 
 You need Docker with the Compose plugin (v2), the URL of your Archon API, and a fine-grained
-GitHub token with read-only permissions ([github-auth](github-auth.md)).
+GitHub token with read-only permissions ([github-auth](github-auth.md)). The `deploy/` scripts and
+every command below call `docker`, so run them as a user in the `docker` group, or where Docker
+needs `sudo`, with a `docker` wrapper around `sudo docker`
+([docker that needs sudo](deploy-linux.md#docker-that-needs-sudo)).
 
 ## 1. Get the release
 
 Download `archon-mission-control-<version>.tar.gz`, `archon-mission-control-<version>-image.tar`
-and `SHA256SUMS` from the release (or the `release` artifact of a CI run) into one directory, then:
+and `SHA256SUMS` from the release (or the `release` artifact of a CI run) into one directory.
+`<version>` is `0.2.0` for the 0.2.0 release; a CI run of an untagged commit builds
+`0.2.0-dev.<short sha>`. Then:
 
 ```sh
 sha256sum -c --ignore-missing SHA256SUMS

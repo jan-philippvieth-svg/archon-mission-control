@@ -9,7 +9,10 @@ With Compose, the scripts in `deploy/` do everything below. Each has `--help` an
 none deletes data without an explicit flag. Each passes a `compose.override.yaml` (or
 `compose.override.yml`) next to `compose.yaml` as the last compose file, as a plain
 `docker compose` would load it, unless `.env` says `AMC_COMPOSE_OVERRIDE=off`, and first says
-which files it uses (`compose files: compose.yaml compose.override.yaml`).
+which files it uses (`compose files: compose.yaml compose.override.yaml`). They call `docker`: run
+them as the installation's owner in the `docker` group, never with `sudo`, or through a `docker`
+wrapper around `sudo docker` that keeps `AMC_VERSION`
+([docker that needs sudo](deploy-linux.md#docker-that-needs-sudo)).
 
 ## Backup
 
@@ -79,7 +82,9 @@ with `deploy/install.sh --build` at commit `94cde01` and runs read-only, publish
 with token sign-in, to 0.2.0. Such a checkout has no `VERSION` file, so `.env` says
 `AMC_VERSION=local` and the running image is `archon-mission-control:local`; the update builds
 `archon-mission-control:0.2.0` beside it and keeps `:local` for the rollback. Run every step as
-the user that owns the directory. Rehearse first (below).
+the user that owns the directory; where its Docker needs `sudo`, only through the wrapper of
+[docker that needs sudo](deploy-linux.md#docker-that-needs-sudo), which keeps the build from
+retagging `:local`. Rehearse first (below).
 
 An installation that keeps changes of its own in `compose.override.yaml`, such as the network it
 reaches Archon by, keeps them: the new checkout's scripts pass that file after the build overlay.
@@ -137,7 +142,7 @@ configuration error, so check that first (below).
 
 ```sh
 cd /opt/archon-mission-control
-git status --short                 # expect nothing (.env, config, backups, .amc-state are ignored)
+git status --short                 # expect nothing but ?? compose.override.yaml, if you keep one
 git rev-parse HEAD                 # expect 94cde01c2b2cc5c09a8dac1c0a136e821f598951
 grep '^AMC_VERSION=' .env          # expect AMC_VERSION=local
 docker image inspect archon-mission-control:local --format '{{.Id}}'   # the rollback image exists
