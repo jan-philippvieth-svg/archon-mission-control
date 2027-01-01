@@ -507,4 +507,41 @@ describe("prioritisation", () => {
     o.h.advance(4 * 3_600_000);
     expect(aging()).toBeCloseTo(1, 1);
   });
+
+  test("overlapping item and project pauses hold aging once, whichever ends first", async () => {
+    const o = await operations({ resources: { agingPerHour: 1, agingMax: 50 } });
+    const id = await o.request("Overlap synthetic task");
+    const aging = () =>
+      o.h.app.orchestrator.view().entries.find((e) => e.item.id === id)?.priority.aging;
+    const pauseItem = (paused: boolean) =>
+      o.ok("/actions/queue", { type: "pause", itemId: id, paused: String(paused) });
+    const pauseProject = (paused: boolean) =>
+      o.ok("/actions/queue", {
+        type: "pauseProject",
+        projectId: "cb-demo-docs",
+        paused: String(paused),
+      });
+    o.h.advance(2 * 3_600_000);
+
+    await pauseItem(true);
+    o.h.advance(3_600_000);
+    await pauseProject(true);
+    o.h.advance(3_600_000);
+    await pauseItem(false);
+    o.h.advance(3_600_000);
+    await pauseProject(false);
+    expect(aging()).toBeCloseTo(2, 1);
+
+    await pauseProject(true);
+    o.h.advance(3_600_000);
+    await pauseItem(true);
+    o.h.advance(3_600_000);
+    await pauseProject(false);
+    o.h.advance(3_600_000);
+    await pauseItem(false);
+    expect(aging()).toBeCloseTo(2, 1);
+
+    o.h.advance(3_600_000);
+    expect(aging()).toBeCloseTo(3, 1);
+  });
 });
