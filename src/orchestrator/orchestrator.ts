@@ -1230,7 +1230,7 @@ export class Orchestrator {
     const keep = new Set<string>();
     for (const a of attention) {
       if (a.kind === "usage_limit") continue;
-      const key = `gate:${a.runId}:${a.occurrence ?? a.kind}`;
+      let key = `gate:${a.runId}:${a.occurrence ?? a.kind}`;
       const itemId =
         this.d.db
           .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
@@ -1238,9 +1238,11 @@ export class Orchestrator {
       const evidence: Evidence[] = [{ label: `Archon run ${a.runId}`, url: this.runUrl(a.runId) }];
       if (a.options?.length) evidence.push({ label: "Options", detail: a.options.join(", ") });
       if (itemId && isDraftExitGate(a)) {
-        const answer = await this.answerDraftExitGate(a, itemId, report);
+        const answer = await this.answerDraftExitGate(a, itemId, key, report);
         if (answer === null) continue;
-        evidence.push({ label: `Automatic "${DRAFT_EXIT_FINISH}"`, detail: answer });
+        // Its own key: the gate's earlier decision may have been resolved when `finish` was sent.
+        if (answer.stuck) key = `gate-stuck:${a.runId}:${a.occurrence}`;
+        evidence.push({ label: `Automatic "${DRAFT_EXIT_FINISH}"`, detail: answer.why });
       }
       keep.add(key);
       raiseDecision(
@@ -1264,29 +1266,38 @@ export class Orchestrator {
         this.now(),
       );
     }
-    resolveByKeyPrefix(this.d.db, "gate:", keep, "no longer waiting in Archon", this.now());
+    for (const prefix of ["gate:", "gate-stuck:"])
+      resolveByKeyPrefix(this.d.db, prefix, keep, "no longer waiting in Archon", this.now());
   }
 
   /**
-   * Answers the Draft exit gate with `finish`, once per occurrence. Returns null while no
-   * operator is needed, else why, for the operator decision: the answer was not sent, or Archon
-   * still lists the gate `GATE_STILL_LISTED_MS` after accepting it.
+   * Answers the Draft exit gate with `finish`, once per occurrence, and resolves the gate's
+   * decision `gateKey` once sent. Returns null while no operator is needed, else why, for the
+   * operator decision: the answer was not sent, or Archon still lists the gate
+   * `GATE_STILL_LISTED_MS` after accepting it (`stuck`).
    */
   private async answerDraftExitGate(
     a: AttentionItem & { occurrence: string },
     itemId: string,
+    gateKey: string,
     report: TickReport,
-  ): Promise<string | null> {
+  ): Promise<{ stuck: boolean; why: string } | null> {
     const key = `gate-finish:${a.runId}:${a.occurrence}`;
     // Archon may still list a gate it has accepted an answer for; it is never answered twice.
     const answered = decisionByKey(this.d.db, key);
     if (answered) {
       if (this.now() - Date.parse(answered.at) < GATE_STILL_LISTED_MS) return null;
-      return `Archon accepted "${DRAFT_EXIT_FINISH}" at ${answered.at} and still lists this gate, so the run has not continued. Mission Control never answers a gate twice: check the run in Archon and answer or stop it there; this decision closes once Archon no longer lists the gate`;
+      return {
+        stuck: true,
+        why: `Archon accepted "${DRAFT_EXIT_FINISH}" at ${answered.at} and still lists this gate, so the run has not continued. Mission Control never answers a gate twice: check the run in Archon and answer or stop it there; this decision closes once Archon no longer lists the gate`,
+      };
     }
     // Read now, not at the tick's start: an emergency stop engaged meanwhile stops the answer.
     if (!autonomyActive(this.d.db, this.d.config, this.now()).active)
-      return "sent only while autonomy is active and the emergency stop is clear; answer it yourself meanwhile";
+      return {
+        stuck: false,
+        why: "sent only while autonomy is active and the emergency stop is clear; answer it yourself meanwhile",
+      };
     const r = await this.act(
       "answer",
       "answer",
@@ -1295,7 +1306,7 @@ export class Orchestrator {
       ORCHESTRATOR,
       () => this.d.archon.answer(a.runId, a.occurrence, undefined, [DRAFT_EXIT_FINISH]),
     );
-    if (!r.ok) return `not sent: ${r.error}`;
+    if (!r.ok) return { stuck: false, why: `not sent: ${r.error}` };
     raiseDecision(
       this.d.db,
       {
@@ -1310,6 +1321,15 @@ export class Orchestrator {
       },
       this.now(),
     );
+    const waiting = openDecisionByKey(this.d.db, gateKey);
+    if (waiting)
+      resolveDecision(
+        this.d.db,
+        waiting.id,
+        "orchestrator",
+        `Mission Control answered "${DRAFT_EXIT_FINISH}"`,
+        this.now(),
+      );
     report.notes.push(`answered ${DRAFT_EXIT_FINISH} at the Draft gate of ${a.runId}`);
     return null;
   }

@@ -5,7 +5,12 @@ import { syntheticRuns } from "../../mocks/archon-fixtures.ts";
 import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
 import { ArchonError } from "../../src/archon/client.ts";
 import { GitHubClient, type GitHubError } from "../../src/github/client.ts";
-import { listDecisions, openByKeyPrefix, raiseDecision } from "../../src/orchestrator/decisions.ts";
+import {
+  getDecision,
+  listDecisions,
+  openByKeyPrefix,
+  raiseDecision,
+} from "../../src/orchestrator/decisions.ts";
 import { intents } from "../../src/orchestrator/intents.ts";
 import { Orchestrator } from "../../src/orchestrator/orchestrator.ts";
 import { listReports } from "../../src/orchestrator/reports.ts";
@@ -391,22 +396,30 @@ describe("attention gates", () => {
     expect(open(h, "gate:").map((d) => d.runId)).toEqual(["run-outside"]);
   });
 
-  test("a Draft gate Archon keeps listing after an accepted finish goes to the operator, unanswered", async () => {
+  test("a Draft gate Archon keeps listing after an accepted finish goes to the operator, unanswered, even when it waited for one before", async () => {
     const h = dispatcher();
     const run = await pausedAtGate(h, draftGate);
     const listed = await h.app.archon.attention();
     const attention = h.app.archon.attention.bind(h.app.archon);
     h.app.archon.attention = () => Promise.resolve(listed);
+    await h.app.orchestrator.tick();
+    const [waiting] = open(h, "gate:");
+    expect(waiting?.runId).toBe(run.id);
+
     continuous(h);
     await h.app.orchestrator.tick();
+    expect(answers(h)).toHaveLength(1);
+    expect(getDecision(h.app.db, waiting?.id ?? "")?.resolution).toBe(
+      'Mission Control answered "finish"',
+    );
     h.advance(60_000);
     await h.app.orchestrator.tick();
-    expect(open(h, "gate:")).toEqual([]);
+    expect(open(h, "gate")).toEqual([]);
 
     h.advance(5 * 60_000);
     await h.app.orchestrator.tick();
     expect(answers(h)).toHaveLength(1);
-    const [stuck] = open(h, "gate:");
+    const [stuck] = open(h, "gate-stuck:");
     expect(stuck).toMatchObject({ kind: "operator", runId: run.id });
     expect(stuck?.evidence.find((e) => e.label === 'Automatic "finish"')?.detail).toContain(
       'Archon accepted "finish" at',
@@ -414,7 +427,8 @@ describe("attention gates", () => {
 
     h.app.archon.attention = attention;
     await h.app.orchestrator.tick();
-    expect(open(h, "gate:")).toEqual([]);
+    expect(open(h, "gate")).toEqual([]);
+    expect(getDecision(h.app.db, stuck?.id ?? "")?.resolution).toBe("no longer waiting in Archon");
     expect(answers(h)).toHaveLength(1);
   });
 
