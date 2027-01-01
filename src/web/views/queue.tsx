@@ -18,12 +18,16 @@ function Fig(props: { f: Figure | null; unit: string }) {
   );
 }
 
+const MOVE_HINT =
+  "Moves past the neighbour, and past every item that shares its priority: tied items move as a group.";
+
 /** One operator action button; the queue command travels in hidden fields. */
 function Act(props: {
   ctx: PageContext;
   label: string;
   fields: Record<string, string>;
   aria?: string;
+  title?: string;
   danger?: boolean;
 }) {
   return (
@@ -31,7 +35,12 @@ function Act(props: {
       {Object.entries(props.fields).map(([k, v]) => (
         <input type="hidden" name={k} value={v} />
       ))}
-      <button type="submit" class={props.danger ? "danger" : undefined} aria-label={props.aria}>
+      <button
+        type="submit"
+        class={props.danger ? "danger" : undefined}
+        aria-label={props.aria}
+        title={props.title}
+      >
         {props.label}
       </button>
     </Form>
@@ -226,12 +235,14 @@ function ItemRow(props: {
             ctx={ctx}
             label="↑"
             aria={`Move ${item.title} up`}
+            title={MOVE_HINT}
             fields={{ type: "move", itemId: item.id, direction: "up" }}
           />
           <Act
             ctx={ctx}
             label="↓"
             aria={`Move ${item.title} down`}
+            title={MOVE_HINT}
             fields={{ type: "move", itemId: item.id, direction: "down" }}
           />
           <Act

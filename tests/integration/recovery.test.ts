@@ -190,6 +190,30 @@ describe("restart of Mission Control, Archon and the host", () => {
     expect(readdirSync(join(data, "recovery", run.id))).toHaveLength(1);
   });
 
+  test("a runs-list read failure resolves neither an owner-died nor a stale-run decision", async () => {
+    const { config } = recoveryConfig(false);
+    const h = harness({ config });
+    const { run: dead } = await launched(h);
+    dead.owner_observation = "unreachable";
+    const { run: silent } = await launched(h);
+    silent.owner_observation = "unknown";
+    silent.last_activity_at = new Date(h.now()).toISOString();
+    h.advance(61 * 60_000);
+    await h.app.orchestrator.tick();
+    const stale = () =>
+      listDecisions(h.app.db).find((d) => d.category === "recovery" && d.runId === silent.id);
+    expect(ownerDied(h, dead.id)?.status).toBe("open");
+    expect(stale()?.status).toBe("open");
+
+    const list = h.app.archon.dashboardRuns.bind(h.app.archon);
+    h.app.archon.dashboardRuns = (opts) =>
+      opts?.search ? list(opts) : Promise.reject(new Error("synthetic 502"));
+    h.advance(60_000);
+    await h.app.orchestrator.tick();
+    expect(ownerDied(h, dead.id)?.status).toBe("open");
+    expect(stale()?.status).toBe("open");
+  });
+
   test("with autoAdopt on, nothing is backed up or abandoned during an emergency stop or after the time box expired", async () => {
     const { config, data, workspaces } = recoveryConfig(true);
     const h = harness({ config });
