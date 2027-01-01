@@ -195,7 +195,9 @@ export function planReplay(input: {
   const steps = pending.map((e, i): ReplayStep => {
     const runners = input.runners[e.workflowPath] ?? [];
     const allSelfHosted = runners.length > 0 && runners.every((r) => r === "self-hosted");
-    const costly = runners.includes("larger") || (input.isPublic !== true && !allSelfHosted);
+    const imported = e.workflowPath === IMPORTED_WORKFLOW_PATH;
+    const costly =
+      !imported && (runners.includes("larger") || (input.isPublic !== true && !allSelfHosted));
     const manual = e.event === "workflow_dispatch";
     const stackTop = e.prNumber !== null && position.get(e.prNumber)?.top === true;
     const blockedRun = e.blockedRunId === null ? null : String(e.blockedRunId);
@@ -217,7 +219,11 @@ export function planReplay(input: {
       why: [
         `${e.reason} since ${e.firstBlockedAt.slice(0, 16).replace("T", " ")}`,
         stackTop ? "top of its stack" : null,
-        costly ? "uses billed minutes" : "free (standard runners on a public repository)",
+        imported
+          ? "imported from a pending-CI file: no run to re-run; check the pull request"
+          : costly
+            ? "uses billed minutes"
+            : "free (standard runners on a public repository)",
         manual ? "manually dispatched workflow" : null,
       ]
         .filter(Boolean)

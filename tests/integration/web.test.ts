@@ -1,6 +1,6 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { BILLING_REFUSAL } from "../../mocks/github.ts";
-import { listLedger } from "../../src/ci/ledger.ts";
+import { listLedger, recordImportedPending } from "../../src/ci/ledger.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { beginIntent } from "../../src/orchestrator/intents.ts";
 import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
@@ -609,6 +609,41 @@ describe("CI & limits", () => {
     const again = await ops.post("/actions/ci/confirm", { ...fields, csrf: await ops.csrf() });
     expect(flash(again)).toBe("already confirmed by ops");
     expect(h.github.writes).toEqual([]);
+  });
+
+  test("an imported CI entry's replay step offers nothing to confirm, and a confirmation is refused", async () => {
+    const { h, web } = setup(tokenAuth);
+    const entry = recordImportedPending(
+      h.app.db,
+      {
+        projectId: "cb-demo-api",
+        repo: "demo-org/demo-api",
+        prNumber: 7,
+        branch: "synthetic/rate-limits",
+        headSha: "0123456789abcdef0123456789abcdef01234567",
+        pendingJobs: ["test matrix"],
+        reasonDetail: "imported from a synthetic pending-ci file",
+        firstBlockedAt: "2026-06-01T00:00:00.000Z",
+      },
+      { name: "test", kind: "operator" },
+      h.now(),
+    );
+    if (!entry) throw new Error("no imported entry");
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const page = await (await ops.get("/ci")).text();
+    expect(page).toContain("Nothing to confirm: no run exists to re-run.");
+    expect(page).toContain("none (imported)");
+    expect(page).not.toContain("Confirm this step");
+    expect(page).not.toContain(">billed<");
+    const refused = await ops.post("/actions/ci/confirm", {
+      entryId: entry.id,
+      confirm: "true",
+      back: "/ci",
+      csrf: await ops.csrf(),
+    });
+    expect(flash(refused)).toBe("an imported entry has no run to re-run; check its pull request");
+    expect(listLedger(h.app.db)[0]?.confirmedBy).toBeNull();
   });
 });
 

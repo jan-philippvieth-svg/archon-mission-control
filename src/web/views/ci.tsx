@@ -242,7 +242,11 @@ function Ledger(props: { entries: LedgerEntry[] }) {
             </dd>
             <dt>runs</dt>
             <dd>
-              <Ext href={e.blockedRunUrl}>blocked run</Ext>
+              {e.workflowPath === IMPORTED_WORKFLOW_PATH ? (
+                "none (imported)"
+              ) : (
+                <Ext href={e.blockedRunUrl}>blocked run</Ext>
+              )}
               {e.verifiedRunUrl && (
                 <>
                   {" · "}
@@ -278,6 +282,8 @@ function Step(props: { ctx: PageContext; s: ReplayStep }) {
         <pre>
           <code>{s.command}</code>
         </pre>
+      ) : s.workflowPath === IMPORTED_WORKFLOW_PATH ? (
+        <p class="muted">Nothing to confirm: no run exists to re-run.</p>
       ) : operator ? (
         <Form ctx={ctx} action="/actions/ci/confirm" class="inline">
           <input type="hidden" name="entryId" value={s.entryId} />

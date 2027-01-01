@@ -120,10 +120,13 @@ describe("replay plan", () => {
       blockedRunUrl: null,
       reason: "unrecognised",
     });
-    expect(plan([imported]).steps[0]).toMatchObject({
+    const [step] = plan([imported]).steps;
+    expect(step).toMatchObject({
       command: null,
+      costly: false,
       link: `https://github.com/${REPO}/pull/7`,
     });
+    expect(step?.why).toContain("no run to re-run; check the pull request");
   });
 
   test("a manually dispatched workflow needs confirmation even when free", () => {
