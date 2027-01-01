@@ -113,6 +113,28 @@ export function readings(db: Db, windowId: string, limit = 50): Reading[] {
     .map(toReading);
 }
 
+/** The id of the window's newest stored reading, 0 when none; ids only grow. */
+export function latestReadingId(db: Db, windowId: string): number {
+  return (
+    db
+      .query<{ id: number | null }, [string]>(
+        "SELECT MAX(id) AS id FROM quota_readings WHERE window_id = ?",
+      )
+      .get(windowId)?.id ?? 0
+  );
+}
+
+/** Whether a reading stored after `afterId` shows the window left exhaustion: below 100 % or with a reset time. */
+export function leftExhaustionSince(db: Db, windowId: string, afterId: number): boolean {
+  return db
+    .query<ReadingRow, [string, number]>(
+      "SELECT * FROM quota_readings WHERE window_id = ? AND id > ?",
+    )
+    .all(windowId, afterId)
+    .map(toReading)
+    .some((r) => r.resetAt !== null || (percentOf(r) ?? 0) < 100);
+}
+
 const manualSchema = z.object({
   windowId: z.string().min(1),
   used: z.number().finite().nonnegative(),
