@@ -6,7 +6,10 @@ database copies and run backups under `<dataDir>/backups/` and `<dataDir>/recove
 not part of a Mission Control backup — copy them separately if you rely on them.
 
 With Compose, the scripts in `deploy/` do everything below. Each has `--help` and `--dry-run`, and
-none deletes data without an explicit flag.
+none deletes data without an explicit flag. Each passes a `compose.override.yaml` (or
+`compose.override.yml`) next to `compose.yaml` as the last compose file, as a plain
+`docker compose` would load it, unless `.env` says `AMC_COMPOSE_OVERRIDE=off`, and first says
+which files it uses (`compose files: compose.yaml compose.override.yaml`).
 
 ## Backup
 
@@ -78,6 +81,11 @@ with token sign-in, to 0.2.0. Such a checkout has no `VERSION` file, so `.env` s
 `archon-mission-control:0.2.0` beside it and keeps `:local` for the rollback. Run every step as
 the user that owns the directory. Rehearse first (below).
 
+An installation that keeps changes of its own in `compose.override.yaml`, such as the network it
+reaches Archon by, keeps them: the new checkout's scripts pass that file after the build overlay.
+`94cde01`'s own scripts pass `-f compose.yaml` and so leave the override out; that is why the
+rollback below runs the new checkout's `rollback.sh` before it returns to `94cde01`.
+
 ### What the update changes
 
 **Database.** Five migrations run at the first start, in one transaction each, and take the schema
@@ -98,7 +106,8 @@ its GitHub owner ([architecture D22](architecture.md)); no other row changes:
 The rollback restores the pre-update snapshot (schema 4), so it does not depend on undoing them.
 
 **Configuration.** Every key below is new since `94cde01`. An existing configuration without them
-parses unchanged; each default is off, or only holds or reports and never writes:
+parses unchanged; each default is off, or only holds or reports and never writes, except that the
+scripts now pass the override a plain `docker compose` loads:
 
 | Key                                                                           | Default                                                | Effect on a read-only installation                                                                                                                                            |
 | ----------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -113,6 +122,7 @@ parses unchanged; each default is off, or only holds or reports and never writes
 | `health.cgroupPath`                                                           | unset                                                  | none: health reads Mission Control's own cgroup, as before                                                                                                                    |
 | `quota.holdUntilConfigured`                                                   | `true`                                                 | holds autonomous launches while included usage is not configured; autonomy is disabled                                                                                        |
 | `.env` `AMC_HOST_OVERLAY`, `AMC_ARCHON_WORKSPACES`                            | absent (= `off`), empty                                | none: Compose runs without `compose.host.yaml`                                                                                                                                |
+| `.env` `AMC_COMPOSE_OVERRIDE`                                                 | absent (= `on`)                                        | the `deploy/` scripts pass `compose.override.yaml` when it exists, as the last compose file; without one, none                                                                |
 
 The dispatcher has no key of its own: it is the orchestrator's tick, which launches only while
 autonomy is active, and autonomy cannot be enabled while `access.readOnly` is `true`. The new
@@ -135,12 +145,17 @@ grep -E '"workflow": *"archon-(build|merge)-queue"' mission-control.config.json 
 deploy/backup.sh --label pre-update-manual
 git fetch origin
 git checkout --detach <NEW_COMMIT>
-deploy/update.sh --build --version 0.2.0 --dry-run
+deploy/update.sh --build --version 0.2.0 --dry-run   # compose files: … compose.override.yaml
 deploy/update.sh --build --version 0.2.0
 chmod 600 backups/*                # backups written before 0.2.0 kept the umask's mode
 docker compose exec mission-control amc validate
 curl -fsS http://127.0.0.1:4310/healthz
+docker inspect -f '{{json .NetworkSettings.Networks}}' "$(docker compose ps -q mission-control)"
 ```
+
+The dry run's first line lists the compose files; with an override it ends in
+`compose.override.yaml`. The last command shows the container's networks: every network the
+override attaches is still there.
 
 `update.sh` takes its own `pre-update-local` backup and records `local` and that backup in
 `.amc-state/` for the rollback. Then check: the banner still says the instance is read-only;
@@ -183,13 +198,20 @@ the test with the same client and connection as before the update:
 ### Rollback
 
 ```sh
-cd /opt/archon-mission-control
-git checkout --detach 94cde01c2b2cc5c09a8dac1c0a136e821f598951
-deploy/rollback.sh --dry-run
+cd /opt/archon-mission-control     # still on the new checkout
+deploy/rollback.sh --dry-run       # compose files: … compose.override.yaml
 deploy/rollback.sh --yes           # AMC_VERSION -> local, database from the pre-update snapshot
-docker compose up -d --wait mission-control    # applies the 94cde01 compose.yaml (it has no overlays)
+git checkout --detach 94cde01c2b2cc5c09a8dac1c0a136e821f598951
+docker compose up -d --wait mission-control    # no -f: loads compose.yaml and compose.override.yaml
 docker compose exec mission-control amc validate
 ```
+
+Roll back with the new checkout's scripts: they pass the override, and the rollback needs only
+what the update kept, the image tag `local` and the pre-update snapshot recorded in
+`.amc-state/`. `94cde01`'s scripts would recreate the container without the override. Only then
+check out `94cde01`; the plain `docker compose up` applies its `compose.yaml` (it differs from
+0.2.0's in comments only) and loads the override by itself. Recreate by hand this way, without
+`-f`, while on `94cde01`.
 
 The rollback restores the pre-update snapshot: decisions, queue edits, sessions, AI connections
 and guard state written since the update are replaced, and the replaced files stay under
@@ -207,10 +229,29 @@ cd /opt/amc-rehearsal
 printf 'COMPOSE_PROJECT_NAME=amc-rehearsal\n' >> .env   # separate containers and volume
 sed -i 's/^AMC_PUBLISH_PORT=.*/AMC_PUBLISH_PORT=4311/' .env
 grep -q '^AMC_PUBLISH_PORT=' .env || printf 'AMC_PUBLISH_PORT=4311\n' >> .env
+grep -nE 'container_name|ports|external|name:' compose.override.y*ml   # see below
 deploy/restore.sh backups/<the pre-rehearsal file>.db --yes
 ```
 
-`COMPOSE_PROJECT_NAME` takes precedence over `name:` in `compose.yaml`. Then run the update and
+`COMPOSE_PROJECT_NAME` takes precedence over `name:` in `compose.yaml`. The copy's scripts pass
+its `compose.override.yaml`, as production's do, so check that file before the restore for
+anything that names production's resources rather than the project's:
+
+- `container_name`: the copy's container would claim production's name;
+- fixed host `ports`: they add to `AMC_PUBLISH_PORT`'s and collide with production's;
+- volumes with `external: true` or a `name:`: the copy would restore into production's data.
+
+Neutralise them in the copy only, one of two ways:
+
+- Rewrite the copy's `compose.override.yaml` into a rehearsal-only override: keep what the
+  rehearsal tests, such as the network Mission Control reaches Archon by, and delete
+  `container_name`, the fixed ports and the external volumes, or give them the rehearsal's own
+  names and ports. The copy's file overrides production's, which stays untouched.
+- Or set `AMC_COMPOSE_OVERRIDE=off` in the copy's `.env`: the scripts then leave the override
+  out, and the copy runs without what it adds (so without that network; set `AMC_ARCHON_URL` to
+  an address the copy reaches).
+
+Every script's first line, `compose files: …`, shows which of the two is in force. Then run the update and
 the rollback above with `/opt/amc-rehearsal` in place of `/opt/archon-mission-control` and port
 4311 in place of 4310. Before the update,
 after it and after the rollback, compare `/healthz`, `amc validate` and the item counts on the
