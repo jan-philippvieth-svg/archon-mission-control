@@ -58,6 +58,9 @@ const USAGE = `usage: amc <command> [options]
   import-legacy --manifest FILE [--dry-run]
                                         read the file-kept backlog the manifest lists into the
                                         queue, every item paused; --dry-run writes nothing
+  activation approve --stage ID --note TEXT [--as OPERATOR]
+                                        record the owner's written approval of an activation
+                                        stage (docs/activation.md) in the audit; changes nothing
   sessions list                         signed-in sessions per user and the next to expire
   sessions revoke (--all | --user NAME) sign out every session, or every session of one user;
                                         run it after rotating a sign-in token
@@ -89,6 +92,20 @@ class UsageError extends Error {}
 
 const LEGACY_IMPORT: Actor = { name: "amc import-legacy", kind: "operator" };
 const SESSIONS_CLI: Actor = { name: "amc sessions", kind: "operator" };
+
+/** The stages of docs/activation.md, in the order they run. */
+export const ACTIVATION_STAGES = [
+  "0",
+  "1-import",
+  "2",
+  "3",
+  "4",
+  "1-cutover",
+  "5",
+  "6",
+  "7",
+  "archon-slice",
+] as const;
 
 function args(
   argv: string[],
@@ -248,6 +265,38 @@ async function connectionCommand(app: App, rest: string[], io: CliIo): Promise<n
   throw new UsageError("connection needs create, list, revoke or test");
 }
 
+/** Records an approval only: the stage's switches stay with the reviewed configuration and the operator. */
+function activationCommand(config: Config, rest: string[], io: CliIo): number {
+  const [sub, ...more] = rest;
+  if (sub !== "approve") throw new UsageError("activation needs approve");
+  const v = args(more, {
+    stage: { type: "string" },
+    note: { type: "string" },
+    as: { type: "string" },
+  });
+  const stage = ACTIVATION_STAGES.find((s) => s === v.stage);
+  if (!stage)
+    throw new UsageError(
+      `activation approve needs --stage, one of ${ACTIVATION_STAGES.join(", ")}`,
+    );
+  const note = (v.note as string | undefined)?.trim() ?? "";
+  if (!note || note.length > 2000)
+    throw new UsageError(
+      "activation approve needs --note with the owner's written approval (at most 2000 characters)",
+    );
+  const actor = operatorActor(operatorFor(config, v.as as string | undefined));
+  const db = openDatabase(config.dataDir);
+  try {
+    audit(db, actor, "activation.approve", `stage-${stage}`, "ok", { note });
+  } finally {
+    db.close();
+  }
+  io.stderr(
+    `approval of stage ${stage} recorded in the audit as activation.approve by ${actor.name}\n`,
+  );
+  return 0;
+}
+
 async function sessionsCommand(config: Config, rest: string[], io: CliIo): Promise<number> {
   const [sub, ...more] = rest;
   if (sub !== "list" && sub !== "revoke") throw new UsageError("sessions needs list or revoke");
@@ -370,6 +419,8 @@ async function run(command: string | undefined, rest: string[], io: CliIo): Prom
         app.db.close();
       }
     }
+    case "activation":
+      return activationCommand(config(), rest, io);
     case "sessions":
       return await sessionsCommand(config(), rest, io);
     case "mcp": {
