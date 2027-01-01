@@ -1,0 +1,24 @@
+{
+  "schema": "pending-ci/1",
+  "reason": "Synthetic: GitHub Actions refused jobs for the rest of the month.",
+  "recorded": "2026-12-31",
+  "items": [
+    {
+      "repo": "demo-org/demo-api",
+      "pr": 7,
+      "branch": "synthetic/rate-limits",
+      "head": "0123456789abcdef0123456789abcdef01234567",
+      "pending": ["ci.yml test matrix", "lint"],
+      "status": "UNVERIFIED"
+    },
+    {
+      "repo": "demo-org/demo-api",
+      "pr": 8,
+      "branch": "synthetic/health",
+      "head": "abcdef1",
+      "pending": ["ci.yml test matrix"],
+      "status": "UNVERIFIED"
+    }
+  ],
+  "plan": "Synthetic free text the importer does not read."
+}

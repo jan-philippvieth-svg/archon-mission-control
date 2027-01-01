@@ -45,7 +45,8 @@ export function redactForAssistant(text: string): string {
   return out;
 }
 
-function stripHidden(text: string): string {
+/** Removes terminal escape sequences and characters that hide or reorder text. */
+export function stripHidden(text: string): string {
   let out = "";
   for (const ch of text.replace(ANSI, "")) if (!hidden(ch.codePointAt(0) ?? 0)) out += ch;
   return out;

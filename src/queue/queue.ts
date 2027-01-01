@@ -114,6 +114,7 @@ export const createCommandSchema = z.object({
   issueNumber: z.number().int().positive().optional(),
   issueUrl: z.string().url().optional(),
   labels: z.array(z.string()).optional(),
+  manualScore: z.number().optional(),
   ...scopeFields,
 });
 
@@ -392,8 +393,8 @@ export class Queue {
           this.db
             .query(
               `INSERT INTO work_items (id, project_id, title, body, source, issue_number, issue_url, labels, task_class, workflow,
-               state, branch, base_branch, files, interfaces, databases, ports, isolated, created_by, created_at, waiting_since, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+               manual_rank, state, branch, base_branch, files, interfaces, databases, ports, isolated, created_by, created_at, waiting_since, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
             )
             .run(
               id,
@@ -406,6 +407,7 @@ export class Queue {
               JSON.stringify(cmd.labels ?? []),
               cmd.taskClass ?? projectConfig?.defaultTaskClass ?? "medium",
               cmd.workflow ?? null,
+              cmd.manualScore ?? null,
               cmd.branch ?? null,
               cmd.baseBranch ?? null,
               JSON.stringify(cmd.files ?? []),

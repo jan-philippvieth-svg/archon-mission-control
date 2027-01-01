@@ -1,0 +1,36 @@
+{
+  "schema": "amc-import-manifest/1",
+  "projects": {
+    "demo-api": {
+      "rules": [
+        "No universal ETL, data-quality, data-warehouse or comparable components for standalone marketing; no publishing; demo-api only outside the Data & Analytics area"
+      ]
+    }
+  },
+  "files": [
+    {
+      "path": "demo-api/operator-prompts/ws-a.md",
+      "project": "demo-api",
+      "kind": "work-order",
+      "status": "done"
+    },
+    { "path": "demo-api/operator-prompts/ws-c.md", "project": "demo-api", "kind": "work-order" },
+    {
+      "path": "demo-api/operator-prompts/pending-ci.json",
+      "project": "demo-api",
+      "kind": "pending-ci"
+    },
+    {
+      "path": "demo-web/prompts/ap2-synthetic-search.md",
+      "project": "cb-demo-web",
+      "kind": "work-order"
+    },
+    { "path": "demo-web/prompts/analysis-report.md", "project": "demo-web", "kind": "report" },
+    {
+      "path": "demo-docs/prompts/backlog.md",
+      "project": "demo-docs",
+      "kind": "backlog",
+      "priority": 30
+    }
+  ]
+}

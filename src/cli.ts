@@ -20,6 +20,15 @@ import { type App, createApp } from "./app.ts";
 import { ConfigError, loadConfig, loadSecrets, readSecret } from "./config/load.ts";
 import type { Config } from "./config/schema.ts";
 import { logToStderr, registerSecret } from "./log.ts";
+import {
+  applyImport,
+  countNew,
+  formatPlan,
+  ImportError,
+  parseManifest,
+  planImport,
+} from "./queue/import-legacy.ts";
+import type { Actor } from "./store/audit.ts";
 import { BackupError, backupTo, exportAudit, restoreFrom } from "./store/backup.ts";
 import { DB_FILE } from "./store/db.ts";
 import { formatExposeHuman, runExposeCheck } from "./validate/expose.ts";
@@ -40,6 +49,9 @@ const USAGE = `usage: amc <command> [options]
   backup (--stdout | --out FILE)        consistent copy of the Mission Control database
   restore (--stdin | --file FILE)       replace the database with a checked backup (service stopped)
   audit-export [--since ISO] [--out FILE]  audit log as JSON Lines
+  import-legacy --manifest FILE [--dry-run]
+                                        read the file-kept backlog the manifest lists into the
+                                        queue, every item paused; --dry-run writes nothing
   mcp                                   read-only MCP server on stdio for one AI connection
                                         (its token in AMC_MCP_TOKEN or AMC_MCP_TOKEN_FILE)
   connection create --name N --client TYPE --transport stdio|http --scope PROJECT...
@@ -65,6 +77,8 @@ export interface CliIo {
 }
 
 class UsageError extends Error {}
+
+const LEGACY_IMPORT: Actor = { name: "amc import-legacy", kind: "operator" };
 
 function args(
   argv: string[],
@@ -287,6 +301,32 @@ async function run(command: string | undefined, rest: string[], io: CliIo): Prom
       else await io.stdout(lines);
       return 0;
     }
+    case "import-legacy": {
+      const v = args(rest, { manifest: { type: "string" }, "dry-run": { type: "boolean" } });
+      if (!v.manifest) throw new UsageError("import-legacy needs --manifest FILE");
+      const file = v.manifest as string;
+      let text: string;
+      try {
+        text = readFileSync(file, "utf8");
+      } catch (err) {
+        throw new ImportError(`cannot read ${file}: ${(err as NodeJS.ErrnoException).code}`);
+      }
+      const manifest = parseManifest(text);
+      const app = createApp({ config: config(), secrets: loadSecrets(io.env), reader: true });
+      try {
+        const ctx = { db: app.db, config: app.config, queue: app.queue, now: app.clock() };
+        const plan = planImport(manifest, file, ctx);
+        await io.stdout(formatPlan(plan));
+        const dryRun = Boolean(v["dry-run"]);
+        const n = dryRun ? countNew(plan) : applyImport(plan, ctx, LEGACY_IMPORT);
+        io.stderr(
+          `${dryRun ? "dry run, nothing written; would create" : "created"} ${n.items} paused item(s), ${n.decisions} operator decision(s), ${n.ci} unverified CI record(s)\n`,
+        );
+        return 0;
+      } finally {
+        app.db.close();
+      }
+    }
     case "mcp": {
       args(rest, {});
       // stdout carries the protocol from here on; everything else goes to stderr.
@@ -338,7 +378,11 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
       io.stderr(`${err.message}\n`);
       return 2;
     }
-    if (err instanceof BackupError || err instanceof ConnectionError) {
+    if (
+      err instanceof BackupError ||
+      err instanceof ConnectionError ||
+      err instanceof ImportError
+    ) {
       io.stderr(`${err.message}\n`);
       return 1;
     }
