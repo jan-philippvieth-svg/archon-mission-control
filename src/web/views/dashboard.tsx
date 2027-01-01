@@ -7,6 +7,7 @@ import type { Decision } from "../../orchestrator/decisions.ts";
 import type { CompletionReport } from "../../orchestrator/reports.ts";
 import { readState } from "../../orchestrator/state.ts";
 import { autonomySummary, type ReadModel, type Sourced, type StoredRun } from "../data.ts";
+import { ClassPill, RecoveryLogTable } from "./recovery.tsx";
 import {
   BarChart,
   Card,
@@ -643,10 +644,7 @@ function RunTable(props: { model: ReadModel; runs: StoredRun[] }) {
               <td>{run.codebase_name ?? run.codebase_id ?? "—"}</td>
               <td>{run.workflow_name}</td>
               <td>
-                <Pill text={run.status} />
-                {run.owner_observation === "unreachable" && (
-                  <Pill text="owner unreachable" tone="failed" />
-                )}
+                <Pill text={run.status} /> <ClassPill c={props.model.runClass(run)} />
               </td>
               <td>
                 {run.current_step_name ?? <span class="muted">—</span>}
@@ -671,72 +669,6 @@ function RunTable(props: { model: ReadModel; runs: StoredRun[] }) {
       </table>
     </div>
   );
-}
-
-function RecoveryHistory(props: { model: ReadModel }) {
-  const { model } = props;
-  const rows = model.app.db
-    .query<
-      {
-        id: string;
-        kind: string;
-        item_id: string | null;
-        run_id: string | null;
-        actor: string;
-        created_at: string;
-        outcome: string;
-        params: string;
-      },
-      []
-    >(
-      "SELECT id, kind, item_id, run_id, actor, created_at, outcome, params FROM action_intents WHERE kind IN ('resume', 'abandon', 'cancel-for-pause') OR (kind = 'launch' AND json_extract(params, '$.adoptRunId') IS NOT NULL) ORDER BY created_at DESC LIMIT 50",
-    )
-    .all()
-    .filter(
-      (r) =>
-        (r.run_id ? model.storedRun(r.run_id) !== null : true) &&
-        (!r.item_id || model.canSee(safeProject(model, r.item_id))),
-    );
-  if (rows.length === 0) return <Empty text="no recovery actions yet" />;
-  return (
-    <table>
-      <thead>
-        <tr>
-          <th scope="col">When</th>
-          <th scope="col">Action</th>
-          <th scope="col">Run / item</th>
-          <th scope="col">By</th>
-          <th scope="col">Outcome</th>
-        </tr>
-      </thead>
-      <tbody>
-        {rows.map((r) => (
-          <tr>
-            <td>
-              <When at={r.created_at} />
-            </td>
-            <td>{r.kind === "launch" ? "adopt (launch with adopt_run_id)" : r.kind}</td>
-            <td>
-              {r.run_id ? <a href={`/runs/${encodeURIComponent(r.run_id)}`}>{r.run_id}</a> : "—"}
-              {r.item_id ? <span class="muted"> · {r.item_id}</span> : null}
-            </td>
-            <td>{r.actor}</td>
-            <td>
-              <Pill text={r.outcome} />
-            </td>
-          </tr>
-        ))}
-      </tbody>
-    </table>
-  );
-}
-
-function safeProject(model: ReadModel, itemId: string): string | null {
-  try {
-    return model.app.queue.item(itemId).projectId;
-  } catch {
-    return null;
-  }
 }
 
 export function DeveloperPage(props: { ctx: PageContext }) {
@@ -811,8 +743,11 @@ export function DeveloperPage(props: { ctx: PageContext }) {
       <Card title="Completion reports, test reports and artifacts" wide>
         <ReportTable reports={model.reports(20)} empty="no completion reports yet" />
       </Card>
-      <Card title="Recovery history" wide>
-        <RecoveryHistory model={model} />
+      <Card title="Recovery log" wide>
+        <RecoveryLogTable entries={model.recoveryLog(20)} />
+        <p>
+          <a href="/recovery">Recovery</a>: runs by class, resume checks and the full log.
+        </p>
       </Card>
     </Layout>
   );
@@ -840,6 +775,7 @@ export function RunPage(props: {
   const nodes = "data" in detail ? detail.data.run.nodes : null;
   const done = nodes?.filter((n) => n.state === "completed").length ?? null;
   const decisions = model.decisions({ limit: 200 }).filter((d) => d.runId === run.id);
+  const runClass = model.runClass(run);
   return (
     <Layout ctx={ctx} title={`Run ${run.id}`}>
       <div class="grid">
@@ -876,6 +812,10 @@ export function RunPage(props: {
             </dd>
             <dt>Owner</dt>
             <dd>{run.owner_observation ?? "not reported"}</dd>
+            <dt>Class</dt>
+            <dd>
+              <ClassPill c={runClass} /> <span class="muted">{runClass.evidence.join("; ")}</span>
+            </dd>
             <dt>Reported cost</dt>
             <dd>
               <Usd v={stored.costUsd} />

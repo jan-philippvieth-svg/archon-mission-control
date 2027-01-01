@@ -1,7 +1,7 @@
 // The read-only tool registry. Handlers read through the realm- and scope-filtered ReadModel
 // and pure helpers only; nothing here writes, launches, or calls anything but Archon reads.
 import { z } from "zod";
-import type { RunDetail } from "../archon/types.ts";
+import type { ArchonRun, RunDetail } from "../archon/types.ts";
 import { STALE_AFTER_DAYS } from "../github/hygiene.ts";
 import { storedAssessment } from "../health/monitor.ts";
 import { billedCost, reportedUsage } from "../metrics/metrics.ts";
@@ -158,6 +158,11 @@ function scoped(ctx: ToolContext, project: string | undefined): (id: string | nu
 
 const ACTIVE_RUN_STATUSES = new Set(["pending", "running", "paused"]);
 
+function runClass(ctx: ToolContext, run: ArchonRun) {
+  const c = ctx.model.runClass(run);
+  return { class: c.class, classEvidence: c.evidence.map((e) => untrusted(e, BUDGET.text)) };
+}
+
 export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
   readTool(CONTRACTS.list_projects, (ctx) => {
     const items = ctx.model.app.queue.items({ states: ["queued", "active"] });
@@ -248,6 +253,7 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
         startedAt: r.started_at,
         lastActivityAt: r.last_activity_at,
         ownerObservation: r.owner_observation ?? null,
+        ...runClass(ctx, r),
         itemId: ctx.model.storedRun(r.id)?.itemId ?? null,
       }),
     );
@@ -703,6 +709,36 @@ export const READ_TOOLS: readonly ReadTool[] = Object.freeze([
       },
       sources: [database(ctx)],
     };
+  }),
+
+  readTool(CONTRACTS.get_recovery_log, (ctx, input) => {
+    const inProject = scoped(ctx, input.project);
+    const entries = ctx.model.recoveryLog(500).filter((e) => inProject(e.projectId));
+    const { mapped, page } = paginate(
+      "get_recovery_log",
+      entries,
+      input,
+      input.project ?? "",
+      (e) => ({
+        at: e.at,
+        runId: e.runId,
+        project: e.projectId,
+        class: e.class,
+        classEvidence: e.classEvidence.map((t) => untrusted(t, BUDGET.text)),
+        action: e.action,
+        outcome: e.outcome,
+        by:
+          e.actorKind === "orchestrator"
+            ? ("autonomous" as const)
+            : e.actorKind === "operator"
+              ? ("operator" as const)
+              : ("system" as const),
+        backup: untrustedOrNull(e.backup, BUDGET.text),
+        manifestSha256: e.manifestSha256,
+        reason: untrustedOrNull(e.reason, BUDGET.text),
+      }),
+    );
+    return { data: { entries: mapped }, sources: [database(ctx)], page };
   }),
 
   readTool(CONTRACTS.get_pr_hygiene, (ctx, input) => {

@@ -12,9 +12,9 @@ import type { GitHubClient } from "../github/client.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import {
   backupRun,
-  checkoutFacts,
   inventoryEntry,
   latestBackup,
+  recoveryCheck,
   type RunBackup,
 } from "../health/runbook.ts";
 import { log } from "../log.ts";
@@ -80,13 +80,7 @@ import {
   workflowScopeRecovery,
 } from "./dispatch.ts";
 import { mandateVerdict } from "./mandate.ts";
-import {
-  type Classification,
-  classifyRun,
-  isContinuationInFlight,
-  type ResumeCheck,
-  resumeCheck,
-} from "./recovery.ts";
+import { type Classification, classifyRun, isContinuationInFlight } from "./recovery.ts";
 import { type CompletionReport, writeCompletionReport } from "./reports.ts";
 import { acquireLease, autonomyActive, READ_ONLY_REASON, readState } from "./state.ts";
 
@@ -165,7 +159,17 @@ function backupDetail(backup: StopBackup): Record<string, unknown> {
     : { backup: `no backup: ${backup.reason}` };
 }
 
-/** A resume, respond or adopt is keyed by the run and the end it continues from. */
+type RecoveryAction = "recover" | "abandon" | "cancel" | "resume" | "adopt";
+
+/** The Archon actions the recovery log records: every resume, abandon, cancel and adopt. */
+function recoveryActionOf(kind: IntentKind, params: Record<string, unknown>): RecoveryAction | null {
+  if (kind === "resume" || kind === "abandon") return kind;
+  if (kind === "cancel-for-pause") return "cancel";
+  if (kind === "launch" && typeof params.adoptRunId === "string") return "adopt";
+  return null;
+}
+
+/** A resume of a failed run is keyed by the run and the end it continues from. */
 const resumeKey = (run: ArchonRun) => `resume:${run.id}:${endedAt(run)}`;
 
 const LEASE_HELD = "another instance holds the orchestrator lease";
@@ -426,10 +430,17 @@ export class Orchestrator {
     actor: Actor,
     call: () => Promise<unknown>,
   ): Promise<ActResult> {
+    const recovery = recoveryActionOf(kind, params);
+    const recoveryRun = kind === "launch" ? params.adoptRunId : target.runId;
+    const logged = (outcome: "ok" | "refused" | "failed", detail: Record<string, unknown> = {}) => {
+      if (recovery && typeof recoveryRun === "string")
+        this.logRecovery(actor, recovery, recoveryRun, outcome, { ...params, ...detail });
+    };
     const refuse = (reason: string, contested: boolean) => {
       audit(this.d.db, actor, `archon.${kind}`, target.runId ?? target.itemId ?? null, "refused", {
         reason,
       });
+      logged("refused", { reason });
       return contested
         ? ({ ok: false, error: reason, status: null, contested } as const)
         : ({ ok: false, error: reason, status: null } as const);
@@ -467,6 +478,7 @@ export class Orchestrator {
         "ok",
         params,
       );
+      logged("ok");
       return { ok: true, result, intentId };
     } catch (err) {
       const error = (err as Error).message;
@@ -478,6 +490,7 @@ export class Orchestrator {
           ...params,
           reason: skipped,
         });
+        logged("refused", { reason: skipped });
         return { ok: false, error: skipped, status, contested: true };
       }
       // A timeout or lost connection leaves the outcome unknown. A launch stays pending so
@@ -495,6 +508,7 @@ export class Orchestrator {
         ...params,
         error,
       });
+      logged("failed", { error });
       return { ok: false, error, status };
     }
   }
@@ -1746,7 +1760,7 @@ export class Orchestrator {
    */
   private logRecovery(
     actor: Actor,
-    action: "recover" | "abandon" | "cancel" | "resume" | "adopt",
+    action: RecoveryAction,
     runId: string,
     outcome: "ok" | "refused" | "failed",
     detail: Record<string, unknown>,
@@ -1842,14 +1856,6 @@ export class Orchestrator {
       actor,
       () => this.d.archon.abandon(runId),
     );
-    this.logRecovery(
-      actor,
-      "abandon",
-      runId,
-      r.ok ? "ok" : r.contested ? "refused" : "failed",
-      { ...params, ...backupDetail(backup), ...(r.ok ? {} : { error: r.error }) },
-      live,
-    );
     if (!r.ok) return r;
     raiseDecision(
       this.d.db,
@@ -1891,10 +1897,6 @@ export class Orchestrator {
     const r = await this.act("cancel-for-pause", "cancel", { itemId, runId }, detail, actor, () =>
       this.d.archon.cancel(runId),
     );
-    this.logRecovery(actor, "cancel", runId, r.ok ? "ok" : "failed", {
-      ...detail,
-      ...(r.ok ? {} : { error: r.error }),
-    });
     return {
       r,
       backup: backup.ok
@@ -1950,20 +1952,17 @@ export class Orchestrator {
       refuse(
         `skipped, in flight: intent ${inFlight.id} (${inFlight.kind}) on run ${runId} has no outcome yet`,
       );
-    const entry = inventoryEntry(
+    const check = recoveryCheck(
       {
         id: runId,
         status: run.status,
         working_path: run.working_path ?? null,
         owner_observation: run.owner_observation ?? null,
       },
+      run.nodes,
       this.d.config.archon,
+      this.d.config.dataDir,
     );
-    const check: ResumeCheck = resumeCheck({
-      status: run.status,
-      nodes: run.nodes,
-      ...checkoutFacts(entry, latestBackup(this.d.config.dataDir, runId)),
-    });
     const decided = { verdict: check.verdict, reasons: check.reasons };
     if (check.verdict === "manual")
       refuse(`run ${runId} needs a manual recovery: ${check.reasons.join("; ")}`, decided);
@@ -2009,14 +2008,6 @@ export class Orchestrator {
         actor,
         () => this.d.archon.resume(runId),
       );
-      this.logRecovery(
-        actor,
-        "resume",
-        runId,
-        r.ok ? "ok" : r.contested ? "refused" : "failed",
-        { ...detail, ...(r.ok ? {} : { error: r.error }) },
-        run,
-      );
       if (!r.ok) throw new ActionError(r.error);
       this.relinkResumed(itemId, runId, actor);
       return `resume sent for run ${runId} after a complete backup to ${describeBackup(backup)}; Archon continues it detached and skips its completed nodes`;
@@ -2028,7 +2019,7 @@ export class Orchestrator {
       throw new ActionError(reason);
     }
     this.d.queue.apply({ type: "requeue", itemId: item.id }, actor);
-    this.logRecovery(actor, "adopt", runId, "ok", detail, run);
+    this.logRecovery(actor, "recover", runId, "ok", { ...detail, requeued: item.id }, run);
     return `requeued ${item.id} after a complete backup to ${describeBackup(backup)}; its next launch adopts run ${runId}`;
   }
 

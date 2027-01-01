@@ -302,8 +302,8 @@ export function RunbookPage(props: {
               <input type="hidden" name="type" value="abandon" />
               <input type="hidden" name="runId" value={e.runId} />
               <label>
-                <input type="checkbox" name="confirm" value="true" required /> back up uncommitted
-                work of {e.runId}, then abandon (refused without a backup)
+                <input type="checkbox" name="confirm" value="true" required /> back up run {e.runId}{" "}
+                completely, then abandon (refused without a backup)
               </label>
               <button type="submit" class="danger">
                 Abandon {e.runId}

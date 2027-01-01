@@ -32,7 +32,7 @@ are filtered on the server, and actions on items, runs or decisions of another r
 Decisions that belong to no project are shown in every realm, so they name no repository, run or
 error; the page they link to shows that detail filtered by realm ([architecture D21](architecture.md)).
 
-**AI assistant access.** ChatGPT, Claude and other MCP clients read through thirteen read-only
+**AI assistant access.** ChatGPT, Claude and other MCP clients read through fourteen read-only
 tools, over stdio or `/mcp` and `/api/read/v1` on the same port. Each connection is created by an
 operator with explicit projects and an expiry, authenticates with a hashed bearer token or OAuth
 2.1 with PKCE, is re-checked on every request (revocation is immediate), rate limited and audited

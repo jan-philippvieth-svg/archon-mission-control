@@ -66,13 +66,13 @@ installation's directory (`/opt/archon-mission-control` for a source checkout).
    `expose.tls` and `expose.cookie` (nothing is exposed), `[PASS]` for `expose.routes`,
    `expose.rate-limits` and `expose.dashboard` ("the dashboard port is published on 127.0.0.1
    only"), and `expose.scopes` (`[PASS]` or `[WARN]`, depending on HTTP connections) lists
-   "13 of 13 tools are read-only". Any other result means the exposure changed: stop and read [go public over HTTPS](https-exposure.md). An
+   "14 of 14 tools are read-only". Any other result means the exposure changed: stop and read [go public over HTTPS](https-exposure.md). An
    installation the owner exposed on purpose must pass `amc expose-check --url https://<host>`
    instead.
 3. **The owner's local MCP acceptance** from the update runbook,
    [Repeat the AI read-tool acceptance test](backup-restore-update.md#repeat-the-ai-read-tool-acceptance-test),
    with the same client and connection each time: `amc connection test <ID>` passes; `tools/list`
-   shows the 13 tools, each `readOnlyHint: true`; each tool answers once with the `apiVersion: "1"`
+   shows the 14 tools, each `readOnlyHint: true`; each tool answers once with the `apiVersion: "1"`
    envelope, and `get_run_progress` is called with a real run id, taken from `list_active_runs`
    or from a run link on the Overview. From stage 4 on, use a run of the drill project or of a
    Mission Control item.

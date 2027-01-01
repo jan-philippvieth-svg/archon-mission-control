@@ -590,11 +590,22 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
         form(
           run("abandon"),
           <label>
-            <input type="checkbox" name="confirm" value="true" required /> back up uncommitted work,
-            then abandon (refused without a backup)
+            <input type="checkbox" name="confirm" value="true" required /> back up the run
+            completely, then abandon (refused without a backup)
           </label>,
           "Abandon run",
           true,
+        )}
+      {!blocked &&
+        (d.category === "owner-died" || d.category === "failure") &&
+        d.runId &&
+        form(
+          run("recover"),
+          <label>
+            <input type="checkbox" name="confirm" value="true" required /> read Archon again, back
+            up the run completely, then resume or adopt it as its resume check decides
+          </label>,
+          "Recover run",
         )}
       {d.itemId &&
         d.category !== "launch-unconfirmed" &&

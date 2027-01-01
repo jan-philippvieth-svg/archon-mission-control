@@ -55,6 +55,12 @@ import { type Intent, intents } from "../orchestrator/intents.ts";
 import type { QueueView } from "../orchestrator/planner.ts";
 import type { PullWithChecks } from "../orchestrator/poller.ts";
 import {
+  type Classification,
+  classifyRun,
+  RUN_CLASSES,
+  type RunClass,
+} from "../orchestrator/recovery.ts";
+import {
   type CompletionReport,
   getReport,
   itemReports,
@@ -188,6 +194,24 @@ export interface CapacityItem {
 
 /** Stands in for the id of a run the user may not see. */
 export const HIDDEN_RUN = "hidden";
+
+/** One entry of the recovery log: an audited `recovery.<action>` entry, as the Recovery page shows it. */
+export interface RecoveryLogEntry {
+  id: number;
+  at: string;
+  runId: string;
+  projectId: string | null;
+  action: string;
+  outcome: string;
+  actor: string;
+  actorKind: string;
+  class: RunClass | null;
+  classEvidence: string[];
+  /** The backup directory, or `no backup: <reason>`; null when the action took none. */
+  backup: string | null;
+  manifestSha256: string | null;
+  reason: string | null;
+}
 
 export interface Capacity {
   strategy: StrategyState;
@@ -363,6 +387,45 @@ export class ReadModel {
       state: scoped,
       repos: repoGuardRows(scoped, [...visible]),
     };
+  }
+
+  /** A run's class from its stored record and the attention list as last read without error. */
+  runClass(run: ArchonRun): Classification {
+    const attention = this.attention();
+    return classifyRun(
+      run,
+      attention.error ? null : attention.data,
+      this.now,
+      this.app.config.orchestrator.staleRunAfterMinutes,
+    );
+  }
+
+  /** The recovery log, newest first; an entry is shown only to users who see its run's project. */
+  recoveryLog(limit = 200): RecoveryLogEntry[] {
+    const text = (v: unknown) => (typeof v === "string" ? v : null);
+    return this.audit(limit, { prefix: "recovery." }).flatMap((e) => {
+      const d = json<Record<string, unknown>>(e.detail, {});
+      const projectId = text(d.projectId);
+      if (!e.target || !this.canSee(projectId)) return [];
+      const cls = RUN_CLASSES.find((c) => c === d.class) ?? null;
+      return [
+        {
+          id: e.id,
+          at: e.at,
+          runId: e.target,
+          projectId,
+          action: e.action.slice("recovery.".length),
+          outcome: e.outcome,
+          actor: e.actor,
+          actorKind: e.actor_kind,
+          class: cls,
+          classEvidence: Array.isArray(d.classEvidence) ? d.classEvidence.map(String) : [],
+          backup: text(d.backup),
+          manifestSha256: text(d.manifestSha256),
+          reason: text(d.reason) ?? text(d.error),
+        },
+      ];
+    });
   }
 
   attention(): Sourced<AttentionItem[]> {

@@ -3,6 +3,7 @@
 import { z } from "zod";
 import { quotaUnits, strategyModes, taskClasses } from "../config/schema.ts";
 import { HYGIENE_ACTIONS, HYGIENE_CLASSES } from "../github/hygiene.ts";
+import { RUN_CLASSES } from "../orchestrator/recovery.ts";
 import { freshnessLevels, readingSources, windowStatuses } from "../scheduler/capacity.ts";
 import { sampleScopes } from "../health/reader.ts";
 import { verdicts } from "../scheduler/strategy.ts";
@@ -157,7 +158,8 @@ export const CONTRACTS = {
   list_active_runs: contract({
     name: "list_active_runs",
     title: "Active runs",
-    description: "Archon runs that are pending, running or paused, as last fetched.",
+    description:
+      "Archon runs that are pending, running or paused, as last fetched, each with its recovery class (active, waiting, silent-but-alive, orphaned, unknown) and the evidence for it.",
     input: z.strictObject({ project: projectId.optional(), ...paging }),
     data: z.strictObject({
       runs: z.array(
@@ -171,6 +173,8 @@ export const CONTRACTS = {
           startedAt: iso,
           lastActivityAt: iso.nullable(),
           ownerObservation: z.string().nullable(),
+          class: z.enum(RUN_CLASSES),
+          classEvidence: z.array(ut),
           itemId: z.string().nullable(),
         }),
       ),
@@ -551,6 +555,31 @@ export const CONTRACTS = {
       ),
     }),
     paged: false,
+  }),
+  get_recovery_log: contract({
+    name: "get_recovery_log",
+    title: "Recovery log",
+    description:
+      "Recovery actions on Archon runs, newest first: when, which run, the run's class and its evidence, the action (recover, abandon, cancel, resume, adopt), its outcome and reason, the backup directory with its manifest's SHA-256, and whether an operator or Mission Control acted.",
+    input: z.strictObject({ project: projectId.optional(), ...paging }),
+    data: z.strictObject({
+      entries: z.array(
+        z.strictObject({
+          at: iso,
+          runId: z.string(),
+          project: z.string().nullable(),
+          class: z.enum(RUN_CLASSES).nullable(),
+          classEvidence: z.array(ut),
+          action: z.string(),
+          outcome: z.string(),
+          by: z.enum(["operator", "autonomous", "system"]),
+          backup: ut.nullable(),
+          manifestSha256: z.string().nullable(),
+          reason: ut.nullable(),
+        }),
+      ),
+    }),
+    paged: true,
   }),
   get_pr_hygiene: contract({
     name: "get_pr_hygiene",
