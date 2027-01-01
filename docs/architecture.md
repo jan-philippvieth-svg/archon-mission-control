@@ -254,7 +254,7 @@ Control launched, while autonomy is active, a gate offering `ready` and `finish`
 process, so the poller, the CI monitor, the Draft guard and the orchestrator share one
 rate-limit hold (a 429, or a 403 with rate-limit headers or wording; until GitHub's reset or
 `retry-after`, else a backoff from one to 15 minutes); launches wait during it and below
-`github.apiReserve`, and a run that failed on the limit keeps its item active and is resumed
+`github.apiReserve` when the limit exceeds it, and a run that failed on the limit keeps its item active and is resumed
 after a doubling backoff instead of failing it. _Publishing_: a push GitHub refused for the
 `workflow` scope is never resumed; its decision lists the manual steps, and Mission Control never
 pushes. Status reports are an opt-in issue comment through the write allowlist. Rejected: a
