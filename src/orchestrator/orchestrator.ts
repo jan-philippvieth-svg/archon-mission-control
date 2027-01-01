@@ -1441,6 +1441,7 @@ export class Orchestrator {
           heldByLimitReport: w.limitReached !== null,
         });
       keep.add(key);
+      // It has no project, so users of every realm read it: the run stays on the Capacity page.
       raiseDecision(
         this.d.db,
         {
@@ -1449,21 +1450,14 @@ export class Orchestrator {
           title: `${w.label} is exhausted; new work waits ${w.resetAt ? `until ${w.resetAt}` : "for its reset"}`,
           why: `${
             w.limitReached
-              ? `Archon reported run ${w.limitReached.runId} stopped at a provider usage limit.`
+              ? "Archon reported a run stopped at a provider usage limit; the Capacity page names it to those who may see it."
               : `The latest ${w.source} reading shows ${w.usedPercent}% used.`
           } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. ${inFlight} item(s) in flight continue. ${
             w.resetAt
               ? "After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives."
               : UNKNOWN_RESET_ADVICE
           }`,
-          evidence: w.limitReached
-            ? [
-                {
-                  label: `Archon run ${w.limitReached.runId}`,
-                  url: this.runUrl(w.limitReached.runId),
-                },
-              ]
-            : [],
+          evidence: w.limitReached ? [{ label: "Capacity", url: "/capacity" }] : [],
           dedupeKey: key,
         },
         this.now(),

@@ -361,6 +361,7 @@ describe("failure handling", () => {
     let state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(1);
     expect(state.lastError).toContain("503");
+    expect(state.lastErrorRepos).toContain(API);
     expect(state.repoBackoff[API]).toMatchObject({
       failures: 1,
       nextReadAt: new Date(h.now() + 2 * 60_000).toISOString(),
@@ -386,7 +387,9 @@ describe("failure handling", () => {
       d.title.includes("The Draft guard is failing"),
     );
     expect(failing).toHaveLength(1);
-    expect(failing[0]?.why).toContain("503");
+    // Users of every realm read it, so the error and the repositories stay on the card.
+    for (const leak of ["503", API, "demo-org/demo-web"])
+      expect(JSON.stringify(failing[0]), leak).not.toContain(leak);
 
     h.github.failures.length = 0;
     h.advance(240_000);
@@ -395,6 +398,7 @@ describe("failure handling", () => {
     expect(state.consecutiveFailures).toBe(0);
     expect(state.lastSuccessAt).toBe(new Date(h.now()).toISOString());
     expect(state.repoBackoff).toEqual({});
+    expect(state.lastErrorRepos).toBeNull();
     expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
   });
 
@@ -501,6 +505,7 @@ describe("failure handling", () => {
     expect(report.notes.join()).toContain("guard run failed");
     const state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(1);
+    expect(state.lastErrorRepos).toBeNull();
     const interval = h.app.config.actions.draftGuard.intervalSeconds * 1000;
     expect(state.nextAttemptAt).toBe(new Date(h.now() + 2 * interval).toISOString());
   });
@@ -514,7 +519,9 @@ describe("failure handling", () => {
     h.github.failures.push({ path: /\/pulls\/50$/, status: 502 });
     await guardOf(h).runOnce();
     expect(restored(h)).toEqual(["PR_guard_51"]);
-    expect(readGuardState(h.app.db).lastError).toContain(`${API}#50`);
+    const state = readGuardState(h.app.db);
+    expect(state.lastError).toContain(`${API}#50`);
+    expect(state.lastErrorRepos).toEqual([API]);
   });
 
   test("more open PRs than the guard reads fails the run instead of succeeding", async () => {
@@ -553,6 +560,7 @@ describe("card rows", () => {
       consecutiveFailures: 0,
       failingSince: null,
       lastError: null,
+      lastErrorRepos: null,
       nextAttemptAt: null,
       lastObserved: {
         "demo-org/earlier": read("2026-06-01T10:00:00.000Z"),

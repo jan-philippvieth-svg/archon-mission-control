@@ -38,6 +38,8 @@ export interface GuardState {
   consecutiveFailures: number;
   failingSince: string | null;
   lastError: string | null;
+  /** Repositories the last error concerns; null when it is not tied to repositories (a run that failed as a whole). */
+  lastErrorRepos: string[] | null;
   nextAttemptAt: string | null;
   lastObserved: GuardObservation;
   repoBackoff: RepoBackoff;
@@ -57,6 +59,7 @@ interface Row {
   consecutive_failures: number;
   failing_since: string | null;
   last_error: string | null;
+  last_error_repos: string | null;
   next_attempt_at: string | null;
   last_observed: string;
   repo_backoff: string;
@@ -73,6 +76,7 @@ export function readGuardState(db: Db): GuardState {
     consecutiveFailures: r.consecutive_failures,
     failingSince: r.failing_since,
     lastError: r.last_error,
+    lastErrorRepos: json<string[] | null>(r.last_error_repos, null),
     nextAttemptAt: r.next_attempt_at,
     lastObserved: json<GuardObservation>(r.last_observed, {}),
     repoBackoff: json<RepoBackoff>(r.repo_backoff, {}),
@@ -142,11 +146,15 @@ export interface DraftGuardDeps {
 
 type BackoffChanges = Map<string, RepoBackoff[string] | null>;
 
-/** What one run saw: read failures in `errors`, repositories skipped for their backoff in `skipped`. */
+/**
+ * What one run saw: read failures in `errors`, repositories skipped for their backoff in
+ * `skipped`, and in `failedRepos` the repositories either names.
+ */
 interface RunOutcome {
   observed: GuardObservation;
   errors: string[];
   skipped: string[];
+  failedRepos: Set<string>;
   backoffChanges: BackoffChanges;
 }
 
@@ -240,6 +248,7 @@ export class DraftGuard {
       observed: {},
       errors: [],
       skipped: [],
+      failedRepos: new Set(),
       backoffChanges: new Map(),
     };
     try {
@@ -248,7 +257,7 @@ export class DraftGuard {
         .run(this.iso(now));
       if (status === "off") return report;
       const completed = await this.guardRepos(token, status, outcome, report);
-      const { observed, errors, skipped } = outcome;
+      const { observed, errors, skipped, failedRepos } = outcome;
       report.notes.push(...errors.map((e) => `guard run failed: ${e}`));
       report.notes.push(...skipped.map((e) => `read skipped until its backoff passes: ${e}`));
       if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
@@ -256,7 +265,12 @@ export class DraftGuard {
         this.applyBackoff(outcome.backoffChanges);
         const guardedAny = Object.keys(observed).length > 0;
         if (errors.length > 0 || (skipped.length > 0 && !guardedAny))
-          this.recordFailure([...errors, ...skipped].join("; "), status, observed);
+          this.recordFailure(
+            [...errors, ...skipped].join("; "),
+            [...failedRepos],
+            status,
+            observed,
+          );
         else if (skipped.length > 0) this.recordObserved(observed);
         else if (completed) this.recordSuccess(observed);
       }
@@ -265,7 +279,7 @@ export class DraftGuard {
       if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
       else {
         this.applyBackoff(outcome.backoffChanges);
-        this.recordFailure((err as Error).message, status, {}, true);
+        this.recordFailure((err as Error).message, null, status, {}, true);
       }
     } finally {
       if (this.inFlight === run) this.inFlight = null;
@@ -294,7 +308,7 @@ export class DraftGuard {
   private async guardRepos(
     token: string,
     status: GuardStatus,
-    { observed, errors, skipped, backoffChanges }: RunOutcome,
+    { observed, errors, skipped, failedRepos, backoffChanges }: RunOutcome,
     report: GuardReport,
   ): Promise<boolean> {
     const github = this.d.github;
@@ -315,6 +329,7 @@ export class DraftGuard {
       const backoff = backoffs[repo];
       if (backoff && this.now() < Date.parse(backoff.nextReadAt)) {
         skipped.push(`${repo}: ${backoff.error}`);
+        failedRepos.add(repo);
         continue;
       }
       let pulls: PullRequest[];
@@ -326,6 +341,7 @@ export class DraftGuard {
         const nextReadAt = this.iso(this.now() + this.backoffMs(failures));
         backoffChanges.set(repo, { failures, nextReadAt, error });
         errors.push(`${repo}: ${error}`);
+        failedRepos.add(repo);
         continue;
       }
       backoffChanges.set(repo, null);
@@ -351,6 +367,7 @@ export class DraftGuard {
           fresh = await github.pull(repo, planned.pull.number);
         } catch (err) {
           errors.push(`${target}: ${(err as Error).message}`);
+          failedRepos.add(repo);
           continue;
         }
         const action = planDraftActions([fresh], policy, provenanceOf).find(
@@ -469,7 +486,7 @@ export class DraftGuard {
     this.d.db
       .query(
         `UPDATE draft_guard_state SET last_success_at = ?, consecutive_failures = 0, failing_since = NULL,
-         last_error = NULL, next_attempt_at = NULL, last_observed = ? WHERE id = 1`,
+         last_error = NULL, last_error_repos = NULL, next_attempt_at = NULL, last_observed = ? WHERE id = 1`,
       )
       .run(this.iso(), JSON.stringify(observed));
     resolveByKeyPrefix(
@@ -502,6 +519,7 @@ export class DraftGuard {
    */
   private recordFailure(
     error: string,
+    errorRepos: string[] | null,
     status: GuardStatus,
     observed: GuardObservation,
     wholeRun = false,
@@ -513,23 +531,26 @@ export class DraftGuard {
     this.d.db
       .query(
         `UPDATE draft_guard_state SET consecutive_failures = ?, failing_since = ?, last_error = ?,
-         next_attempt_at = ?, last_observed = ? WHERE id = 1`,
+         last_error_repos = ?, next_attempt_at = ?, last_observed = ? WHERE id = 1`,
       )
       .run(
         failures,
         since,
         error,
+        errorRepos && JSON.stringify(errorRepos),
         nextAttempt,
         JSON.stringify({ ...before.lastObserved, ...observed }),
       );
     if (failures < 2 || !enforcing(status)) return;
+    // It has no project, so users of every realm read it: it names no repository and no error.
     raiseDecision(
       this.d.db,
       {
         kind: "operator",
         category: "draft",
         title: "The Draft guard is failing",
-        why: `${failures} guard runs failed since ${since} without a success in between; the latest error: ${error}. Last success: ${before.lastSuccessAt ?? "never"}. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff.`,
+        why: `${failures} guard runs failed since ${since} without a success in between. Last success: ${before.lastSuccessAt ?? "never"}. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff. The Draft guard card on the Operator page shows the error and each repository's state, limited to the realms of whoever reads it.`,
+        evidence: [{ label: "Draft guard card", url: "/operator" }],
         dedupeKey: `draft-guard:failing:${since}`,
       },
       this.now(),

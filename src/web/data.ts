@@ -185,6 +185,9 @@ export interface CapacityItem {
   };
 }
 
+/** Stands in for the id of a run the user may not see. */
+export const HIDDEN_RUN = "hidden";
+
 export interface Capacity {
   strategy: StrategyState;
   /** Launches after a reset happen only while this reads as running. */
@@ -329,7 +332,8 @@ export class ReadModel {
   /**
    * The Draft guard's status and state row, and a row per configured repository the user may
    * see; observations and backoffs only for those repositories. The run-level last error spans
-   * every repository, so a user who cannot see every project sees only that it was withheld.
+   * every repository, so a user who cannot see every project sees only that it was withheld and
+   * which of their repositories it concerns.
    */
   draftGuard(): { status: GuardStatus; state: GuardState; repos: RepoGuardRow[] } {
     const state = readGuardState(this.app.db);
@@ -340,12 +344,14 @@ export class ReadModel {
     );
     const only = <T>(byRepo: Record<string, T>) =>
       Object.fromEntries(Object.entries(byRepo).filter(([repo]) => visible.has(repo)));
+    const errorRepos = state.lastErrorRepos?.filter((repo) => visible.has(repo)) ?? null;
     const scoped = {
       ...state,
       lastError:
-        state.lastError && this.app.config.projects.some((p) => !this.canSee(p.codebaseId))
-          ? "withheld: it can name repositories in realms you cannot see"
+        state.lastError && !this.seesEveryProject
+          ? withheldGuardError(errorRepos)
           : state.lastError,
+      lastErrorRepos: errorRepos,
       lastObserved: only(state.lastObserved),
       repoBackoff: only(state.repoBackoff),
     };
@@ -481,7 +487,12 @@ export class ReadModel {
   capacity(): Capacity {
     const { config, db } = this.app;
     const view = this.queueView();
-    const windows = view.strategy?.windows ?? [];
+    // A provider's usage-limit report names the run that hit it, which may be in another realm.
+    const windows = (view.strategy?.windows ?? []).map((w) =>
+      w.limitReached && !this.seesEveryProject && this.storedRun(w.limitReached.runId) === null
+        ? { ...w, limitReached: { ...w.limitReached, runId: HIDDEN_RUN } }
+        : w,
+    );
     const configs = new Map(config.quota.windows.map((w) => [w.id, w]));
     const strategy = readStrategy(db);
     const keep = modeReservePercent(strategy.mode, config);
@@ -763,7 +774,7 @@ export class ReadModel {
       running: view.running.map((w) =>
         (w.item ? visible(w.item.projectId) : this.storedRun(w.id) !== null)
           ? w
-          : { ...w, id: "hidden", label: "work in another realm", item: null },
+          : { ...w, id: HIDDEN_RUN, label: "work in another realm", item: null },
       ),
       admission: {
         ...view.admission,
@@ -861,6 +872,14 @@ export class ReadModel {
     }
     return entries.sort((a, b) => b.at.localeCompare(a.at)).slice(0, limit);
   }
+}
+
+/** `mine`: the user's repositories the error concerns; null when it is not tied to repositories. */
+function withheldGuardError(mine: string[] | null): string {
+  const why = "withheld: it can name repositories in realms you cannot see";
+  if (mine === null) return `${why}. It is not attributed to single repositories.`;
+  if (mine.length === 0) return `${why}. It concerns none of your repositories.`;
+  return `${why}. Of your repositories it concerns ${mine.join(", ")}; their rows show the state.`;
 }
 
 export function activeModeLabel(s: OrchestratorState, maxTimeboxHours: number): string {

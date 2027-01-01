@@ -327,7 +327,9 @@ at its last read, marked **ok**, **stale** (not read by the last run), **failing
 failed; the row shows the error and when it is read next) or **never read**. A pill ending in
 "failing" means a run failed since the last success: one repository or pull request that could
 not be read is skipped, the others are still guarded, and the last error names it (a user limited
-to some realms sees the rows of their repositories only, and the last error as withheld). A repository
+to some realms sees the rows of their repositories only, and the last error as withheld, with
+which of their repositories it concerns, if any). The "The Draft guard is failing" decision names
+no repository and no error: it is shown in every realm, so it points to this card. A repository
 whose read failed backs off on its own (doubling from twice the interval up to 15 minutes) while
 the others keep the normal interval; a run that only skips it while reading the others does not
 count as another failure. When the guard is off (no GitHub token, or both Draft rules off) the

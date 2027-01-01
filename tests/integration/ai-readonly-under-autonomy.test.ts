@@ -192,6 +192,34 @@ const ARGS = (runId: string): Record<ToolName, Record<string, string>> => ({
   get_pr_hygiene: {},
 });
 const INVALID = { unexpected: "merge_pr" };
+/** Every page a realm-limited operator can open without a parameter. */
+const PAGES = [
+  "/",
+  "/management",
+  "/activity",
+  "/developer",
+  "/ci",
+  "/capacity",
+  "/pr-hygiene",
+  "/decisions",
+  "/queue",
+  "/health",
+  "/operator",
+  "/health/runbook",
+  "/ai",
+];
+
+async function signIn(web: ReturnType<typeof createServer>, token: string): Promise<Browser> {
+  const login = await web.request(`${LOCAL}/login`, {
+    method: "POST",
+    headers: { "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ token }).toString(),
+  });
+  expect(login.status).toBe(303);
+  const browser = new Browser(web);
+  browser.cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+  return browser;
+}
 
 function tables(h: ReturnType<typeof harness>): string[] {
   return h.app.db
@@ -456,14 +484,7 @@ describe("AI connectors under active autonomy", () => {
   test("realm filtering holds for /items/:id, the guard status, the holds and imported items", async () => {
     const { h, imported, held, web: webItem } = await activeAutonomy();
     const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
-    const biz = new Browser(web);
-    const login = await web.request(`${LOCAL}/login`, {
-      method: "POST",
-      headers: { "content-type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({ token: LOGINS.biz }).toString(),
-    });
-    expect(login.status).toBe(303);
-    biz.cookie = (login.headers.get("set-cookie") ?? "").split(";")[0] ?? "";
+    const biz = await signIn(web, LOGINS.biz);
     const hidden = imported.filter((id) => h.app.queue.item(id).projectId !== "cb-demo-web");
     expect(hidden.length).toBeGreaterThan(0);
     for (const id of [held, ...hidden])
@@ -522,5 +543,101 @@ describe("AI connectors under active autonomy", () => {
     );
     expect(backlog.data.items.length).toBeGreaterThan(0);
     for (const i of backlog.data.items) expect(i.project).toBe("cb-demo-web");
+  });
+});
+
+describe("instance-wide decisions under realm separation", () => {
+  test("a realm-limited user and AI connection never read another realm's repository, run or error", async () => {
+    const h = harness({
+      writeToken: true,
+      config: {
+        auth: {
+          mode: "token",
+          users: [
+            {
+              name: "ops",
+              role: "operator",
+              tokenSha256: sha256Hex(LOGINS.ops),
+              realms: ["private", "business"],
+            },
+            {
+              name: "biz-ops",
+              role: "operator",
+              tokenSha256: sha256Hex(LOGINS.biz),
+              realms: ["business"],
+            },
+          ],
+        },
+        actions: { enforceDraft: true },
+        quota: {
+          windows: [
+            { id: "five-hour", label: "5-hour window", provider: "synthetic", durationHours: 5 },
+          ],
+        },
+      },
+    });
+    const privateError = "synthetic outage of a private repository";
+    h.github.failures.push({
+      path: /demo-api\/pulls$/,
+      status: 503,
+      body: { message: privateError },
+    });
+    const guard = h.app.guard;
+    if (!guard) throw new Error("no Draft guard");
+    await guard.runOnce();
+    h.advance(121_000);
+    await guard.runOnce();
+    const [template] = syntheticRuns(h.now());
+    if (!template) throw new Error("fixture missing");
+    h.archon.runs.length = 0;
+    h.archon.runs.push({ ...template, id: "run-limit-private", codebase_id: "cb-demo-docs" });
+    h.archon.usageLimits = [{ runId: "run-limit-private", workflow: "synthetic" }];
+    await h.app.orchestrator.tick();
+
+    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+    const ops = await signIn(web, LOGINS.ops);
+    const opsDecisions = await (await ops.get(`${LOCAL}/decisions`)).text();
+    expect(opsDecisions).toContain("The Draft guard is failing");
+    expect(opsDecisions).toContain("5-hour window is exhausted");
+    expect(await (await ops.get(`${LOCAL}/operator`)).text()).toContain(privateError);
+    expect(await (await ops.get(`${LOCAL}/capacity`)).text()).toContain(
+      "Archon run run-limit-private hit a usage limit",
+    );
+
+    const leaks = ["demo-org/demo-api", "demo-org/demo-docs", privateError, "run-limit-private"];
+    const biz = await signIn(web, LOGINS.biz);
+    const bizDecisions = await (await biz.get(`${LOCAL}/decisions`)).text();
+    expect(bizDecisions).toContain("The Draft guard is failing");
+    expect(bizDecisions).toContain("5-hour window is exhausted");
+    expect(await (await biz.get(`${LOCAL}/operator`)).text()).toContain(
+      "It concerns none of your repositories.",
+    );
+    expect(await (await biz.get(`${LOCAL}/capacity`)).text()).toContain(
+      "An Archon run in another realm hit a usage limit",
+    );
+    for (const path of PAGES) {
+      const page = await biz.get(`${LOCAL}${path}`);
+      expect(page.status, path).toBe(200);
+      const text = await page.text();
+      for (const leak of leaks) expect(text, `${path} leaks ${leak}`).not.toContain(leak);
+    }
+
+    const service = new ReadService(h.app);
+    const scoped = connect(h, { scopes: ["cb-demo-web"] }).connection;
+    const decisions = envelopeOf(
+      CONTRACTS.get_pending_decisions,
+      (await service.call(scoped.id, "get_pending_decisions", {}, "read-api")).envelope,
+    );
+    expect(decisions.data.decisions.map((d) => d.title.text)).toContain(
+      "The Draft guard is failing",
+    );
+    const args = { ...ARGS(""), get_project_status: { project: "cb-demo-web" } };
+    for (const name of TOOL_NAMES) {
+      if (name === "get_run_progress") continue;
+      const out = await service.call(scoped.id, name, args[name], "read-api");
+      expect(out.ok, name).toBe(true);
+      const text = JSON.stringify(out.envelope);
+      for (const leak of leaks) expect(text, `${name} leaks ${leak}`).not.toContain(leak);
+    }
   });
 });
