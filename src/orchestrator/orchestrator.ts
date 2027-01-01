@@ -14,7 +14,12 @@ import type { HealthAssessment } from "../health/monitor.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
 import { STRATEGY_PREFIX } from "../scheduler/admission.ts";
-import { readStrategy, refreshOfficialReadings } from "../scheduler/capacity.ts";
+import {
+  latestReadingId,
+  leftExhaustionSince,
+  readStrategy,
+  refreshOfficialReadings,
+} from "../scheduler/capacity.ts";
 import { type Actor, audit, ORCHESTRATOR } from "../store/audit.ts";
 import type { Db } from "../store/db.ts";
 import { getSnapshot } from "../store/snapshots.ts";
@@ -96,7 +101,7 @@ export class Orchestrator {
   private ticking = false;
   private readonly launching = new Set<string>();
   /** The decision key of each window's ongoing exhaustion without a reset time. */
-  private unknownExhaustions = new Map<string, string>();
+  private unknownExhaustions = new Map<string, { key: string; readingId: number }>();
 
   constructor(private readonly d: OrchestratorDeps) {}
 
@@ -872,7 +877,8 @@ export class Orchestrator {
   /**
    * Records each exhausted window once per reset, naming the work that continues; nothing is
    * cancelled. Without a reset time there is no period to key by, so an exhaustion keeps the key
-   * it was first seen under for as long as the window keeps reading exhausted: a dismissed
+   * it was first seen under for as long as the window keeps reading exhausted, judged by every
+   * reading stored since, including those recorded while ticks were skipped: a dismissed
    * decision stays dismissed, and the next exhaustion raises a new one. The key lives in memory;
    * after a restart an open decision is picked up again, a dismissed one is raised anew. Once the
    * window no longer reads exhausted, admission lifts the hold and launches resume only through
@@ -883,13 +889,14 @@ export class Orchestrator {
     const keep = new Set<string>();
     const inFlight = this.d.queue.items({ states: ["active"] }).length;
     const windows = ctx?.windows ?? [];
-    const unknownExhaustions = new Map<string, string>();
+    const unknownExhaustions = new Map<string, { key: string; readingId: number }>();
     for (const w of windows) {
       if (w.status !== "exhausted") continue;
       const key = w.resetAt
         ? `capacity-exhausted:${w.id}:${w.resetAt}`
         : this.unknownExhaustionKey(w.id);
-      if (!w.resetAt) unknownExhaustions.set(w.id, key);
+      if (!w.resetAt)
+        unknownExhaustions.set(w.id, { key, readingId: latestReadingId(this.d.db, w.id) });
       keep.add(key);
       raiseDecision(
         this.d.db,
@@ -944,8 +951,9 @@ export class Orchestrator {
 
   private unknownExhaustionKey(windowId: string): string {
     const prefix = `capacity-exhausted:${windowId}:unknown:`;
+    const seen = this.unknownExhaustions.get(windowId);
+    if (seen && !leftExhaustionSince(this.d.db, windowId, seen.readingId)) return seen.key;
     return (
-      this.unknownExhaustions.get(windowId) ??
       openByKeyPrefix(this.d.db, prefix)[0]?.dedupe_key ??
       `${prefix}${new Date(this.now()).toISOString()}`
     );

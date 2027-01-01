@@ -854,6 +854,51 @@ describe("capacity strategy", () => {
     expect(capacity()).toHaveLength(3);
   });
 
+  test("an exhaustion that clears and returns between ticks raises a new decision", async () => {
+    const h = harness({ config: quota });
+    const read = (used: number) =>
+      recordManualReading(
+        h.app.db,
+        h.app.config,
+        { windowId: "five-hour", used },
+        operator,
+        h.now(),
+      );
+    const capacity = () => listDecisions(h.app.db).filter((d) => d.category === "capacity");
+    read(100);
+    await h.app.orchestrator.tick();
+    const [first] = capacity();
+    await h.app.orchestrator.operatorAction(
+      { type: "dismissDecision", decisionId: first?.id ?? "", note: "" },
+      operator,
+    );
+    h.advance(60_000);
+    read(20);
+    h.advance(60_000);
+    read(100);
+    await h.app.orchestrator.tick();
+    expect(capacity()).toHaveLength(2);
+    expect(capacity().filter((d) => d.status === "open")).toHaveLength(1);
+  });
+
+  test("after a restart an open unknown-reset decision is picked up, not raised again", async () => {
+    const h = harness({ config: quota });
+    recordManualReading(
+      h.app.db,
+      h.app.config,
+      { windowId: "five-hour", used: 100 },
+      operator,
+      h.now(),
+    );
+    await h.app.orchestrator.tick();
+    const restarted = harness({ config: quota, db: h.app.db });
+    restarted.advance(60_000);
+    await restarted.app.orchestrator.tick();
+    expect(listDecisions(h.app.db).filter((d) => d.category === "capacity")).toEqual([
+      expect.objectContaining({ status: "open" }),
+    ]);
+  });
+
   test("an exhaustion re-entered after its reading went stale raises a new decision", async () => {
     const h = harness({ config: quota });
     const read = () =>

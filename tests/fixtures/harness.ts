@@ -5,7 +5,7 @@ import { createMockGitHub, fetchInto } from "../../mocks/github.ts";
 import { createApp } from "../../src/app.ts";
 import { parseConfig } from "../../src/config/load.ts";
 import type { HostSample } from "../../src/health/reader.ts";
-import { openMemoryDatabase } from "../../src/store/db.ts";
+import { type Db, openMemoryDatabase } from "../../src/store/db.ts";
 
 export function simulatedSample(at: number, overrides: Partial<HostSample> = {}): HostSample {
   return {
@@ -54,6 +54,8 @@ export function harness(
     sample?: (at: number) => HostSample;
     archonVersion?: string;
     writeToken?: boolean;
+    /** Reopen an earlier harness's database, as a restarted instance would. */
+    db?: Db;
   } = {},
 ) {
   let now = Date.parse("2026-06-01T10:00:00.000Z");
@@ -72,7 +74,7 @@ export function harness(
       githubReadToken: "synthetic-read-token",
       ...(options.writeToken ? { githubWriteToken: "synthetic-write-token" } : {}),
     },
-    db: openMemoryDatabase(),
+    db: options.db ?? openMemoryDatabase(),
     clock,
     fetchArchon: fetchInto(archon.app),
     fetchGitHub: fetchInto(github.app),
