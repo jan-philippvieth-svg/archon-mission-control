@@ -65,7 +65,7 @@ start_service || die "the database is restored, but $PREVIOUS did not become hea
 if [ -n "$IMAGE_ID" ] && [ "$DRY_RUN" != 1 ]; then
   running=$(running_image_id)
   [ "$running" = "$IMAGE_ID" ] ||
-    die "the database is restored, but the container runs image ${running:-(none)}, not $IMAGE_ID of $PREVIOUS; stop it with: docker compose stop mission-control"
+    die "the database is restored, but the container runs image ${running:-(none)}, not $IMAGE_ID of $PREVIOUS; stop it with: docker compose stop mission-control, then run deploy/rollback.sh --yes again (the record is kept)"
 fi
 archive_record "$STATE_DIR/rolled-back-$(date -u +%Y%m%dT%H%M%SZ)"
 say "rolled back to $PREVIOUS"

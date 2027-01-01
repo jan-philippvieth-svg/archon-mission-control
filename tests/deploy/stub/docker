@@ -1,8 +1,9 @@
 #!/bin/sh
 # A stand-in for docker in the deploy script tests: records every call in $STUB_LOG and answers
 # the read-only probes. STUB_RUNNING=1 reports a running container; STUB_RESTORE_FAIL=1 a restore
-# the container refuses; STUB_UP_FAIL=1 a service that never becomes healthy; STUB_LOAD_TAG=REF an
-# image archive that also carries the tag REF.
+# the container refuses; STUB_UP_FAIL=1 a service that never becomes healthy; STUB_UP_IMAGE=ID a
+# container that starts image ID whatever compose.yaml names; STUB_LOAD_TAG=REF an image archive
+# that also carries the tag REF.
 #
 # Images are modelled in $STUB_STATE: "tags" holds "REF ID" lines, "images" every image ID, and
 # "container" the image ID of the container the last "up" started. A tag looked up for the first
@@ -68,7 +69,11 @@ case " $* " in
   *" ps --format "*) echo "${STUB_HEALTH:-healthy}" ;;
   *" up -d "*)
     [ "${STUB_UP_FAIL:-0}" = 0 ]
-    resolve "$(compose_ref "$@")" >"$STUB_STATE/container"
+    if [ -n "${STUB_UP_IMAGE:-}" ]; then
+      printf '%s\n' "$STUB_UP_IMAGE" >"$STUB_STATE/container"
+    else
+      resolve "$(compose_ref "$@")" >"$STUB_STATE/container"
+    fi
     ;;
   *" stop "* | *" down "*) rm -f "$STUB_STATE/container" ;;
   *" amc backup --stdout "*) printf 'SYNTHETIC BACKUP BYTES\n' ;;

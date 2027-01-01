@@ -352,7 +352,7 @@ check $? "a checkout installs and runs archon-mission-control:local"
 reset_log
 ! err=$(script update --version local --build 2>&1 >/dev/null)
 check $? "update --build onto the current tag is refused"
-printf "%s" "$err" | grep -q "refusing to build archon-mission-control:local" && ! mutating &&
+printf "%s" "$err" | grep -q "refusing --build for local: it is the running version" && ! mutating &&
   [ "$(id_of archon-mission-control:local)" = sha256:original ] && [ ! -f "$B/.amc-state/previous-version" ]
 check $? "a refused build names the tag and changes nothing"
 
@@ -396,6 +396,33 @@ reset_log
 check $? "an update whose new image replaces the current tag fails"
 [ "$(id_of archon-mission-control:0.2.1)" = sha256:next ] && grep -q "^AMC_VERSION=0.2.1$" "$B/.env" && ! logged "amc backup" && ! logged "up -d"
 check $? "the replaced current tag names its image again and nothing else changes"
+
+docker tag sha256:later archon-mission-control:0.3.0
+! STUB_UP_FAIL=1 script update --version 0.3.0 >/dev/null 2>&1
+reset_log
+! err=$(script update --version 0.3.0 --build 2>&1 >/dev/null)
+check $? "re-running a failed update with --build is refused"
+printf "%s" "$err" | grep -q "to start 0.3.0 again, run this without --build" && ! mutating &&
+  [ "$(id_of archon-mission-control:0.3.0)" = sha256:later ]
+check $? "the refusal names the re-run without --build and changes nothing"
+script update --version 0.3.0 >/dev/null && [ -f "$B/.amc-state/previous-image-id" ]
+check $? "re-running the update without --build succeeds and keeps the record"
+
+reset_log
+! err=$(STUB_UP_IMAGE=sha256:later script rollback --yes 2>&1 >/dev/null)
+check $? "a rollback whose container starts another image fails"
+printf "%s" "$err" | grep -q "the container runs image sha256:later, not sha256:next of 0.2.1" &&
+  [ -f "$B/.amc-state/previous-image-id" ]
+check $? "that rollback names both images and keeps the record"
+script rollback --yes >/dev/null && [ "$(running_id)" = sha256:next ]
+check $? "the rollback retried runs the recorded image"
+
+script update --version 0.3.0 >/dev/null
+printf 'tag=sha256:next\n' >"$B/.amc-state/previous-image-id"
+docker tag sha256:later archon-mission-control:0.2.1
+script rollback --yes >/dev/null
+[ "$(id_of archon-mission-control:0.2.1)" = sha256:next ] && [ "$(running_id)" = sha256:next ]
+check $? "a record with only a tag= line, as the recovery instructions write it, rolls back to that image"
 
 if [ "$failures" -gt 0 ]; then
   printf '%s deploy script check(s) failed\n' "$failures"

@@ -77,8 +77,10 @@ re-sent blindly.
    inside a transaction.
 4. Verify with `docker compose exec mission-control amc validate` and the Overview.
 
-Running `update.sh` again with the version already running and healthy does nothing; with that
-version not healthy, for example after a failed update, it starts it again and keeps the record.
+Running `update.sh --version <running>` again, without `--build`, does nothing when that version
+is healthy; when it is not, for example after a failed update, it starts it again and keeps the
+record. With `--build` it is refused, because the build would replace the image a rollback
+returns to.
 
 The record in `.amc-state/` stays until it is resolved, so a later update never overwrites the
 version and snapshot a rollback returns to. It is resolved by `rollback.sh`, or by confirming the

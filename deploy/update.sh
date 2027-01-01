@@ -61,7 +61,7 @@ require_docker
 CURRENT=$(current_version)
 CURRENT_REF=$(image_ref "$CURRENT")
 if [ "$BUILD" = 1 ] && [ "$(image_ref "$TARGET")" = "$CURRENT_REF" ]; then
-  die "refusing to build $CURRENT_REF: it is the image of the running version, which a rollback returns to; build another --version"
+  die "refusing --build for $TARGET: it is the running version, and a rollback returns to its image $CURRENT_REF; to start $TARGET again, run this without --build; to update, build another --version"
 fi
 if [ "$CURRENT" = "$TARGET" ]; then
   if [ "$(health)" = healthy ]; then
@@ -93,7 +93,7 @@ fi
 ensure_image "$TARGET" "$ARCHIVE" "$VERIFY"
 if [ -n "$TAG_ID" ] && [ "$(image_id "$CURRENT_REF")" != "$TAG_ID" ]; then
   run docker tag "$TAG_ID" "$CURRENT_REF"
-  die "the new image replaced $CURRENT_REF; it names $TAG_ID again, and the update stopped before its backup"
+  die "the new image also carried the tag $CURRENT_REF of the running version (the image archive or registry image is tagged so); $CURRENT_REF names $TAG_ID again, and the update stopped before its backup with AMC_VERSION still $CURRENT"
 fi
 backup_database "pre-update-$CURRENT"
 if [ "$DRY_RUN" = 1 ]; then
