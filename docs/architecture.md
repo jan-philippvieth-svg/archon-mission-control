@@ -186,11 +186,13 @@ switch (autonomy already authorises launches), and a plugin interface for source
 migration 5). It needs neither Archon nor the tick: it lists open pull requests live from GitHub
 (every page; a repository with more open pull requests than 20 pages hold fails the run), re-reads
 each pull request and renews its lease right before a write, backs off
-exponentially on failure (at most 15 minutes), and raises a `draft` decision from the second
+exponentially on failure (at most 15 minutes; a failed repository read backs off only that
+repository, the loop keeps its interval for the others), and raises a `draft` decision from the second
 consecutive failure or when no run succeeded within `actions.draftGuard.staleAfterMinutes`; both
 resolve on the next success. A failed read skips only its repository or pull request; the run
 still guards the others and then counts as failed. A run that outlives its lease TTL is treated as hung: the next run
-takes a new lease token, and the hung run's pre-write renewal fails, so it writes nothing more.
+takes a new lease token, and the hung run's renewal fails before a write, a decision or its
+final record, so it writes nothing more: no failure, no counts, no decision.
 Under the emergency stop or `access.readOnly` it keeps reading and records how many governed pull
 requests are not Draft, but writes nothing and raises no decision. A pull request is **governed**
 only with positive provenance in Mission Control's own database: its head branch is in the
