@@ -344,7 +344,7 @@ export class GitHubClient {
     );
   }
 
-  /** Every open pull request, page by page, up to {@link OPEN_PULLS_MAX_PAGES} pages. */
+  /** Every open pull request, page by page; throws when {@link OPEN_PULLS_MAX_PAGES} pages may not hold them all. */
   async openPullsAll(repo: string): Promise<PullRequest[]> {
     const all: PullRequest[] = [];
     for (let page = 1; page <= OPEN_PULLS_MAX_PAGES; page++) {
@@ -353,9 +353,12 @@ export class GitHubClient {
         pullSchema.array(),
       );
       all.push(...pulls);
-      if (pulls.length < OPEN_PULLS_PAGE) break;
+      if (pulls.length < OPEN_PULLS_PAGE) return all;
     }
-    return all;
+    throw new GitHubError(
+      `${repo} has ${OPEN_PULLS_PAGE * OPEN_PULLS_MAX_PAGES} or more open pull requests; any beyond them were not read`,
+      null,
+    );
   }
 
   pull(repo: string, number: number) {
