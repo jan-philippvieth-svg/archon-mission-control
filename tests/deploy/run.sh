@@ -11,7 +11,9 @@ WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT
 PATH="$HERE/stub:$PATH"
 STUB_LOG="$WORK/docker.log"
-export PATH STUB_LOG
+STUB_STATE="$WORK/docker-state"
+mkdir "$STUB_STATE"
+export PATH STUB_LOG STUB_STATE
 
 B="$WORK/bundle"
 mkdir -p "$B/config/examples"
@@ -328,6 +330,72 @@ check $? "backups/ survives every script"
 check $? "every script writes its backups private"
 [ -f "$B/.env" ] && [ -f "$B/mission-control.config.json" ]
 check $? ".env and the configuration survive uninstall"
+
+# --- image IDs: an update from a source checkout, and its rollback ----------------------------
+# A checkout without VERSION runs archon-mission-control:local. The stub, like docker behind sudo,
+# never sees an exported AMC_VERSION.
+B="$WORK/checkout"
+mkdir -p "$B/config/examples"
+cp "$REPO/compose.yaml" "$REPO/compose.build.yaml" "$REPO/.env.example" "$B/"
+cp "$REPO/config/examples/quickstart.json" "$B/config/examples/"
+cp -R "$REPO/deploy" "$B/deploy"
+rm -f "${STUB_STATE:?}"/*
+printf 'archon-mission-control:%s\n' 'local sha256:original' '0.2.1 sha256:next' '0.3.0 sha256:later' >"$STUB_STATE/tags"
+printf 'sha256:%s\n' original next later >"$STUB_STATE/images"
+export STUB_IMAGE=0
+id_of() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null; }
+running_id() { cat "$STUB_STATE/container"; }
+script install >/dev/null
+[ "$(running_id)" = sha256:original ]
+check $? "a checkout installs and runs archon-mission-control:local"
+
+reset_log
+! err=$(script update --version local --build 2>&1 >/dev/null)
+check $? "update --build onto the current tag is refused"
+printf "%s" "$err" | grep -q "refusing to build archon-mission-control:local" && ! mutating &&
+  [ "$(id_of archon-mission-control:local)" = sha256:original ] && [ ! -f "$B/.amc-state/previous-version" ]
+check $? "a refused build names the tag and changes nothing"
+
+reset_log
+script update --version 0.2.0 --build >/dev/null
+[ "$(id_of archon-mission-control:local)" = sha256:original ]
+check $? "update --build leaves the current tag on its original image"
+new_id=$(id_of archon-mission-control:0.2.0)
+[ -n "$new_id" ] && [ "$new_id" != sha256:original ] && [ "$(running_id)" = "$new_id" ]
+check $? "update --build runs the image it built"
+grep -q -x "container=sha256:original" "$B/.amc-state/previous-image-id"
+check $? "update records the image ID the rollback returns to"
+
+reset_log
+script rollback --yes >/dev/null
+[ "$(running_id)" = sha256:original ] && [ ! -f "$B/.amc-state/previous-image-id" ]
+check $? "a rollback after update --build runs the original image"
+
+docker tag sha256:original archon-mission-control:local
+script update --version 0.2.1 >/dev/null
+docker tag sha256:next archon-mission-control:local
+reset_log
+script rollback --yes >/dev/null
+[ "$(line_of "tag sha256:original archon-mission-control:local")" -lt "$(line_of "amc restore --stdin")" ] &&
+  [ "$(id_of archon-mission-control:local)" = sha256:original ] && [ "$(running_id)" = sha256:original ]
+check $? "rollback moves a retagged previous tag back to the recorded image before the restore"
+
+script update --version 0.2.1 >/dev/null
+docker tag sha256:next archon-mission-control:local
+grep -v -x sha256:original "$STUB_STATE/images" >"$STUB_STATE/images.new" && mv "$STUB_STATE/images.new" "$STUB_STATE/images"
+env_before=$(cksum <"$B/.env")
+reset_log
+! err=$(script rollback --yes 2>&1 >/dev/null)
+check $? "rollback refuses a recorded image that no longer exists"
+! mutating && [ "$(cksum <"$B/.env")" = "$env_before" ] && [ -f "$B/.amc-state/previous-image-id" ] &&
+  printf "%s" "$err" | grep -q "image sha256:original, which local ran, no longer exists; nothing was changed"
+check $? "a rollback to a vanished image stops before the restore and keeps the record"
+
+reset_log
+! STUB_LOAD_TAG=archon-mission-control:0.2.1 script update --version 0.3.0 --confirm --image-archive "$R/other.tar" --no-verify 2>/dev/null >/dev/null
+check $? "an update whose new image replaces the current tag fails"
+[ "$(id_of archon-mission-control:0.2.1)" = sha256:next ] && grep -q "^AMC_VERSION=0.2.1$" "$B/.env" && ! logged "amc backup" && ! logged "up -d"
+check $? "the replaced current tag names its image again and nothing else changes"
 
 if [ "$failures" -gt 0 ]; then
   printf '%s deploy script check(s) failed\n' "$failures"

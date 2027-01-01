@@ -110,6 +110,15 @@ image_ref() {
 
 is_running() { [ -n "$(compose ps -q --status running mission-control 2>/dev/null)" ]; }
 
+# image_id REF: prints the ID of the image REF (a tag or an ID) names; nothing when there is none.
+image_id() { docker image inspect --format '{{.Id}}' "$1" 2>/dev/null || true; }
+
+# Prints the image ID of the running container; nothing when none runs.
+running_image_id() {
+  container=$(compose ps -q --status running mission-control 2>/dev/null || true)
+  [ -z "$container" ] || docker inspect --format '{{.Image}}' "$container" 2>/dev/null || true
+}
+
 health() { compose ps --format '{{.Health}}' mission-control 2>/dev/null; }
 
 # Refuses an archive whose SHA-256 is not listed in the SHA256SUMS file next to it.
@@ -125,20 +134,20 @@ verify_archive() {
 }
 
 # ensure_image VERSION ARCHIVE VERIFY: loads, builds or pulls the image, or confirms it is present.
+# Builds and pulls name the image explicitly: an AMC_VERSION exported to docker compose would not
+# survive a sudo wrapper, and Compose would then tag the build with the version .env still names.
 ensure_image() {
   if [ -n "$2" ]; then
     [ -f "$2" ] || die "no such file: $2"
     if [ "$3" = 1 ]; then verify_archive "$2"; fi
     run docker load -i "$2"
   elif [ "$BUILD" = 1 ]; then
-    AMC_VERSION=$1
-    export AMC_VERSION
-    run compose build mission-control
+    run docker build -t "$(image_ref "$1")" "$ROOT"
   elif docker image inspect "$(image_ref "$1")" >/dev/null 2>&1; then
     say "image $(image_ref "$1") present"
   else
     case "$(env_get AMC_IMAGE)" in
-      */*) AMC_VERSION=$1 && export AMC_VERSION && run compose pull mission-control ;;
+      */*) run docker pull "$(image_ref "$1")" ;;
       *) die "image $(image_ref "$1") not found; pass --image-archive FILE or --build" ;;
     esac
   fi
@@ -185,6 +194,15 @@ check_backup() {
 replace_database() {
   run compose stop mission-control || return 1
   run compose run --rm --no-deps -T mission-control amc restore --stdin <"$1" || return 1
+}
+
+# archive_record DIR: moves the record of the last update into DIR. Updates by earlier scripts
+# recorded no previous-image-id.
+archive_record() {
+  run mkdir -p "$1"
+  for file in previous-version previous-backup previous-image-id; do
+    if [ -f "$STATE_DIR/$file" ]; then run mv "$STATE_DIR/$file" "$1/"; fi
+  done
 }
 
 # What a failed replace_database left, for the caller's error message.

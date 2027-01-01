@@ -59,6 +59,10 @@ require_docker
 [ -f "$ROOT/.env" ] || die "not installed here; run deploy/install.sh first"
 
 CURRENT=$(current_version)
+CURRENT_REF=$(image_ref "$CURRENT")
+if [ "$BUILD" = 1 ] && [ "$(image_ref "$TARGET")" = "$CURRENT_REF" ]; then
+  die "refusing to build $CURRENT_REF: it is the image of the running version, which a rollback returns to; build another --version"
+fi
 if [ "$CURRENT" = "$TARGET" ]; then
   if [ "$(health)" = healthy ]; then
     say "already running $TARGET and healthy; nothing to do"
@@ -76,18 +80,29 @@ if [ -f "$STATE_DIR/previous-version" ]; then
     die "the update from $RECORDED to $CURRENT is not resolved: return to $RECORDED with deploy/rollback.sh --yes, or keep $CURRENT by adding --confirm"
   [ "$(health)" = healthy ] ||
     die "$CURRENT is not healthy, so it cannot be confirmed; return to $RECORDED with deploy/rollback.sh --yes"
-  done_dir="$STATE_DIR/confirmed-$(date -u +%Y%m%dT%H%M%SZ)"
-  run mkdir -p "$done_dir"
-  run mv "$STATE_DIR/previous-version" "$STATE_DIR/previous-backup" "$done_dir/"
+  archive_record "$STATE_DIR/confirmed-$(date -u +%Y%m%dT%H%M%SZ)"
+fi
+
+# The rollback returns to the image the running container uses, or else to the one the current tag
+# names; the tag must still name it after the new image arrives.
+TAG_ID=$(image_id "$CURRENT_REF")
+RUNNING_ID=$(running_image_id)
+if [ -n "$TAG_ID" ] && [ -n "$RUNNING_ID" ] && [ "$TAG_ID" != "$RUNNING_ID" ]; then
+  say "note: $CURRENT_REF is $TAG_ID, but the running container uses $RUNNING_ID; a rollback returns to $RUNNING_ID"
 fi
 ensure_image "$TARGET" "$ARCHIVE" "$VERIFY"
+if [ -n "$TAG_ID" ] && [ "$(image_id "$CURRENT_REF")" != "$TAG_ID" ]; then
+  run docker tag "$TAG_ID" "$CURRENT_REF"
+  die "the new image replaced $CURRENT_REF; it names $TAG_ID again, and the update stopped before its backup"
+fi
 backup_database "pre-update-$CURRENT"
 if [ "$DRY_RUN" = 1 ]; then
-  say "[dry-run] record $CURRENT and $BACKUP_FILE in .amc-state/ for deploy/rollback.sh"
+  say "[dry-run] record $CURRENT, image ${RUNNING_ID:-${TAG_ID:-(none)}} and $BACKUP_FILE in .amc-state/ for deploy/rollback.sh"
 else
   mkdir -p "$STATE_DIR"
   printf '%s\n' "$CURRENT" >"$STATE_DIR/previous-version"
   printf '%s\n' "$BACKUP_FILE" >"$STATE_DIR/previous-backup"
+  printf 'tag=%s\ncontainer=%s\n' "$TAG_ID" "$RUNNING_ID" >"$STATE_DIR/previous-image-id"
 fi
 env_set AMC_VERSION "$TARGET"
 start_service || die "Mission Control $TARGET did not become healthy; run deploy/rollback.sh --yes to return to $CURRENT"

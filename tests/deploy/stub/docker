@@ -1,16 +1,76 @@
 #!/bin/sh
 # A stand-in for docker in the deploy script tests: records every call in $STUB_LOG and answers
-# the read-only probes. STUB_RUNNING=1 reports a running container; STUB_IMAGE=0 a missing image;
-# STUB_RESTORE_FAIL=1 a restore the container refuses; STUB_UP_FAIL=1 a service that never becomes
-# healthy.
+# the read-only probes. STUB_RUNNING=1 reports a running container; STUB_RESTORE_FAIL=1 a restore
+# the container refuses; STUB_UP_FAIL=1 a service that never becomes healthy; STUB_LOAD_TAG=REF an
+# image archive that also carries the tag REF.
+#
+# Images are modelled in $STUB_STATE: "tags" holds "REF ID" lines, "images" every image ID, and
+# "container" the image ID of the container the last "up" started. A tag looked up for the first
+# time is created with an ID of its own, unless STUB_IMAGE=0. Like docker behind sudo, the stub
+# never reads AMC_VERSION or AMC_IMAGE from its environment: Compose takes them from .env.
 set -eu
 printf '%s\n' "$*" >>"$STUB_LOG"
+touch "$STUB_STATE/tags" "$STUB_STATE/images"
+
+last() { eval "printf '%s' \"\${$#}\""; }
+tag_id() { awk -v r="$1" '$1 == r { print $2 }' "$STUB_STATE/tags"; }
+set_tag() {
+  awk -v r="$1" '$1 != r' "$STUB_STATE/tags" >"$STUB_STATE/tags.new"
+  printf '%s %s\n' "$1" "$2" >>"$STUB_STATE/tags.new"
+  mv "$STUB_STATE/tags.new" "$STUB_STATE/tags"
+  grep -q -x -- "$2" "$STUB_STATE/images" || printf '%s\n' "$2" >>"$STUB_STATE/images"
+}
+new_id() {
+  printf '.' >>"$STUB_STATE/builds"
+  printf 'sha256:built-%s' "$(wc -c <"$STUB_STATE/builds" | tr -d ' ')"
+}
+# Prints the ID REF names (an ID or a tag); fails when there is none.
+resolve() {
+  case "$1" in
+    sha256:*)
+      grep -q -x -- "$1" "$STUB_STATE/images" && printf '%s\n' "$1"
+      return
+      ;;
+  esac
+  id=$(tag_id "$1")
+  if [ -z "$id" ]; then
+    [ "${STUB_IMAGE:-1}" = 1 ] || return 1
+    id="sha256:stub-$(printf '%s' "$1" | tr ':/' '--')"
+    set_tag "$1" "$id"
+  fi
+  printf '%s\n' "$id"
+}
+# The image compose.yaml names, from the project directory's .env only.
+compose_ref() {
+  project=$(printf '%s\n' "$*" | sed -n 's/.*--project-directory \([^ ]*\).*/\1/p')
+  version=$(sed -n 's/^AMC_VERSION=//p' "$project/.env" 2>/dev/null | tail -n 1)
+  image=$(sed -n 's/^AMC_IMAGE=//p' "$project/.env" 2>/dev/null | tail -n 1)
+  printf '%s:%s\n' "${image:-archon-mission-control}" "${version:-local}"
+}
+
 case " $* " in
   " compose version ") echo "Docker Compose version v2.99.0-stub" ;;
-  *" image inspect "*) [ "${STUB_IMAGE:-1}" = 1 ] ;;
-  *" ps -q --status running "*) if [ "${STUB_RUNNING:-0}" = 1 ]; then echo stub-container; fi ;;
+  " image inspect "*)
+    id=$(resolve "$(last "$@")") || exit 1
+    case " $* " in *" --format "*) printf '%s\n' "$id" ;; esac
+    ;;
+  " inspect --format {{.Image}} "*) cat "$STUB_STATE/container" 2>/dev/null ;;
+  " build -t "*) set_tag "$3" "$(new_id)" ;;
+  " tag "*)
+    id=$(resolve "$2") || exit 1
+    set_tag "$3" "$id"
+    ;;
+  " load "*) if [ -n "${STUB_LOAD_TAG:-}" ]; then set_tag "$STUB_LOAD_TAG" "$(new_id)"; fi ;;
+  *" compose "*" build "*) set_tag "$(compose_ref "$@")" "$(new_id)" ;;
+  *" ps -q --status running "*)
+    if [ "${STUB_RUNNING:-0}" = 1 ] || [ -f "$STUB_STATE/container" ]; then echo stub-container; fi
+    ;;
   *" ps --format "*) echo "${STUB_HEALTH:-healthy}" ;;
-  *" up -d "*) [ "${STUB_UP_FAIL:-0}" = 0 ] ;;
+  *" up -d "*)
+    [ "${STUB_UP_FAIL:-0}" = 0 ]
+    resolve "$(compose_ref "$@")" >"$STUB_STATE/container"
+    ;;
+  *" stop "* | *" down "*) rm -f "$STUB_STATE/container" ;;
   *" amc backup --stdout "*) printf 'SYNTHETIC BACKUP BYTES\n' ;;
   *" amc restore --stdin "*)
     cat >/dev/null
