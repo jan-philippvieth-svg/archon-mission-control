@@ -179,7 +179,13 @@ autonomy is active, or when an operator starts an item. An operator may start an
 the strategy (**Start (override strategy)** in Backlog, audited as `strategy.override`); the
 override never lifts any other reason. It never lifts a GitHub Actions hold either (larger
 runners, minutes beyond the included allowance, or usage unknown this period): those starts could
-spend paid minutes, so Backlog offers no override for them and the server refuses one.
+spend paid minutes, so Backlog offers no override for them and the server refuses one. Each hold
+names its cause and what lifts it: larger runners hold until none of the repository's CI runs in
+the last 30 days used them; minutes beyond the included allowance hold until the period's reset;
+unknown usage says why GitHub's billing report gives no figure for this period (not read yet or
+refused, last read before the period began, or a `ci.accounts.<owner>.resetDay` other than 1, which
+GitHub's monthly report cannot measure) and lifts at the next successful read, or once the reset
+day or `quota.githubActions.enforce` changes.
 Conservative mode's 20 % Actions reserve alone is overridable: that start stays within the included
 minutes.
 

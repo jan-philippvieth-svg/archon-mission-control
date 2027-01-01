@@ -67,6 +67,11 @@ pull request out of Draft) and `finish` (finish with it still Draft), Mission Co
 - while autonomy is active, which excludes the emergency stop and `access.readOnly`;
 - once per gate occurrence, recorded as an autonomous `gate` decision.
 
+Autonomy is read again right before the answer is sent, so an emergency stop engaged during the
+tick stops it. If Archon still lists the gate five minutes after it accepted `finish`, the run has
+not continued: the gate becomes an operator `gate` decision naming when `finish` was accepted, and
+Mission Control does not answer it again. It closes once Archon no longer lists the gate.
+
 It never answers `ready`, never approves a merge and never picks any other option of any gate.
 Every other gate, and this one while autonomy is off, is an operator decision. A gate whose options
 Archon sends in a shape Mission Control does not know counts as having none, so it is never
