@@ -356,9 +356,11 @@ describe("failure handling", () => {
     let state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(1);
     expect(state.lastError).toContain("503");
-    expect(state.lastError).toContain(
-      `next read after ${new Date(h.now() + 2 * 60_000).toISOString()}`,
-    );
+    expect(state.repoBackoff[API]).toMatchObject({
+      failures: 1,
+      nextReadAt: new Date(h.now() + 2 * 60_000).toISOString(),
+    });
+    expect(state.repoBackoff[API]?.error).toContain("503");
     expect(state.nextAttemptAt).toBeNull();
     expect(openDraftDecisions(h)).toEqual([]);
     const reads = listReads();
@@ -369,7 +371,6 @@ describe("failure handling", () => {
     state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(2);
     expect(state.lastError).toContain("503");
-    expect(state.lastError).toContain("next read after");
 
     h.advance(60_000);
     await guard.runOnce();
@@ -388,7 +389,60 @@ describe("failure handling", () => {
     state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(0);
     expect(state.lastSuccessAt).toBe(new Date(h.now()).toISOString());
+    expect(state.repoBackoff).toEqual({});
     expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
+  });
+
+  test("a run that only skips a backed-off repository while guarding the others is no failure; its next real failure is", async () => {
+    const h = guarded();
+    const guard = guardOf(h);
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    h.github.failures.push({ path: /demo-web\/pulls$/, status: 503 });
+    await guard.runOnce();
+    expect(readGuardState(h.app.db).consecutiveFailures).toBe(1);
+
+    for (const _ of [1, 2, 3]) {
+      h.advance(30_000);
+      const report = await guard.runOnce();
+      expect(report.notes.join()).toContain("read skipped until its backoff passes");
+    }
+    let state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(1);
+    expect(state.lastObserved[API]?.readAt).toBe(new Date(h.now()).toISOString());
+    expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
+
+    h.advance(30_000);
+    await guard.runOnce();
+    state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(2);
+    expect(state.repoBackoff["demo-org/demo-web"]?.failures).toBe(2);
+    expect(openDraftDecisions(h).map((d) => d.title)).toContain("The Draft guard is failing");
+  });
+
+  test("a repository's backoff is persisted: another guard on the database skips it until then", async () => {
+    const h = guarded();
+    h.github.failures.push({ path: /demo-web\/pulls$/, status: 503 });
+    await guardOf(h).runOnce();
+    h.github.failures.length = 0;
+    guardOf(h).stop();
+    const webReads = () =>
+      h.github.requests.filter((r) => r.path.includes("demo-web/pulls")).length;
+    const reads = webReads();
+    const next = new DraftGuard({
+      db: h.app.db,
+      config: h.app.config,
+      github: h.app.github,
+      clock: h.now,
+      instanceId: "restarted-instance",
+    });
+    h.advance(60_000);
+    await next.runOnce();
+    expect(webReads()).toBe(reads);
+    h.advance(60_000);
+    await next.runOnce();
+    expect(webReads()).toBeGreaterThan(reads);
+    expect(readGuardState(h.app.db).repoBackoff).toEqual({});
   });
 
   test("one repository's failed read fails the run but the others are still guarded", async () => {

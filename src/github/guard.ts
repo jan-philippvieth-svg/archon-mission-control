@@ -27,6 +27,9 @@ export type GuardObservation = Record<
   { governedNotDraft: number; ambiguousNotDraft: number; readAt: string }
 >;
 
+/** Per repository whose last read failed: it is not read again before `nextReadAt`. */
+export type RepoBackoff = Record<string, { failures: number; nextReadAt: string; error: string }>;
+
 export interface GuardState {
   leaseOwner: string | null;
   leaseExpiresAt: string | null;
@@ -37,6 +40,7 @@ export interface GuardState {
   lastError: string | null;
   nextAttemptAt: string | null;
   lastObserved: GuardObservation;
+  repoBackoff: RepoBackoff;
 }
 
 export interface GuardReport {
@@ -55,6 +59,7 @@ interface Row {
   last_error: string | null;
   next_attempt_at: string | null;
   last_observed: string;
+  repo_backoff: string;
 }
 
 export function readGuardState(db: Db): GuardState {
@@ -70,7 +75,37 @@ export function readGuardState(db: Db): GuardState {
     lastError: r.last_error,
     nextAttemptAt: r.next_attempt_at,
     lastObserved: json<GuardObservation>(r.last_observed, {}),
+    repoBackoff: json<RepoBackoff>(r.repo_backoff, {}),
   };
+}
+
+export type RepoGuardState = "never read" | "failing" | "stale" | "ok";
+
+export interface RepoGuardRow {
+  repo: string;
+  state: RepoGuardState;
+  observed: GuardObservation[string] | null;
+  /** The observation predates the last run. */
+  stale: boolean;
+  backoff: RepoBackoff[string] | null;
+}
+
+/** One row per repository in `repos`, including those the guard has never read. */
+export function repoGuardRows(state: GuardState, repos: string[]): RepoGuardRow[] {
+  return repos.map((repo) => {
+    const observed = state.lastObserved[repo] ?? null;
+    const backoff = state.repoBackoff[repo] ?? null;
+    const stale =
+      observed !== null && state.lastRunAt !== null && observed.readAt < state.lastRunAt;
+    const rowState: RepoGuardState = backoff
+      ? "failing"
+      : !observed
+        ? "never read"
+        : stale
+          ? "stale"
+          : "ok";
+    return { repo, state: rowState, observed, stale, backoff };
+  });
 }
 
 export function guardStatus(db: Db, config: Config, github: GitHubClient | null): GuardStatus {
@@ -105,18 +140,18 @@ export interface DraftGuardDeps {
   instanceId: string;
 }
 
-/** A repository whose last read failed: it is not read again before `retryAt`. */
-interface RepoBackoff {
-  failures: number;
-  retryAt: number;
-  error: string;
-}
+type BackoffChanges = Map<string, RepoBackoff[string] | null>;
 
-type BackoffChanges = Map<string, RepoBackoff | null>;
+/** What one run saw: read failures in `errors`, repositories skipped for their backoff in `skipped`. */
+interface RunOutcome {
+  observed: GuardObservation;
+  errors: string[];
+  skipped: string[];
+  backoffChanges: BackoffChanges;
+}
 
 export class DraftGuard {
   private seq = 0;
-  private readonly backoff = new Map<string, RepoBackoff>();
   private inFlight: { token: string; startedAt: number } | null = null;
   private readonly createdAt: number;
   private running = false;
@@ -201,34 +236,35 @@ export class DraftGuard {
     report.lease = true;
     const run = { token, startedAt: now };
     this.inFlight = run;
-    const backoffChanges: BackoffChanges = new Map();
+    const outcome: RunOutcome = {
+      observed: {},
+      errors: [],
+      skipped: [],
+      backoffChanges: new Map(),
+    };
     try {
       this.d.db
         .query("UPDATE draft_guard_state SET last_run_at = ? WHERE id = 1")
         .run(this.iso(now));
       if (status === "off") return report;
-      const observed: GuardObservation = {};
-      const errors: string[] = [];
-      const completed = await this.guardRepos(
-        token,
-        status,
-        observed,
-        errors,
-        backoffChanges,
-        report,
-      );
+      const completed = await this.guardRepos(token, status, outcome, report);
+      const { observed, errors, skipped } = outcome;
       report.notes.push(...errors.map((e) => `guard run failed: ${e}`));
+      report.notes.push(...skipped.map((e) => `read skipped until its backoff passes: ${e}`));
       if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
       else {
-        this.applyBackoff(backoffChanges);
-        if (errors.length > 0) this.recordFailure(errors.join("; "), status, observed);
+        this.applyBackoff(outcome.backoffChanges);
+        const guardedAny = Object.keys(observed).length > 0;
+        if (errors.length > 0 || (skipped.length > 0 && !guardedAny))
+          this.recordFailure([...errors, ...skipped].join("; "), status, observed);
+        else if (skipped.length > 0) this.recordObserved(observed);
         else if (completed) this.recordSuccess(observed);
       }
     } catch (err) {
       report.notes.push(`guard run failed: ${(err as Error).message}`);
       if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
       else {
-        this.applyBackoff(backoffChanges);
+        this.applyBackoff(outcome.backoffChanges);
         this.recordFailure((err as Error).message, status, {}, true);
       }
     } finally {
@@ -239,23 +275,26 @@ export class DraftGuard {
 
   /** Backoff changes take effect only for a run that still holds its lease at the end. */
   private applyBackoff(changes: BackoffChanges): void {
-    for (const [repo, backoff] of changes)
-      if (backoff) this.backoff.set(repo, backoff);
-      else this.backoff.delete(repo);
+    if (changes.size === 0) return;
+    const backoff = readGuardState(this.d.db).repoBackoff;
+    for (const [repo, change] of changes)
+      if (change) backoff[repo] = change;
+      else delete backoff[repo];
+    this.d.db
+      .query("UPDATE draft_guard_state SET repo_backoff = ? WHERE id = 1")
+      .run(JSON.stringify(backoff));
   }
 
   /**
    * False when the run had to stop writing part-way (lease lost or emergency stop). A failed read
    * lands in `errors` and skips only its repository or pull request; a repository whose read
-   * failed is skipped, with its last error, until its own backoff has passed. Backoff changes
-   * are collected in `backoffChanges` (null clears a repository's backoff).
+   * failed lands in `skipped`, with its last error, until its own backoff has passed. Backoff
+   * changes are collected in `backoffChanges` (null clears a repository's backoff).
    */
   private async guardRepos(
     token: string,
     status: GuardStatus,
-    observed: GuardObservation,
-    errors: string[],
-    backoffChanges: BackoffChanges,
+    { observed, errors, skipped, backoffChanges }: RunOutcome,
     report: GuardReport,
   ): Promise<boolean> {
     const github = this.d.github;
@@ -267,14 +306,15 @@ export class DraftGuard {
       canWrite: github.canWrite,
     };
     const prefixes = governedPrefixes(this.d.config);
+    const backoffs = readGuardState(this.d.db).repoBackoff;
     for (const project of this.d.config.projects) {
       const repo = project.repo;
       if (!repo) continue;
       const records = readProvenance(this.d.db, project.codebaseId);
       const provenanceOf = (pull: PullRequest) => classifyProvenance(pull, repo, records, prefixes);
-      const backoff = this.backoff.get(repo);
-      if (backoff && this.now() < backoff.retryAt) {
-        errors.push(`${repo}: ${backoff.error} (next read after ${this.iso(backoff.retryAt)})`);
+      const backoff = backoffs[repo];
+      if (backoff && this.now() < Date.parse(backoff.nextReadAt)) {
+        skipped.push(`${repo}: ${backoff.error}`);
         continue;
       }
       let pulls: PullRequest[];
@@ -283,9 +323,9 @@ export class DraftGuard {
       } catch (err) {
         const error = (err as Error).message;
         const failures = (backoff?.failures ?? 0) + 1;
-        const retryAt = this.now() + this.backoffMs(failures);
-        backoffChanges.set(repo, { failures, retryAt, error });
-        errors.push(`${repo}: ${error} (next read after ${this.iso(retryAt)})`);
+        const nextReadAt = this.iso(this.now() + this.backoffMs(failures));
+        backoffChanges.set(repo, { failures, nextReadAt, error });
+        errors.push(`${repo}: ${error}`);
         continue;
       }
       backoffChanges.set(repo, null);
@@ -441,6 +481,17 @@ export class DraftGuard {
     );
   }
 
+  /**
+   * A run whose only errors are backoff skips, while it read other repositories: neither a
+   * failure nor a success, so the counters stay until a backoff-free run settles them.
+   */
+  private recordObserved(observed: GuardObservation): void {
+    const before = readGuardState(this.d.db);
+    this.d.db
+      .query("UPDATE draft_guard_state SET next_attempt_at = NULL, last_observed = ? WHERE id = 1")
+      .run(JSON.stringify({ ...before.lastObserved, ...observed }));
+  }
+
   private backoffMs(failures: number): number {
     return Math.min(this.intervalMs() * 2 ** failures, MAX_BACKOFF_MS);
   }
@@ -478,7 +529,7 @@ export class DraftGuard {
         kind: "operator",
         category: "draft",
         title: "The Draft guard is failing",
-        why: `${failures} guard runs in a row failed since ${since}; the latest error: ${error}. Last success: ${before.lastSuccessAt ?? "never"}. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff.`,
+        why: `${failures} guard runs failed since ${since} without a success in between; the latest error: ${error}. Last success: ${before.lastSuccessAt ?? "never"}. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff.`,
         dedupeKey: `draft-guard:failing:${since}`,
       },
       this.now(),

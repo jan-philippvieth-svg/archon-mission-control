@@ -321,4 +321,10 @@ CREATE TABLE legacy_imports (
 );
 `,
   },
+  {
+    version: 7,
+    sql: `
+ALTER TABLE draft_guard_state ADD COLUMN repo_backoff TEXT NOT NULL DEFAULT '{}';
+`,
+  },
 ];
