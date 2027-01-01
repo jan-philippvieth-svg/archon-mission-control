@@ -85,6 +85,7 @@ export function createApp(opts: AppOptions): App {
           readToken: secrets.githubReadToken,
           writeToken: secrets.githubWriteToken,
           fetch: opts.fetchGitHub,
+          clock,
         })
       : null;
   const poller = new Poller(db, config, archon, github, queue, clock);
