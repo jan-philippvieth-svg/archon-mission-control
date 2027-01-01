@@ -1,0 +1,451 @@
+// The Draft guard: its own loop, lease and state row, independent of the orchestrator tick and
+// of Archon. It reads open pull requests live from GitHub, re-reads each one right before a
+// write, and writes only to pull requests whose provenance ties them to Mission Control's own
+// workflow (see classifyProvenance).
+import type { Config } from "../config/schema.ts";
+import { log } from "../log.ts";
+import { type Evidence, raiseDecision, resolveByKeyPrefix } from "../orchestrator/decisions.ts";
+import { readState } from "../orchestrator/state.ts";
+import { audit, ORCHESTRATOR } from "../store/audit.ts";
+import { type Db, json } from "../store/db.ts";
+import type { GitHubClient } from "./client.ts";
+import {
+  classifyProvenance,
+  type DraftAction,
+  type DraftPolicy,
+  governedPrefixes,
+  planDraftActions,
+  readProvenance,
+} from "./draft-guard.ts";
+
+export type GuardStatus =
+  "active" | "paused: emergency stop" | "inactive: read-only" | "inactive: no write token" | "off";
+
+/** Per repository: governed PRs that were not Draft at the last read. */
+export type GuardObservation = Record<string, { governedNotDraft: number; readAt: string }>;
+
+export interface GuardState {
+  leaseOwner: string | null;
+  leaseExpiresAt: string | null;
+  lastRunAt: string | null;
+  lastSuccessAt: string | null;
+  consecutiveFailures: number;
+  failingSince: string | null;
+  lastError: string | null;
+  nextAttemptAt: string | null;
+  lastObserved: GuardObservation;
+}
+
+export interface GuardReport {
+  lease: boolean;
+  status: GuardStatus;
+  notes: string[];
+}
+
+interface Row {
+  lease_owner: string | null;
+  lease_expires_at: string | null;
+  last_run_at: string | null;
+  last_success_at: string | null;
+  consecutive_failures: number;
+  failing_since: string | null;
+  last_error: string | null;
+  next_attempt_at: string | null;
+  last_observed: string;
+}
+
+export function readGuardState(db: Db): GuardState {
+  const r = db.query<Row, []>("SELECT * FROM draft_guard_state WHERE id = 1").get();
+  if (!r) throw new Error("draft_guard_state row missing");
+  return {
+    leaseOwner: r.lease_owner,
+    leaseExpiresAt: r.lease_expires_at,
+    lastRunAt: r.last_run_at,
+    lastSuccessAt: r.last_success_at,
+    consecutiveFailures: r.consecutive_failures,
+    failingSince: r.failing_since,
+    lastError: r.last_error,
+    nextAttemptAt: r.next_attempt_at,
+    lastObserved: json<GuardObservation>(r.last_observed, {}),
+  };
+}
+
+export function guardStatus(db: Db, config: Config, github: GitHubClient | null): GuardStatus {
+  const { enforceDraft, rewriteClosingKeywords } = config.actions;
+  if (!github || (!enforceDraft && !rewriteClosingKeywords)) return "off";
+  if (config.access.readOnly) return "inactive: read-only";
+  if (readState(db).emergencyStop) return "paused: emergency stop";
+  return github.canWrite ? "active" : "inactive: no write token";
+}
+
+/** Statuses in which the guard plans actions and raises decisions; the others only observe. */
+const enforcing = (s: GuardStatus) => s === "active" || s === "inactive: no write token";
+
+/** Releases every guard lease this instance's runs hold. */
+export function releaseGuardLease(db: Db, instanceId: string): void {
+  const prefix = `${instanceId}:`;
+  db.query(
+    `UPDATE draft_guard_state SET lease_owner = NULL, lease_expires_at = NULL
+     WHERE id = 1 AND substr(lease_owner, 1, length(?)) = ?`,
+  ).run(prefix, prefix);
+}
+
+const MAX_BACKOFF_MS = 15 * 60_000;
+const WATCHDOG_MS = 60_000;
+
+export interface DraftGuardDeps {
+  db: Db;
+  config: Config;
+  github: GitHubClient | null;
+  clock: () => number;
+  instanceId: string;
+}
+
+export class DraftGuard {
+  private seq = 0;
+  private inFlight: { token: string; startedAt: number } | null = null;
+  private readonly createdAt: number;
+  private running = false;
+  private timer: ReturnType<typeof setTimeout> | undefined;
+  private watchdog: ReturnType<typeof setInterval> | undefined;
+
+  constructor(private readonly d: DraftGuardDeps) {
+    this.createdAt = d.clock();
+  }
+
+  private now(): number {
+    return this.d.clock();
+  }
+
+  private iso(ms = this.now()): string {
+    return new Date(ms).toISOString();
+  }
+
+  private intervalMs(): number {
+    return this.d.config.actions.draftGuard.intervalSeconds * 1000;
+  }
+
+  /** A run still in flight after this long is treated as hung. */
+  leaseTtlMs(): number {
+    return 2 * this.intervalMs() + 30_000;
+  }
+
+  status(): GuardStatus {
+    return guardStatus(this.d.db, this.d.config, this.d.github);
+  }
+
+  /**
+   * Takes or renews the lease for one run. The same instance may replace a token of its own,
+   * which happens only after that run outlived its lease TTL.
+   */
+  private acquire(token: string): boolean {
+    const now = this.now();
+    const prefix = `${this.d.instanceId}:`;
+    return (
+      this.d.db
+        .query(
+          `UPDATE draft_guard_state SET lease_owner = ?, lease_expires_at = ?
+           WHERE id = 1 AND (lease_owner IS NULL OR lease_expires_at < ?
+             OR substr(lease_owner, 1, length(?)) = ?)`,
+        )
+        .run(token, this.iso(now + this.leaseTtlMs()), this.iso(now), prefix, prefix).changes === 1
+    );
+  }
+
+  /** Why this run may not write now, or null. Renews the lease when it may. */
+  private writeBlocker(token: string): string | null {
+    if (readState(this.d.db).emergencyStop) return "emergency stop engaged";
+    const now = this.now();
+    const renewed = this.d.db
+      .query(
+        `UPDATE draft_guard_state SET lease_expires_at = ?
+         WHERE id = 1 AND lease_owner = ? AND lease_expires_at >= ?`,
+      )
+      .run(this.iso(now + this.leaseTtlMs()), token, this.iso(now));
+    return renewed.changes === 1 ? null : "guard lease lost";
+  }
+
+  async runOnce(): Promise<GuardReport> {
+    const status = this.status();
+    const report: GuardReport = { lease: false, status, notes: [] };
+    const now = this.now();
+    if (this.inFlight && now < this.inFlight.startedAt + this.leaseTtlMs()) {
+      report.notes.push("previous guard run still in flight");
+      return report;
+    }
+    const token = `${this.d.instanceId}:${++this.seq}`;
+    if (!this.acquire(token)) {
+      report.notes.push("another instance holds the Draft guard lease");
+      return report;
+    }
+    report.lease = true;
+    const run = { token, startedAt: now };
+    this.inFlight = run;
+    try {
+      this.d.db
+        .query("UPDATE draft_guard_state SET last_run_at = ? WHERE id = 1")
+        .run(this.iso(now));
+      if (status === "off") return report;
+      const observed: GuardObservation = {};
+      const completed = await this.guardRepos(token, status, observed, report);
+      if (completed) this.recordSuccess(observed);
+    } catch (err) {
+      this.recordFailure((err as Error).message, status);
+      report.notes.push(`guard run failed: ${(err as Error).message}`);
+    } finally {
+      if (this.inFlight === run) this.inFlight = null;
+    }
+    return report;
+  }
+
+  /** False when the run had to stop writing part-way (lease lost or emergency stop). */
+  private async guardRepos(
+    token: string,
+    status: GuardStatus,
+    observed: GuardObservation,
+    report: GuardReport,
+  ): Promise<boolean> {
+    const github = this.d.github;
+    if (!github) return true;
+    const { actions } = this.d.config;
+    const policy: DraftPolicy = {
+      enforceDraft: actions.enforceDraft,
+      rewriteClosingKeywords: actions.rewriteClosingKeywords,
+      canWrite: github.canWrite,
+    };
+    const prefixes = governedPrefixes(this.d.config);
+    for (const project of this.d.config.projects) {
+      const repo = project.repo;
+      if (!repo) continue;
+      const records = readProvenance(this.d.db, project.codebaseId);
+      const provenanceOf = (pull: Parameters<typeof classifyProvenance>[0]) =>
+        classifyProvenance(pull, repo, records, prefixes);
+      const pulls = await github.openPullsAll(repo);
+      observed[repo] = {
+        governedNotDraft: pulls.filter((p) => !p.draft && provenanceOf(p).verdict === "governed")
+          .length,
+        readAt: this.iso(),
+      };
+      if (!enforcing(status)) continue;
+      for (const planned of planDraftActions(pulls, policy, provenanceOf)) {
+        const target = `${repo}#${planned.pull.number}`;
+        if (planned.kind === "escalate") {
+          this.escalate(project.codebaseId, target, planned);
+          continue;
+        }
+        const fresh = await github.pull(repo, planned.pull.number);
+        const action = planDraftActions([fresh], policy, provenanceOf).find(
+          (a) => a.kind === planned.kind,
+        );
+        if (!action || action.kind === "escalate") {
+          report.notes.push(`${planned.kind} ${target} no longer needed`);
+          continue;
+        }
+        const blocker = this.writeBlocker(token);
+        if (blocker) {
+          report.notes.push(`stopped before ${action.kind} ${target}: ${blocker}`);
+          return false;
+        }
+        await this.write(project.codebaseId, repo, target, action, report);
+      }
+    }
+    return true;
+  }
+
+  private evidence(target: string, a: DraftAction): Evidence[] {
+    return [
+      { label: `PR ${target}`, url: a.pull.html_url },
+      ...a.provenance.evidence.map((detail) => ({ label: "Provenance", detail })),
+    ];
+  }
+
+  private escalate(
+    projectId: string,
+    target: string,
+    a: Extract<DraftAction, { kind: "escalate" }>,
+  ) {
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "operator",
+        category: "draft",
+        projectId,
+        title: `Draft rule on ${target}`,
+        why:
+          a.provenance.verdict === "ambiguous"
+            ? `${a.reason}. Mission Control writes only to pull requests its own workflow produced; decide whether this one is automated and act on GitHub yourself.`
+            : a.reason,
+        evidence: this.evidence(target, a),
+        dedupeKey: `draft:${target}:${a.reason}`,
+      },
+      this.now(),
+    );
+  }
+
+  private async write(
+    projectId: string,
+    repo: string,
+    target: string,
+    a: Exclude<DraftAction, { kind: "escalate" }>,
+    report: GuardReport,
+  ): Promise<void> {
+    const github = this.d.github;
+    if (!github) return;
+    const { provenance } = a;
+    try {
+      if (a.kind === "restore-draft") await github.convertToDraft(a.pull.node_id);
+      else await github.updatePullBody(repo, a.pull.number, a.body);
+      audit(this.d.db, ORCHESTRATOR, `github.${a.kind}`, target, "ok", { provenance }, this.iso());
+      raiseDecision(
+        this.d.db,
+        {
+          kind: "autonomous",
+          category: "draft",
+          projectId,
+          title:
+            a.kind === "restore-draft"
+              ? `Restored Draft on ${target}`
+              : `Rewrote closing keywords on ${target} to "Refs"`,
+          why:
+            a.kind === "restore-draft"
+              ? "Governed pull requests stay Draft; it had been marked ready for review."
+              : "Configured to keep merges from closing issues implicitly.",
+          evidence: this.evidence(target, a),
+        },
+        this.now(),
+      );
+      report.notes.push(`${a.kind} ${target}`);
+    } catch (err) {
+      const error = (err as Error).message;
+      audit(
+        this.d.db,
+        ORCHESTRATOR,
+        `github.${a.kind}`,
+        target,
+        "failed",
+        { error, provenance },
+        this.iso(),
+      );
+      raiseDecision(
+        this.d.db,
+        {
+          kind: "operator",
+          category: "draft",
+          projectId,
+          title:
+            a.kind === "restore-draft"
+              ? `Could not restore Draft on ${target}`
+              : `Could not rewrite closing keywords on ${target}`,
+          why: `GitHub refused the change (${error}). The pull request stays as it is until the write succeeds on a later guard run or someone fixes it by hand.`,
+          evidence: this.evidence(target, a),
+          dedupeKey: `draft-failed:${target}:${a.kind}`,
+        },
+        this.now(),
+      );
+      report.notes.push(`${a.kind} ${target} failed: ${error}`);
+    }
+  }
+
+  private recordSuccess(observed: GuardObservation): void {
+    this.d.db
+      .query(
+        `UPDATE draft_guard_state SET last_success_at = ?, consecutive_failures = 0, failing_since = NULL,
+         last_error = NULL, next_attempt_at = NULL, last_observed = ? WHERE id = 1`,
+      )
+      .run(this.iso(), JSON.stringify(observed));
+    resolveByKeyPrefix(
+      this.d.db,
+      "draft-guard:",
+      new Set(),
+      "the Draft guard ran successfully again",
+      this.now(),
+    );
+  }
+
+  private recordFailure(error: string, status: GuardStatus): void {
+    const before = readGuardState(this.d.db);
+    const failures = before.consecutiveFailures + 1;
+    const since = before.failingSince ?? this.iso();
+    const backoff = Math.min(this.intervalMs() * 2 ** failures, MAX_BACKOFF_MS);
+    this.d.db
+      .query(
+        `UPDATE draft_guard_state SET consecutive_failures = ?, failing_since = ?, last_error = ?,
+         next_attempt_at = ? WHERE id = 1`,
+      )
+      .run(failures, since, error, this.iso(this.now() + backoff));
+    if (failures < 2 || !enforcing(status)) return;
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "operator",
+        category: "draft",
+        title: "The Draft guard is failing",
+        why: `${failures} guard runs in a row failed since ${since}; the latest error: ${error}. Last success: ${before.lastSuccessAt ?? "never"}. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff.`,
+        dedupeKey: `draft-guard:failing:${since}`,
+      },
+      this.now(),
+    );
+  }
+
+  /** Raises a decision when an enforcing guard has not succeeded within `staleAfterMinutes`. */
+  checkStale(): void {
+    if (!enforcing(this.status())) return;
+    const staleMs = this.d.config.actions.draftGuard.staleAfterMinutes * 60_000;
+    const last = readGuardState(this.d.db).lastSuccessAt;
+    const since = last ? Date.parse(last) : this.createdAt;
+    if (this.now() - since < staleMs) return;
+    raiseDecision(
+      this.d.db,
+      {
+        kind: "operator",
+        category: "draft",
+        title: "The Draft guard has not succeeded recently",
+        why: `No successful Draft guard run since ${last ?? "it started"} (limit: ${this.d.config.actions.draftGuard.staleAfterMinutes} minutes). Pull requests marked ready may stay ready until it runs again; the Operator page shows its last error.`,
+        dedupeKey: `draft-guard:stale:${last ?? "never"}`,
+      },
+      this.now(),
+    );
+  }
+
+  private delayMs(): number {
+    const next = readGuardState(this.d.db).nextAttemptAt;
+    return next ? Math.max(0, Date.parse(next) - this.now()) : this.intervalMs();
+  }
+
+  /** Waits for a run at most its lease TTL, so a hung run never stops the loop. */
+  private async loop(): Promise<void> {
+    const run = this.runOnce().then(
+      (r) => r.notes.length && log.info("draft guard", { notes: r.notes }),
+      (err) => log.error("draft guard run failed", { error: String(err) }),
+    );
+    let hang: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([
+      run,
+      new Promise<void>((resolve) => {
+        hang = setTimeout(resolve, this.leaseTtlMs());
+      }),
+    ]);
+    clearTimeout(hang);
+    if (this.running) this.timer = setTimeout(() => void this.loop(), this.delayMs());
+  }
+
+  start(): void {
+    if (this.running) return;
+    this.running = true;
+    void this.loop();
+    this.watchdog = setInterval(() => {
+      try {
+        this.checkStale();
+      } catch (err) {
+        log.error("draft guard watchdog failed", { error: String(err) });
+      }
+    }, WATCHDOG_MS);
+  }
+
+  stop(): void {
+    this.running = false;
+    clearTimeout(this.timer);
+    clearInterval(this.watchdog);
+    releaseGuardLease(this.d.db, this.d.instanceId);
+  }
+}

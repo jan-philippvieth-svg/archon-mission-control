@@ -429,13 +429,15 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
   const iso = (m: number) => new Date(now() - m * 60_000).toISOString();
   const token = (h: string | undefined) => (h ? h.replace(/^Bearer\s+/i, "") : null);
 
-  app.get("/repos/:owner/:repo/pulls", (c) =>
-    c.json(
+  app.get("/repos/:owner/:repo/pulls", (c) => {
+    const perPage = Number(c.req.query("per_page") ?? 30);
+    const from = (Number(c.req.query("page") ?? 1) - 1) * perPage;
+    return c.json(
       (state.pulls.get(repoOf(c)) ?? [])
         .filter((p) => p.state === "open")
-        .slice(0, Number(c.req.query("per_page") ?? 30)),
-    ),
-  );
+        .slice(from, from + perPage),
+    );
+  });
   app.get("/repos/:owner/:repo/pulls/:number", (c) => {
     const pull = state.pulls
       .get(repoOf(c))

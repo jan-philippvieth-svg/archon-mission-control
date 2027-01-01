@@ -3,6 +3,7 @@ import { CiMonitor } from "./ci/monitor.ts";
 import type { Secrets } from "./config/load.ts";
 import type { Config } from "./config/schema.ts";
 import { GitHubClient } from "./github/client.ts";
+import { DraftGuard } from "./github/guard.ts";
 import {
   assess,
   type HealthAssessment,
@@ -48,6 +49,8 @@ export interface App {
   ci: CiMonitor | null;
   poller: Poller;
   orchestrator: Orchestrator;
+  /** Null for a reader process, which never writes to GitHub. */
+  guard: DraftGuard | null;
   health(): HealthAssessment | null;
   sampleHealth(): HealthAssessment;
   start(): void;
@@ -118,6 +121,7 @@ export function createApp(opts: AppOptions): App {
     clock,
     instanceId,
   });
+  const guard = opts.reader ? null : new DraftGuard({ db, config, github, clock, instanceId });
   const timers: Array<ReturnType<typeof setInterval>> = [];
   return {
     config,
@@ -130,6 +134,7 @@ export function createApp(opts: AppOptions): App {
     ci,
     poller,
     orchestrator,
+    guard,
     health,
     sampleHealth,
     start() {
@@ -146,9 +151,11 @@ export function createApp(opts: AppOptions): App {
         );
       void tick();
       timers.push(setInterval(tick, config.orchestrator.tickSeconds * 1000));
+      guard?.start();
     },
     stop() {
       for (const t of timers) clearInterval(t);
+      guard?.stop();
       releaseLease(db, instanceId);
       audit(db, SYSTEM, "service.stop", instanceId, "ok");
     },

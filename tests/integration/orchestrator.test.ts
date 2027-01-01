@@ -407,51 +407,6 @@ describe("queue control never interrupts running work implicitly", () => {
   });
 });
 
-describe("Draft governance", () => {
-  test("with a write token a flipped governed PR is restored and documented", async () => {
-    const h = harness({
-      writeToken: true,
-      config: { actions: { enforceDraft: true, rewriteClosingKeywords: true } },
-    });
-    await h.app.orchestrator.tick();
-    expect(h.github.writes.map((w) => w.path)).toEqual([
-      "/graphql",
-      "/repos/demo-org/demo-web/pulls/17",
-    ]);
-    expect(h.github.writes.every((w) => w.token === "synthetic-write-token")).toBe(true);
-    expect(listDecisions(h.app.db, { kind: "autonomous" }).map((d) => d.title)).toContain(
-      "Restored Draft on demo-org/demo-web#17",
-    );
-  });
-
-  test("a refused Draft restore is escalated to the operator", async () => {
-    const h = harness({ writeToken: true, config: { actions: { enforceDraft: true } } });
-    const github = h.app.github;
-    if (!github) throw new Error("no GitHub client");
-    github.convertToDraft = () => Promise.reject(new Error("synthetic 403"));
-    const report = await h.app.orchestrator.tick();
-    expect(report.notes.join()).toContain("restore-draft demo-org/demo-web#17 failed");
-    const open = listDecisions(h.app.db, { status: "open" }).filter(
-      (d) => d.title === "Could not restore Draft on demo-org/demo-web#17",
-    );
-    expect(open).toHaveLength(1);
-    expect(open[0]?.why).toContain("synthetic 403");
-    await h.app.orchestrator.tick();
-    expect(
-      listDecisions(h.app.db, { status: "open" }).filter((d) => d.category === "draft"),
-    ).toHaveLength(1);
-  });
-
-  test("without a write token it escalates and writes nothing", async () => {
-    const h = harness({ config: { actions: { enforceDraft: true } } });
-    await h.app.orchestrator.tick();
-    expect(h.github.writes).toEqual([]);
-    expect(listDecisions(h.app.db, { status: "open" }).some((d) => d.category === "draft")).toBe(
-      true,
-    );
-  });
-});
-
 describe("duplicate launches", () => {
   test("two concurrent starts of one item launch it once", async () => {
     const h = harness();

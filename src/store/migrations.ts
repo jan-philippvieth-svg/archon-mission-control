@@ -290,4 +290,22 @@ CREATE TABLE strategy_state (
 INSERT INTO strategy_state (id) VALUES (1);
 `,
   },
+  {
+    version: 5,
+    sql: `
+CREATE TABLE draft_guard_state (
+  id INTEGER PRIMARY KEY CHECK (id = 1),
+  lease_owner TEXT,
+  lease_expires_at TEXT,
+  last_run_at TEXT,
+  last_success_at TEXT,
+  consecutive_failures INTEGER NOT NULL DEFAULT 0,
+  failing_since TEXT,
+  last_error TEXT,
+  next_attempt_at TEXT,
+  last_observed TEXT NOT NULL DEFAULT '{}'
+);
+INSERT INTO draft_guard_state (id) VALUES (1);
+`,
+  },
 ];

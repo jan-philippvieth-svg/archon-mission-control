@@ -1,0 +1,451 @@
+import { describe, expect, test } from "bun:test";
+import { pullSha, type SyntheticPull } from "../../mocks/github.ts";
+import { runSchema } from "../../src/archon/types.ts";
+import { WRITE_ALLOWLIST } from "../../src/github/client.ts";
+import { DraftGuard, readGuardState } from "../../src/github/guard.ts";
+import { listDecisions } from "../../src/orchestrator/decisions.ts";
+import { beginIntent, completeIntent } from "../../src/orchestrator/intents.ts";
+import { ITEM_MARKER, recordRun } from "../../src/orchestrator/poller.ts";
+import { setEmergencyStop } from "../../src/orchestrator/state.ts";
+import { type Actor, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
+import { putSnapshot } from "../../src/store/snapshots.ts";
+import { harness } from "../fixtures/harness.ts";
+
+type H = ReturnType<typeof harness>;
+const operator: Actor = { name: "ops", kind: "operator" };
+const API = "demo-org/demo-api";
+
+function guarded(config: Record<string, unknown> = {}, writeToken = true): H {
+  return harness({
+    writeToken,
+    config: { actions: { enforceDraft: true }, ...config },
+  });
+}
+
+function guardOf(h: H): DraftGuard {
+  if (!h.app.guard) throw new Error("no Draft guard");
+  return h.app.guard;
+}
+
+/** A work item on `branch` that Mission Control launched: positive provenance for that branch. */
+function launchedItem(h: H, branch: string, projectId = "cb-demo-api"): string {
+  const id = h.app.queue.apply(
+    { type: "create", projectId, title: `Synthetic work on ${branch}`, branch },
+    operator,
+  );
+  if (!id) throw new Error("not created");
+  const intent = beginIntent(h.app.db, "launch", { itemId: id }, {}, ORCHESTRATOR, h.now());
+  completeIntent(h.app.db, intent, "accepted", {}, h.now());
+  return id;
+}
+
+/** An Archon run recorded in the database whose worktree is named after `branch`. */
+function recordedRun(h: H, id: string, branch: string, itemId: string | null) {
+  const run = runSchema.parse({
+    id,
+    workflow_name: "demo-implement",
+    conversation_id: null,
+    codebase_id: "cb-demo-api",
+    status: "running",
+    user_message: itemId ? `Synthetic\n\n${ITEM_MARKER} ${itemId}` : "Synthetic",
+    started_at: new Date(h.now()).toISOString(),
+    completed_at: null,
+    last_activity_at: null,
+    working_path: `/srv/archon/worktrees/${branch}`,
+  });
+  recordRun(h.app.db, run, h.now(), itemId ? "autonomous" : undefined);
+}
+
+function addPull(
+  h: H,
+  n: number,
+  ref: string,
+  opts: { draft?: boolean; body?: string; headRepo?: string } = {},
+): SyntheticPull {
+  const pull: SyntheticPull = {
+    number: n,
+    node_id: `PR_guard_${n}`,
+    title: `Synthetic ${ref}`,
+    html_url: `https://github.com/${API}/pull/${n}`,
+    draft: opts.draft ?? false,
+    state: "open",
+    body: opts.body ?? "Synthetic PR body.",
+    updated_at: new Date(h.now()).toISOString(),
+    head: { ref, sha: pullSha(n), repo: { full_name: opts.headRepo ?? API } },
+    base: { ref: "main" },
+    user: { login: "demo-bot" },
+  };
+  h.github.pulls.get(API)?.push(pull);
+  return pull;
+}
+
+const restored = (h: H) =>
+  h.github.writes
+    .filter((w) => w.path === "/graphql")
+    .map((w) => (w.body as { variables: { id: string } }).variables.id);
+
+function expectAllowlisted(h: H) {
+  for (const w of h.github.writes)
+    expect(
+      WRITE_ALLOWLIST.some((r) => r.method === w.method && r.path.test(w.path)),
+      `${w.method} ${w.path}`,
+    ).toBe(true);
+}
+
+const openDraftDecisions = (h: H) =>
+  listDecisions(h.app.db, { status: "open" }).filter((d) => d.category === "draft");
+
+describe("independence from the orchestrator tick", () => {
+  test("restores a flipped governed PR while Archon is unreachable", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    h.app.archon.health = () => Promise.reject(new Error("synthetic outage"));
+    const tick = await h.app.orchestrator.tick();
+    expect(tick.notes.join()).toContain("Archon unreachable");
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_50"]);
+    expectAllowlisted(h);
+  });
+
+  test("restores while an earlier tick step throws", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    (h.app.orchestrator as unknown as { syncGates: () => void }).syncGates = () => {
+      throw new Error("synthetic step failure");
+    };
+    const tick = await h.app.orchestrator.tick();
+    expect(tick.notes.join()).toContain("synthetic step failure");
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_50"]);
+    expectAllowlisted(h);
+  });
+
+  test("restores while a tick hangs", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    h.app.poller.refreshGitHub = () => new Promise(() => {});
+    void h.app.orchestrator.tick();
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_50"]);
+    expectAllowlisted(h);
+  });
+
+  test("a tick alone writes nothing to GitHub", async () => {
+    const h = guarded({ actions: { enforceDraft: true, rewriteClosingKeywords: true } });
+    launchedItem(h, "archon/task-dark-mode", "cb-demo-web");
+    await h.app.orchestrator.tick();
+    expect(h.github.writes).toEqual([]);
+  });
+});
+
+describe("live reads", () => {
+  test("ignores a stale snapshot and reads live", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    const pull = addPull(h, 50, "fix/header-parsing", { draft: true });
+    const stale = h.now() - 6 * 3_600_000;
+    putSnapshot(
+      h.app.db,
+      `github:${API}:pulls`,
+      "test",
+      { data: [{ ...pull, draft: false }] },
+      stale,
+    );
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual([]);
+
+    putSnapshot(
+      h.app.db,
+      `github:${API}:pulls`,
+      "test",
+      { data: [{ ...pull, draft: true }] },
+      stale,
+    );
+    pull.draft = false;
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_50"]);
+    expectAllowlisted(h);
+  });
+
+  test("re-reads the PR before writing", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    const pull = addPull(h, 50, "fix/header-parsing");
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    const read = github.pull.bind(github);
+    github.pull = (repo, number) => {
+      pull.draft = true;
+      return read(repo, number);
+    };
+    const report = await guardOf(h).runOnce();
+    expect(report.notes).toContain(`restore-draft ${API}#50 no longer needed`);
+    expect(h.github.writes).toEqual([]);
+  });
+
+  test("pages past 50 open PRs", async () => {
+    const h = guarded();
+    for (let n = 100; n < 160; n++) addPull(h, n, `feat/manual-${n}`, { draft: true });
+    launchedItem(h, "fix/oldest");
+    addPull(h, 200, "fix/oldest");
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_200"]);
+  });
+});
+
+describe("provenance", () => {
+  test("a manual PR on a feat/ branch marked ready is left untouched", async () => {
+    const h = guarded({ actions: { enforceDraft: true, rewriteClosingKeywords: true } });
+    addPull(h, 60, "feat/owner-change", { body: "Fixes #8" });
+    await guardOf(h).runOnce();
+    expect(h.github.writes.filter((w) => w.path.endsWith("/60"))).toEqual([]);
+    expect(restored(h)).not.toContain("PR_guard_60");
+    expect(openDraftDecisions(h).some((d) => d.title.includes(`${API}#60`))).toBe(false);
+    expect(recentAudit(h.app.db).some((e) => e.target === `${API}#60`)).toBe(false);
+  });
+
+  test("automated PRs on fix/ and products/ branches marked ready are restored, with the evidence recorded", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    const productsItem = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-api", title: "Synthetic catalog sync" },
+      operator,
+    );
+    recordedRun(h, "run-mc-products", "products/catalog-sync", productsItem);
+    addPull(h, 61, "fix/header-parsing");
+    addPull(h, 62, "products/catalog-sync");
+    await guardOf(h).runOnce();
+    expect(restored(h).sort()).toEqual(["PR_guard_61", "PR_guard_62"]);
+
+    const entry = recentAudit(h.app.db).find(
+      (e) => e.action === "github.restore-draft" && e.target === `${API}#62`,
+    );
+    const detail = JSON.parse(entry?.detail ?? "{}") as {
+      provenance: { verdict: string; evidence: string[] };
+    };
+    expect(detail.provenance.verdict).toBe("governed");
+    expect(detail.provenance.evidence.join()).toContain("Archon run run-mc-products");
+    const decision = listDecisions(h.app.db, { kind: "autonomous" }).find(
+      (d) => d.title === `Restored Draft on ${API}#61`,
+    );
+    expect(decision?.evidence.some((e) => e.label === "Provenance")).toBe(true);
+    expectAllowlisted(h);
+  });
+
+  test("an ambiguous PR only escalates, naming its evidence", async () => {
+    const h = guarded();
+    addPull(h, 63, "archon/task-unrecorded");
+    recordedRun(h, "run-external", "build/12-retry", null);
+    addPull(h, 64, "build/12-retry");
+    launchedItem(h, "fix/from-a-fork");
+    addPull(h, 65, "fix/from-a-fork", { headRepo: "someone/demo-api" });
+    await guardOf(h).runOnce();
+    expect(h.github.writes).toEqual([]);
+    const titles = openDraftDecisions(h).map((d) => d.title);
+    for (const n of [63, 64, 65]) expect(titles).toContain(`Draft rule on ${API}#${n}`);
+    const external = openDraftDecisions(h).find((d) => d.title === `Draft rule on ${API}#64`);
+    expect(external?.why).toContain("provenance is ambiguous");
+    expect(external?.evidence.map((e) => e.detail).join()).toContain(
+      "Archon run run-external (demo-implement), not launched by Mission Control",
+    );
+  });
+
+  test("configured prefixes are only an extra signal", async () => {
+    const h = guarded({ github: { governedBranchPrefix: ["archon/", "build/"] } });
+    addPull(h, 66, "build/7-unrecorded");
+    launchedItem(h, "build/8-recorded");
+    addPull(h, 67, "build/8-recorded");
+    await guardOf(h).runOnce();
+    expect(restored(h)).toEqual(["PR_guard_67"]);
+    expect(openDraftDecisions(h).map((d) => d.title)).toContain(`Draft rule on ${API}#66`);
+  });
+});
+
+describe("escalation", () => {
+  test("a refused Draft restore is escalated to the operator", async () => {
+    const h = guarded();
+    launchedItem(h, "archon/task-dark-mode", "cb-demo-web");
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    github.convertToDraft = () => Promise.reject(new Error("synthetic 403"));
+    const report = await guardOf(h).runOnce();
+    expect(report.notes.join()).toContain("restore-draft demo-org/demo-web#17 failed");
+    const open = openDraftDecisions(h).filter(
+      (d) => d.title === "Could not restore Draft on demo-org/demo-web#17",
+    );
+    expect(open).toHaveLength(1);
+    expect(open[0]?.why).toContain("synthetic 403");
+    h.advance(60_000);
+    await guardOf(h).runOnce();
+    expect(openDraftDecisions(h)).toHaveLength(1);
+  });
+
+  test("with a write token a flipped governed PR is restored and documented", async () => {
+    const h = guarded({ actions: { enforceDraft: true, rewriteClosingKeywords: true } });
+    launchedItem(h, "archon/task-dark-mode", "cb-demo-web");
+    await guardOf(h).runOnce();
+    expect(h.github.writes.map((w) => w.path)).toEqual([
+      "/graphql",
+      "/repos/demo-org/demo-web/pulls/17",
+    ]);
+    expect(h.github.writes.every((w) => w.token === "synthetic-write-token")).toBe(true);
+    expect(listDecisions(h.app.db, { kind: "autonomous" }).map((d) => d.title)).toContain(
+      "Restored Draft on demo-org/demo-web#17",
+    );
+    expectAllowlisted(h);
+  });
+
+  test("without a write token it escalates and writes nothing", async () => {
+    const h = guarded({}, false);
+    launchedItem(h, "archon/task-dark-mode", "cb-demo-web");
+    const report = await guardOf(h).runOnce();
+    expect(report.status).toBe("inactive: no write token");
+    expect(h.github.writes).toEqual([]);
+    expect(openDraftDecisions(h).map((d) => d.why)).toContain(
+      "PR was marked ready for review; restoring Draft needs a write token",
+    );
+  });
+});
+
+describe("failure handling", () => {
+  test("backs off and raises a visible decision on repeated failure, resolves on recovery", async () => {
+    const h = guarded();
+    const guard = guardOf(h);
+    h.github.failures.push({ path: /\/pulls$/, status: 503 });
+    await guard.runOnce();
+    let state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(1);
+    expect(state.lastError).toContain("503");
+    expect(state.nextAttemptAt).toBe(new Date(h.now() + 120_000).toISOString());
+    expect(openDraftDecisions(h)).toEqual([]);
+
+    h.advance(120_000);
+    await guard.runOnce();
+    state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(2);
+    expect(state.nextAttemptAt).toBe(new Date(h.now() + 240_000).toISOString());
+    const failing = openDraftDecisions(h).filter((d) =>
+      d.title.includes("The Draft guard is failing"),
+    );
+    expect(failing).toHaveLength(1);
+    expect(failing[0]?.why).toContain("503");
+
+    h.github.failures.length = 0;
+    h.advance(240_000);
+    await guard.runOnce();
+    state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(0);
+    expect(state.lastSuccessAt).toBe(new Date(h.now()).toISOString());
+    expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
+  });
+
+  test("a stale guard raises a decision", async () => {
+    const h = guarded();
+    const guard = guardOf(h);
+    guard.checkStale();
+    expect(openDraftDecisions(h)).toEqual([]);
+    h.advance(11 * 60_000);
+    guard.checkStale();
+    expect(openDraftDecisions(h).map((d) => d.title)).toContain(
+      "The Draft guard has not succeeded recently",
+    );
+    await guard.runOnce();
+    expect(openDraftDecisions(h).filter((d) => d.title.includes("Draft guard"))).toEqual([]);
+  });
+});
+
+describe("lease", () => {
+  test("two guards on one database: only the lease holder writes; a guard that lost its lease mid-run writes nothing more", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    const pull = addPull(h, 50, "fix/header-parsing");
+    const first = guardOf(h);
+    const second = new DraftGuard({
+      db: h.app.db,
+      config: h.app.config,
+      github: h.app.github,
+      clock: h.now,
+      instanceId: "other-instance",
+    });
+    await first.runOnce();
+    expect(restored(h)).toEqual(["PR_guard_50"]);
+    pull.draft = false;
+    expect((await second.runOnce()).lease).toBe(false);
+    expect(restored(h)).toHaveLength(1);
+
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    const read = github.pull.bind(github);
+    let release = () => {};
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let blocked = true;
+    github.pull = async (repo, number) => {
+      if (blocked) {
+        blocked = false;
+        await gate;
+      }
+      return read(repo, number);
+    };
+    const hung = first.runOnce();
+    await Bun.sleep(10);
+    h.advance(first.leaseTtlMs() + 1_000);
+    expect((await second.runOnce()).lease).toBe(true);
+    expect(restored(h)).toHaveLength(2);
+
+    pull.draft = false;
+    release();
+    const report = await hung;
+    expect(report.notes.join()).toContain("guard lease lost");
+    expect(restored(h)).toHaveLength(2);
+    expectAllowlisted(h);
+  });
+});
+
+describe("emergency stop and read-only", () => {
+  test("emergency stop: no GitHub write, no decision, status shown", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    setEmergencyStop(h.app.db, true, "synthetic stop", operator, h.now());
+    const report = await guardOf(h).runOnce();
+    expect(report.status).toBe("paused: emergency stop");
+    expect(h.github.writes).toEqual([]);
+    expect(openDraftDecisions(h)).toEqual([]);
+    expect(readGuardState(h.app.db).lastObserved[API]?.governedNotDraft).toBe(1);
+    h.advance(11 * 60_000);
+    guardOf(h).checkStale();
+    expect(openDraftDecisions(h)).toEqual([]);
+  });
+
+  test("read-only: no GitHub write, no decision, status shown", async () => {
+    const h = guarded({ access: { readOnly: true } });
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    const report = await guardOf(h).runOnce();
+    expect(report.status).toBe("inactive: read-only");
+    expect(h.github.writes).toEqual([]);
+    expect(openDraftDecisions(h)).toEqual([]);
+    expect(readGuardState(h.app.db).lastObserved[API]?.governedNotDraft).toBe(1);
+  });
+
+  test("an emergency stop engaged mid-run stops the writes", async () => {
+    const h = guarded();
+    launchedItem(h, "fix/header-parsing");
+    addPull(h, 50, "fix/header-parsing");
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    const read = github.pull.bind(github);
+    github.pull = (repo, number) => {
+      setEmergencyStop(h.app.db, true, "synthetic stop", operator, h.now());
+      return read(repo, number);
+    };
+    const report = await guardOf(h).runOnce();
+    expect(report.notes.join()).toContain("emergency stop engaged");
+    expect(h.github.writes).toEqual([]);
+  });
+});

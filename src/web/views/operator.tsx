@@ -164,6 +164,54 @@ function StopForms(props: { ctx: PageContext }) {
   );
 }
 
+function DraftGuardStatus(props: { ctx: PageContext }) {
+  const { status, state } = props.ctx.model.draftGuard();
+  const observed = Object.entries(state.lastObserved);
+  return (
+    <>
+      <p>
+        <Pill
+          text={status}
+          tone={status === "active" ? "active" : status === "off" ? "cancelled" : "paused"}
+        />
+      </p>
+      <ul class="list">
+        <li>
+          Last run: <When at={state.lastRunAt} />
+        </li>
+        <li>
+          Last success: <When at={state.lastSuccessAt} />
+        </li>
+        <li>Consecutive failures: {state.consecutiveFailures}</li>
+        {state.lastError && <li>Last error: {state.lastError}</li>}
+        {state.nextAttemptAt && (
+          <li>
+            Next attempt: <When at={state.nextAttemptAt} />
+          </li>
+        )}
+        <li>Lease holder: {state.leaseOwner ?? "none"}</li>
+      </ul>
+      {observed.length === 0 ? (
+        <Empty text="no pull requests read yet" />
+      ) : (
+        <ul class="list">
+          {observed.map(([repo, o]) => (
+            <li>
+              {repo}: {o.governedNotDraft} governed pull request(s) not Draft at{" "}
+              <When at={o.readAt} />
+            </li>
+          ))}
+        </ul>
+      )}
+      <p class="muted">
+        Its own loop, independent of the orchestrator and of Archon. It writes only to pull requests
+        Mission Control's own runs produced; under the emergency stop or read-only it keeps reading
+        and shows what it would restore.
+      </p>
+    </>
+  );
+}
+
 function Compatibility(props: { ctx: PageContext }) {
   const { ctx } = props;
   const compat = ctx.model.compat();
@@ -402,6 +450,9 @@ export function OperatorPage(props: {
         </Card>
         <Card title="Stop and emergency stop">
           <StopForms ctx={ctx} />
+        </Card>
+        <Card title="Draft guard">
+          <DraftGuardStatus ctx={ctx} />
         </Card>
         <Card title="Archon compatibility">
           <Compatibility ctx={ctx} />

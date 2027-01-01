@@ -162,7 +162,9 @@ describe("operator surfaces say what holds", () => {
 
     const risks = await (await ops.get("/management")).text();
     expect(risks).toContain("CI failing on demo-org/demo-web#17");
-    expect(risks).toContain("Governed pull request demo-org/demo-web#17 is not Draft");
+    expect(risks).toContain(
+      "Pull request demo-org/demo-web#17 is not Draft and its provenance is ambiguous",
+    );
     expect(risks).toContain("Archon run run-docs-0005 (demo-implement) has no live owner");
 
     const offText = "Autonomy is off unless an operator enables it.";
@@ -208,6 +210,21 @@ describe("operator surfaces say what holds", () => {
 });
 
 describe("read-only instance", () => {
+  test("the Operator page shows the Draft guard observing without writing", async () => {
+    const { h, web } = setup({
+      ...tokenAuth,
+      access: { readOnly: true },
+      actions: { enforceDraft: true },
+    });
+    await h.app.guard?.runOnce();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const operator = await (await ops.get("/operator")).text();
+    expect(operator).toContain("inactive: read-only");
+    expect(operator).toContain("demo-org/demo-web: 0 governed pull request(s) not Draft");
+    expect(h.github.writes).toEqual([]);
+  });
+
   test("every page says why nothing is written, and the operator view offers no activation", async () => {
     const { h, web } = setup({ ...tokenAuth, access: { readOnly: true } });
     await h.app.orchestrator.tick();

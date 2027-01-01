@@ -157,8 +157,11 @@ export const configSchema = z.object({
     .object({
       apiUrl: z.string().url().default("https://api.github.com"),
       webUrl: z.string().url().default("https://github.com"),
-      /** PRs whose head branch starts with this prefix are governed (Archon names its branches `archon/...`). */
-      governedBranchPrefix: z.string().default("archon/"),
+      /**
+       * Head-branch prefixes that hint at automation. A prefix alone never makes a PR governed:
+       * without provenance evidence such a PR is ambiguous and only escalates.
+       */
+      governedBranchPrefix: z.union([z.string(), z.array(z.string())]).default("archon/"),
       priorityLabels: z.record(z.string(), z.number().int()).default({
         "priority:critical": 40,
         "priority:high": 20,
@@ -174,6 +177,14 @@ export const configSchema = z.object({
       rewriteClosingKeywords: z.boolean().default(false),
       /** Allow the dashboard to create GitHub issues for new requests. */
       createIssues: z.boolean().default(false),
+      /** The Draft guard's own loop, independent of the orchestrator tick. */
+      draftGuard: z
+        .object({
+          intervalSeconds: z.number().int().min(15).default(60),
+          /** No successful guard run for this long raises a decision. */
+          staleAfterMinutes: z.number().int().min(1).default(10),
+        })
+        .prefault({}),
     })
     .prefault({}),
   projects: z.array(projectConfig).default([]),

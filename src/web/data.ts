@@ -31,6 +31,7 @@ import type {
   RateLimit,
   Repository,
 } from "../github/client.ts";
+import { type GuardState, type GuardStatus, guardStatus, readGuardState } from "../github/guard.ts";
 import {
   type AncestrySnapshot,
   classifyPulls,
@@ -264,6 +265,21 @@ export class ReadModel {
 
   storedRun(runId: string): StoredRun | null {
     return this.storedRunRows("SELECT * FROM runs WHERE id = ?", runId)[0] ?? null;
+  }
+
+  /** The Draft guard's status and state row; observations only for repositories the user may see. */
+  draftGuard(): { status: GuardStatus; state: GuardState } {
+    const state = readGuardState(this.app.db);
+    const visible = new Set(this.projects().map((p) => p.repo));
+    return {
+      status: guardStatus(this.app.db, this.app.config, this.app.github),
+      state: {
+        ...state,
+        lastObserved: Object.fromEntries(
+          Object.entries(state.lastObserved).filter(([repo]) => visible.has(repo)),
+        ),
+      },
+    };
   }
 
   attention(): Sourced<AttentionItem[]> {
