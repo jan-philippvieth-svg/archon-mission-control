@@ -109,77 +109,81 @@ function Forecast(props: { c: Capacity }) {
   const status = new Map(props.c.windows.map((w) => [w.id, w.status]));
   const exhaustedNow = (f: Capacity["forecast"][number]) => status.get(f.windowId) === "exhausted";
   return (
-    <div class="scroll">
-      <table>
-        <thead>
-          <tr>
-            <th scope="col">Window</th>
-            <th scope="col">Used now</th>
-            <th scope="col">Burn rate</th>
-            <th scope="col">Projected at reset</th>
-            <th scope="col">Exhausts at</th>
-            <th scope="col">Reserved for running work</th>
-            <th scope="col">Queued demand</th>
-            <th scope="col">
-              Queued items that fit in the remaining quota (after the mode's reserve; ignores pacing
-              and class rules)
-            </th>
-          </tr>
-        </thead>
-        <tbody>
-          {props.c.forecast.map((f) => (
+    <>
+      <div class="scroll">
+        <table>
+          <thead>
             <tr>
-              <td>{f.windowId}</td>
-              <td>
-                <Num v={f.usedPercent} unit="%" />
-              </td>
-              <td>
-                {f.burnPerHour === null ? (
-                  <span class="muted">{f.burnBasis}</span>
-                ) : (
-                  <>
-                    <Num v={f.burnPerHour} unit="%/h" /> <span class="muted">({f.burnBasis})</span>
-                  </>
-                )}
-              </td>
-              <td>
-                {exhaustedNow(f) ? (
-                  "exhausted now"
-                ) : f.projectedAtReset === null ? (
-                  <span class="muted">insufficient data</span>
-                ) : f.exhaustsAt ? (
-                  "reaches 100 % before the reset"
-                ) : (
-                  <Num v={f.projectedAtReset} unit="%" />
-                )}
-              </td>
-              <td>
-                {exhaustedNow(f) ? (
-                  "exhausted now"
-                ) : f.exhaustsAt ? (
-                  <When at={f.exhaustsAt} />
-                ) : (
-                  <span class="muted">
-                    {f.projectedAtReset === null ? "insufficient data" : "not before the reset"}
-                  </span>
-                )}
-              </td>
-              <td>{f.reservedPercent}%</td>
-              <td>{f.queuedPercent}%</td>
-              <td>
-                {f.fitBeforeReset !== null ? (
-                  f.fitBeforeReset
-                ) : (
-                  <span class="muted">
-                    {f.usedPercent === null ? "usage unknown" : "reset unknown"}
-                  </span>
-                )}
-              </td>
+              <th scope="col">Window</th>
+              <th scope="col">Used now</th>
+              <th scope="col">Burn rate</th>
+              <th scope="col">Projected at reset</th>
+              <th scope="col">Exhausts at</th>
+              <th scope="col">Reserved for running work</th>
+              <th scope="col">Queued demand</th>
+              <th scope="col">Queued items that fit</th>
             </tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
+          </thead>
+          <tbody>
+            {props.c.forecast.map((f) => (
+              <tr>
+                <td>{f.windowId}</td>
+                <td>
+                  <Num v={f.usedPercent} unit="%" />
+                </td>
+                <td>
+                  {f.burnPerHour === null ? (
+                    <span class="muted">{f.burnBasis}</span>
+                  ) : (
+                    <>
+                      <Num v={f.burnPerHour} unit="%/h" />{" "}
+                      <span class="muted">({f.burnBasis})</span>
+                    </>
+                  )}
+                </td>
+                <td>
+                  {exhaustedNow(f) ? (
+                    "exhausted now"
+                  ) : f.projectedAtReset === null ? (
+                    <span class="muted">insufficient data</span>
+                  ) : f.exhaustsAt ? (
+                    "reaches 100 % before the reset"
+                  ) : (
+                    <Num v={f.projectedAtReset} unit="%" />
+                  )}
+                </td>
+                <td>
+                  {exhaustedNow(f) ? (
+                    "exhausted now"
+                  ) : f.exhaustsAt ? (
+                    <When at={f.exhaustsAt} />
+                  ) : (
+                    <span class="muted">
+                      {f.projectedAtReset === null ? "insufficient data" : "not before the reset"}
+                    </span>
+                  )}
+                </td>
+                <td>{f.reservedPercent}%</td>
+                <td>{f.queuedPercent}%</td>
+                <td>
+                  {f.fitBeforeReset !== null ? (
+                    f.fitBeforeReset
+                  ) : (
+                    <span class="muted">
+                      {f.usedPercent === null ? "usage unknown" : "reset unknown"}
+                    </span>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      <p class="muted">
+        Queued items that fit: how many fit in the remaining quota after the mode's reserve; this
+        count ignores pacing and class rules.
+      </p>
+    </>
   );
 }
 
