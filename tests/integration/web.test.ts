@@ -285,9 +285,37 @@ describe("read-only instance", () => {
     const page = await (await ops.get("/operator")).text();
     const row = (repo: string) =>
       page.split("<li>").find((li) => li.includes(`${repo}: `) && li.includes("not Draft"));
-    expect(row("demo-org/demo-web")).toContain(">stale<");
+    expect(row("demo-org/demo-web")).toContain(">failing<");
     expect(row("demo-org/demo-web")).toContain("not read by the last run");
-    expect(row("demo-org/demo-api")).not.toContain(">stale<");
+    expect(row("demo-org/demo-api")).toContain(">ok<");
+  });
+
+  test("the Draft guard card lists a repository never read, and when a failed one is read next", async () => {
+    const { h, web } = setup({
+      ...tokenAuth,
+      access: { readOnly: true },
+      actions: { enforceDraft: true },
+    });
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const rowOf = (page: string, repo: string) =>
+      page.split("<li>").find((li) => li.includes(`</span> ${repo}: `));
+    const before = await (await ops.get("/operator")).text();
+    expect(rowOf(before, "demo-org/demo-web")).toContain(">never read<");
+    expect(rowOf(before, "demo-org/demo-web")).toContain("never read successfully");
+
+    h.github.failures.push({ path: /demo-web\/pulls$/, status: 503 });
+    await h.app.guard?.runOnce();
+    const page = await (await ops.get("/operator")).text();
+    const web503 = rowOf(page, "demo-org/demo-web");
+    const nextRead = new Date(h.now() + 2 * 60_000).toISOString();
+    expect(web503).toContain(">failing<");
+    expect(web503).toContain("never read successfully");
+    expect(web503).toContain("503");
+    expect(web503).toContain(
+      `next read <time datetime="${nextRead}">${nextRead.replace("T", " ").slice(0, 19)} UTC</time>`,
+    );
+    expect(rowOf(page, "demo-org/demo-api")).toContain(">ok<");
   });
 
   test("every page says why nothing is written, and the operator view offers no activation", async () => {

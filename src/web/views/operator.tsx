@@ -1,5 +1,6 @@
 import type { Child } from "hono/jsx";
 import { REQUIRED_OPERATIONS } from "../../archon/compat.ts";
+import type { RepoGuardState } from "../../github/guard.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import { readState } from "../../orchestrator/state.ts";
 import { recentAudit } from "../../store/audit.ts";
@@ -179,8 +180,15 @@ function StopForms(props: { ctx: PageContext }) {
   );
 }
 
+const REPO_STATE_TONE: Record<RepoGuardState, string> = {
+  "never read": "muted",
+  failing: "failed",
+  stale: "blocked",
+  ok: "completed",
+};
+
 function DraftGuardStatus(props: { ctx: PageContext }) {
-  const { status, state } = props.ctx.model.draftGuard();
+  const { status, state, repos } = props.ctx.model.draftGuard();
   if (status === "off")
     return (
       <p>
@@ -190,7 +198,6 @@ function DraftGuardStatus(props: { ctx: PageContext }) {
       </p>
     );
   const failing = state.consecutiveFailures > 0;
-  const observed = Object.entries(state.lastObserved);
   return (
     <>
       <p>
@@ -215,31 +222,35 @@ function DraftGuardStatus(props: { ctx: PageContext }) {
         )}
         <li>Lease holder: {state.leaseOwner ?? "none"}</li>
       </ul>
-      {observed.length === 0 ? (
-        <Empty text="no pull requests read yet" />
+      {repos.length === 0 ? (
+        <Empty text="no repository configured" />
       ) : (
         <ul class="list">
-          {observed.map(([repo, o]) => {
-            const stale = state.lastRunAt !== null && o.readAt < state.lastRunAt;
-            return (
-              <li>
-                {stale && (
-                  <>
-                    <Pill text="stale" tone="blocked" />{" "}
-                  </>
-                )}
-                {repo}: {o.governedNotDraft} governed pull request(s) not Draft
-                {o.ambiguousNotDraft > 0 && (
-                  <>
-                    , {o.ambiguousNotDraft} with ambiguous provenance (see{" "}
-                    <a href="/decisions">Decisions</a>)
-                  </>
-                )}{" "}
-                at <When at={o.readAt} />
-                {stale && ", not read by the last run"}
-              </li>
-            );
-          })}
+          {repos.map(({ repo, state: repoState, observed, stale, backoff }) => (
+            <li>
+              <Pill text={repoState} tone={REPO_STATE_TONE[repoState]} /> {repo}:{" "}
+              {observed ? (
+                <>
+                  {observed.governedNotDraft} governed pull request(s) not Draft
+                  {observed.ambiguousNotDraft > 0 && (
+                    <>
+                      , {observed.ambiguousNotDraft} with ambiguous provenance (see{" "}
+                      <a href="/decisions">Decisions</a>)
+                    </>
+                  )}{" "}
+                  at <When at={observed.readAt} />
+                </>
+              ) : (
+                "never read successfully"
+              )}
+              {stale && ", not read by the last run"}
+              {backoff && (
+                <>
+                  ; last read failed: {backoff.error}; next read <When at={backoff.nextReadAt} />
+                </>
+              )}
+            </li>
+          ))}
         </ul>
       )}
       <p class="muted">

@@ -32,7 +32,14 @@ import type {
   RateLimit,
   Repository,
 } from "../github/client.ts";
-import { type GuardState, type GuardStatus, guardStatus, readGuardState } from "../github/guard.ts";
+import {
+  type GuardState,
+  type GuardStatus,
+  guardStatus,
+  type RepoGuardRow,
+  readGuardState,
+  repoGuardRows,
+} from "../github/guard.ts";
 import {
   type AncestrySnapshot,
   classifyPulls,
@@ -319,18 +326,24 @@ export class ReadModel {
     return this.storedRunRows("SELECT * FROM runs WHERE id = ?", runId)[0] ?? null;
   }
 
-  /** The Draft guard's status and state row; observations only for repositories the user may see. */
-  draftGuard(): { status: GuardStatus; state: GuardState } {
+  /**
+   * The Draft guard's status and state row, and a row per configured repository the user may
+   * see; observations and backoffs only for those repositories.
+   */
+  draftGuard(): { status: GuardStatus; state: GuardState; repos: RepoGuardRow[] } {
     const state = readGuardState(this.app.db);
-    const visible = new Set(this.projects().map((p) => p.repo));
+    const visible = new Set(this.projects().flatMap((p) => (p.repo ? [p.repo] : [])));
+    const only = <T>(byRepo: Record<string, T>) =>
+      Object.fromEntries(Object.entries(byRepo).filter(([repo]) => visible.has(repo)));
+    const scoped = {
+      ...state,
+      lastObserved: only(state.lastObserved),
+      repoBackoff: only(state.repoBackoff),
+    };
     return {
       status: guardStatus(this.app.db, this.app.config, this.app.github),
-      state: {
-        ...state,
-        lastObserved: Object.fromEntries(
-          Object.entries(state.lastObserved).filter(([repo]) => visible.has(repo)),
-        ),
-      },
+      state: scoped,
+      repos: repoGuardRows(scoped, [...visible]),
     };
   }
 
