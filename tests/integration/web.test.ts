@@ -977,6 +977,13 @@ describe("backlog without JavaScript", () => {
       csrf,
     });
     expect(await queueIds(b)).toEqual([third, first, second] as string[]);
+    const queue = await (await b.get("/queue")).text();
+    for (const direction of ["up", "down"])
+      expect(queue).toMatch(
+        new RegExp(
+          `aria-label="Move Synthetic tied first ${direction}" title="[^"]*every item that shares its priority`,
+        ),
+      );
   });
 
   test("a dropped request is named in the change history and the activity feed", async () => {

@@ -86,7 +86,7 @@ Known limits:
 - **↑/↓** gives the item a manual priority half a point past its neighbour. When several
   neighbours share that priority, as new items of one project do, the item moves past all of
   them. Stopping between two items of equal priority would mean re-scoring those neighbours,
-  which a move never does: it changes only the moved item's priority.
+  which a move never does: it changes only the moved item's priority. The buttons' tooltip says so.
 
 ## Decisions
 
