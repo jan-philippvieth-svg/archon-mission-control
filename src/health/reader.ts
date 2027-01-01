@@ -156,7 +156,7 @@ const INIT_PID_NAMESPACE = "pid:[4026531836]";
  * namespace (the host's /proc mounted in), which `NSpid` shows as more than one PID, or when this
  * process runs in the initial namespace itself.
  */
-export function processTableScope(procRoot: string): SampleScope {
+function processTableScope(procRoot: string): SampleScope {
   const nspid = readText(join(procRoot, "self/status"))?.match(/^NSpid:\s*(.+)$/m)?.[1];
   if (nspid && nspid.trim().split(/\s+/).length > 1) return "host";
   try {
