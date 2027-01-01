@@ -25,7 +25,7 @@ workflow run.
 | `src/config`       | zod schema with safe defaults; secrets only from the environment                                         |
 | `src/store`        | SQLite with numbered migrations; append-only `queue_events` and `audit_log`                              |
 | `src/archon`       | typed client for the operations in [compatibility](compatibility.md); compatibility probe                |
-| `src/github`       | read client plus a write allowlist; Draft rules                                                          |
+| `src/github`       | read client plus a write allowlist; Draft rules and the Draft guard loop                                 |
 | `src/ci`           | CI usage, blocked-verification ledger, probe and replay plan, efficiency advisor — reads only            |
 | `src/queue`        | the single backlog: every change is a command that writes an event and the projection in one transaction |
 | `src/scheduler`    | estimates, conflicts, admission (slots, host measurements, budgets), quota windows and strategy          |
@@ -63,7 +63,8 @@ reports, so a restart resumes where it stopped.
 **D5 — Orchestrator.** One tick at a time per database (lease). Each tick: refresh snapshots,
 reconcile intents (an action written before it is sent is resolved by reading Archon, never
 re-sent blindly), sync items with their runs, raise decisions for gates, dead owners and stale
-runs, apply Draft rules, then — only if autonomy is active — launch at most one admitted item.
+runs, then — only if autonomy is active — launch at most one admitted item. Draft rules are not
+part of the tick (D18).
 Modes: `disabled` (default), `timeboxed` (≤ `autonomy.maxTimeboxHours`, reverts to disabled),
 `hours` and `continuous` (both explicitly confirmed), limited to `autonomy.allowedModes`. The
 emergency stop halts launches and Draft enforcement; operator actions on Decisions still go
@@ -165,6 +166,34 @@ pass or second scheduler (a parallel engine, and a second queue view against D4)
 configuration (the operator selects it on the dashboard), cancelling runs at exhaustion, an
 automatic Archon `resume` after a reset (Archon resumes only failed runs), a separate auto-resume
 switch (autonomy already authorises launches), and a plugin interface for sources (one source).
+
+**D18 — The Draft guard is its own loop, and it writes only where provenance proves automation.**
+`DraftGuard` (`src/github/guard.ts`) runs in the service process on its own `setTimeout` chain
+(`actions.draftGuard.intervalSeconds`), with its own lease and state row (`draft_guard_state`,
+migration 5). It needs neither Archon nor the tick: it lists open pull requests live from GitHub
+(every page), re-reads each pull request and renews its lease right before a write, backs off
+exponentially on failure (at most 15 minutes), and raises a `draft` decision from the second
+consecutive failure or when no run succeeded within `actions.draftGuard.staleAfterMinutes`; both
+resolve on the next success. A run that outlives its lease TTL is treated as hung: the next run
+takes a new lease token, and the hung run's pre-write renewal fails, so it writes nothing more.
+Under the emergency stop or `access.readOnly` it keeps reading and records how many governed pull
+requests are not Draft, but writes nothing and raises no decision. A pull request is **governed**
+only with positive provenance in Mission Control's own database: its head branch is in the
+project's repository and is either the recorded `branch` of a work item Mission Control launched
+(a launch intent that Archon accepted, or a run Mission Control launched or linked for the item),
+or the name of the worktree of such a run (Archon names a run's worktree after its branch). It is
+**ambiguous** when it only has hints — a `github.governedBranchPrefix` match, the worktree of an
+Archon run Mission Control only observed, a work item that records the branch but was never
+launched, or governed evidence on a fork head — and then gets a `draft` decision that lists the
+evidence instead of a write. Without any of these it is **manual** and never touched. Audit entries
+and decisions carry the evidence. Rejected: branch prefixes as the test (Archon also opens `feat/`,
+`fix/` and `products/` branches, and the owner's own pull requests use them); the author login
+(Archon and the owner may share one token, so it separates nothing); a marker in the pull request
+description (no such marker exists in this code base, and anyone who can edit the description can
+add or remove it); a sidecar container (D13); keeping the rules in `tick` behind `try/finally`
+(still skipped by the Archon early return and the `ticking` flag, and still reading snapshots);
+guard state in `snapshots` or `orchestrator_state` (one means polled data, the other would tie the
+two leases together).
 
 **PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
 GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or

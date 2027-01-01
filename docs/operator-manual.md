@@ -21,8 +21,8 @@ In every mode at most one new run starts per tick, and only an item the schedule
 
 **Emergency stop** stops Mission Control starting runs and enforcing Drafts on its own until you
 clear it; an operator's Approve, Reject, Answer, Resume or Abandon on Decisions still goes
-through. It does not stop runs that are
-already in Archon; "Cancel launched runs" is a separate, confirmed step that cancels the runs
+through. The Draft guard keeps reading and shows what it would restore. It does not stop runs
+that are already in Archon; "Cancel launched runs" is a separate, confirmed step that cancels the runs
 Mission Control started (their worktrees and branches stay, and the items are paused so the next
 launch adopts their work).
 
@@ -60,6 +60,8 @@ Mission Control escalates only what its policy cannot decide:
 | Actions usage threshold reached or forecast (`ci-budget`)                                        | raise the limit, reduce CI usage (see the advisor), or resolve with a note; each threshold fires once per billing period                                                                          |
 | quota window exhausted (`capacity`)                                                              | nothing to do; new work waits for the reset and running work continues. It closes at the reset and says whether launches resume (only while autonomy is active)                                   |
 | budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                                                                                                                  |
+| Draft rule on a pull request with ambiguous provenance                                           | check the listed evidence; if automation opened it, mark it Draft (or fix its body) on GitHub yourself; then resolve with a note                                                                  |
+| Draft guard failing or not succeeded recently                                                    | check the last error on the Operator page (token, network, GitHub status); the decision closes on the next successful guard run                                                                   |
 
 Automatic actions (for example resuming a failed publish step once) are documented on the
 Decisions page with what, why and evidence links.
@@ -175,6 +177,24 @@ to the audit history. Mission Control never restarts or reconfigures anything.
 4. **Verification** — Archon answers, PID 1 is an init, zombies and headroom are within limits, no
    running run without an owner. Then abandon orphaned runs and requeue their items to adopt the
    work, each as a separate confirmed action.
+
+## Draft guard
+
+The Draft guard keeps pull requests from Mission Control's own runs in Draft and, when configured,
+rewrites closing keywords to `Refs`. It runs on its own every `actions.draftGuard.intervalSeconds`,
+whether Archon is up or not, and reads pull requests live from GitHub. It writes only to pull
+requests whose head branch Mission Control's database ties to a run it launched: the branch a
+launched work item records, or the branch a launched run's worktree is named after. A pull
+request a run opens from any other branch has no provenance unless its work item records that
+branch, and is left alone. A pull request with only hints (a `github.governedBranchPrefix` match,
+an Archon run Mission Control did not launch, a fork head) gets a decision listing the evidence
+and no write; one without any evidence is never touched, so your own pull requests stay as you
+leave them.
+
+The **Draft guard** card on the Operator page shows its state (active, paused: emergency stop,
+inactive: read-only, inactive: no write token, off), its last run and success, consecutive
+failures, the last error, the next attempt, the lease holder and, per repository, how many
+governed pull requests were not Draft at its last read.
 
 ## Limits and permissions
 
