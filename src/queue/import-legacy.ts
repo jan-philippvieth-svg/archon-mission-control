@@ -313,6 +313,7 @@ function planPendingCi(
   text: string,
   ctx: PlanContext,
   repo: string | undefined,
+  planned: Set<string>,
 ): void {
   let raw: unknown;
   try {
@@ -333,6 +334,12 @@ function planPendingCi(
     const headSha = e.head.toLowerCase();
     const inLedger = headSha.length === 40;
     const key = `import:ci:${plan.projectId}:${e.repo}#${e.pr}@${headSha}`;
+    const repeated = planned.has(key);
+    planned.add(key);
+    if (repeated)
+      plan.warnings.push(
+        `${e.repo}#${e.pr} at ${headSha} repeats an entry planned earlier in this import; recorded once`,
+      );
     plan.ci.push({
       key,
       repo: e.repo,
@@ -342,9 +349,11 @@ function planPendingCi(
       pendingJobs: e.pending,
       status: e.status,
       inLedger,
-      exists: inLedger
-        ? findEntry(ctx.db, e.repo, headSha, IMPORTED_WORKFLOW_PATH) !== null
-        : hasDecision(ctx.db, key),
+      exists:
+        repeated ||
+        (inLedger
+          ? findEntry(ctx.db, e.repo, headSha, IMPORTED_WORKFLOW_PATH) !== null
+          : hasDecision(ctx.db, key)),
     });
     if (e.repo !== repo)
       plan.warnings.push(
@@ -353,7 +362,14 @@ function planPendingCi(
   }
 }
 
-function planFile(file: ManifestFile, manifest: Manifest, text: string, ctx: PlanContext) {
+/** `planned` holds every decision and CI key an earlier file of this import plans to create. */
+function planFile(
+  file: ManifestFile,
+  manifest: Manifest,
+  text: string,
+  ctx: PlanContext,
+  planned: Set<string>,
+) {
   const project = resolveProject(ctx.config, file.project);
   const queued = ctx.queue.project(project.codebaseId);
   if (!queued)
@@ -400,12 +416,23 @@ function planFile(file: ManifestFile, manifest: Manifest, text: string, ctx: Pla
   };
   if (plan.state === "unchanged") return plan;
   if (file.kind === "pending-ci") {
-    planPendingCi(plan, text, ctx, project.repo);
+    planPendingCi(plan, text, ctx, project.repo, planned);
     return plan;
   }
   for (const d of operatorDecisions(text)) {
     const key = `import:decision:${plan.projectId}:${sha256(`${d.date}\n${d.text}`).slice(0, 16)}`;
-    plan.decisions.push({ key, date: d.date, text: d.text, exists: hasDecision(ctx.db, key) });
+    const repeated = planned.has(key);
+    planned.add(key);
+    if (repeated)
+      plan.warnings.push(
+        `the operator decision of ${d.date} repeats one planned earlier in this import; recorded once`,
+      );
+    plan.decisions.push({
+      key,
+      date: d.date,
+      text: d.text,
+      exists: repeated || hasDecision(ctx.db, key),
+    });
   }
   if (status === "done" || file.kind === "report") return plan;
   const { manualScore, priority } = priorityOf(file, queued.priority);
@@ -459,6 +486,7 @@ function planFile(file: ManifestFile, manifest: Manifest, text: string, ctx: Pla
 export function planImport(manifest: Manifest, manifestPath: string, ctx: PlanContext): ImportPlan {
   const root = manifest.root ?? dirname(manifestPath);
   const seen = new Set<string>();
+  const planned = new Set<string>();
   for (const name of Object.keys(manifest.projects)) resolveProject(ctx.config, name);
   const files = manifest.files.map((file) => {
     const path = normalize(file.path);
@@ -470,7 +498,7 @@ export function planImport(manifest: Manifest, manifestPath: string, ctx: PlanCo
     } catch (err) {
       throw new ImportError(`${path}: cannot be read: ${(err as NodeJS.ErrnoException).code}`);
     }
-    return planFile(file, manifest, text, ctx);
+    return planFile(file, manifest, text, ctx, planned);
   });
   return { files };
 }
