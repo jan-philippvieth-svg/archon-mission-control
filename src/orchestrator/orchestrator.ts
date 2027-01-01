@@ -92,6 +92,13 @@ export type OperatorAction =
   | { type: "dismissDecision"; decisionId: string; note: string }
   | { type: "cancelLaunchedRuns"; confirm: boolean };
 
+/**
+ * An unknown-reset exhaustion keeps one decision while what holds it changes (a reading, then a
+ * usage-limit report, or one report after another), so its advice must hold for every cause.
+ */
+const UNKNOWN_RESET_ADVICE =
+  "Its reset time is unknown, so Mission Control cannot see it reset. While an Archon usage-limit report holds the window, the hold lasts until Archon no longer lists the report (its run is resumed or ends in Archon) and a reading recorded here does not lift it; otherwise record a fresh reading on Capacity & strategy once the provider has reset. Capacity & strategy shows what holds the window now. Launches then resume only while autonomy is active.";
+
 export class ActionError extends Error {}
 
 /** A launched run must show up in Archon within this time, or the launch is reported as lost. */
@@ -923,9 +930,7 @@ export class Orchestrator {
           } Running work is not cancelled: its worktree and branch are its checkpoint, and nothing new starts until the reset. ${inFlight} item(s) in flight continue. ${
             w.resetAt
               ? "After the reset launches resume only while autonomy is active; the window then counts as unknown until a fresh reading arrives."
-              : w.limitReached
-                ? `Its reset time is unknown: the report holds every window exhausted until Archon no longer lists it (once run ${w.limitReached.runId} is resumed or ends in Archon); a reading recorded here does not lift it. Launches then resume only while autonomy is active.`
-                : "Its reset time is unknown, so Mission Control cannot see it reset: record a fresh reading on Capacity & strategy once the provider has reset. Launches then resume only while autonomy is active."
+              : UNKNOWN_RESET_ADVICE
           }`,
           evidence: w.limitReached
             ? [
