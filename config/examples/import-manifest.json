@@ -1,0 +1,62 @@
+{
+  "_comment": "Manifest for amc import-legacy (see docs/import-legacy.md). It lists the files chat sessions kept their backlog in; paths resolve against root. Project names are placeholders for configured projects.",
+  "schema": "amc-import-manifest/1",
+  "root": "/srv/archon/workspaces/owner",
+  "projects": {
+    "research-project": {
+      "rules": [
+        "No universal ETL, data-quality, data-warehouse or comparable components for standalone marketing; no publishing; restricted-project only outside the Data & Analytics area"
+      ]
+    },
+    "restricted-project": {
+      "rules": [
+        "No universal ETL, data-quality, data-warehouse or comparable components for standalone marketing; no publishing; restricted-project only outside the Data & Analytics area"
+      ]
+    }
+  },
+  "files": [
+    {
+      "path": "archon-mission-control/prompts/backlog.md",
+      "project": "archon-mission-control",
+      "kind": "backlog"
+    },
+    {
+      "path": "research-project/operator-prompts/ws-h.md",
+      "project": "research-project",
+      "kind": "work-order",
+      "status": "done"
+    },
+    {
+      "path": "research-project/operator-prompts/ws-i.md",
+      "project": "research-project",
+      "kind": "work-order"
+    },
+    {
+      "path": "research-project/operator-prompts/pending-ci.json",
+      "project": "research-project",
+      "kind": "pending-ci"
+    },
+    {
+      "path": "restricted-project/prompts/analysis-2027-01.md",
+      "project": "restricted-project",
+      "kind": "work-order",
+      "status": "done"
+    },
+    {
+      "path": "restricted-project/prompts/analysis-2027-01-report.md",
+      "project": "restricted-project",
+      "kind": "report"
+    },
+    {
+      "path": "restricted-project/prompts/ap3-first-package.md",
+      "project": "restricted-project",
+      "kind": "work-order"
+    },
+    {
+      "path": "game-project/prompts/ap1-first-package.md",
+      "project": "game-project",
+      "kind": "work-order",
+      "priority": 45
+    }
+  ]
+}

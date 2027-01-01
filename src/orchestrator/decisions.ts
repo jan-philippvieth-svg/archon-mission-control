@@ -21,7 +21,8 @@ export type DecisionCategory =
   | "compat"
   | "ci-blocked"
   | "ci-budget"
-  | "capacity";
+  | "capacity"
+  | "import";
 
 export interface Decision {
   id: string;
@@ -117,13 +118,42 @@ export function raiseDecision(db: Db, d: NewDecision, now: number): Decision | n
   return getDecision(db, id);
 }
 
+/**
+ * A decision the operator already took outside Mission Control, kept with its own date and its
+ * text verbatim; it waits for nobody, so it is recorded resolved.
+ */
+export function recordOperatorDecision(
+  db: Db,
+  d: Omit<NewDecision, "kind" | "runId"> & { at: string },
+): Decision {
+  const id = `dec-${crypto.randomUUID().slice(0, 8)}`;
+  db.query(
+    `INSERT INTO decisions (id, at, kind, category, item_id, run_id, project_id, title, why, evidence, status, dedupe_key, resolved_at, resolved_by, resolution)
+     VALUES (?, ?, 'operator', ?, ?, NULL, ?, ?, ?, ?, 'resolved', ?, ?, 'operator', ?)`,
+  ).run(
+    id,
+    d.at,
+    d.category,
+    d.itemId ?? null,
+    d.projectId ?? null,
+    d.title,
+    d.why,
+    JSON.stringify(d.evidence ?? []),
+    d.dedupeKey ?? null,
+    d.at,
+    d.why,
+  );
+  return getDecision(db, id) as Decision;
+}
+
 /** True once a decision with this key was raised, whatever its status. */
 export function hasDecision(db: Db, dedupeKey: string): boolean {
-  return (
-    db
-      .query<{ id: string }, [string]>("SELECT id FROM decisions WHERE dedupe_key = ?")
-      .get(dedupeKey) !== null
-  );
+  return decisionByKey(db, dedupeKey) !== null;
+}
+
+export function decisionByKey(db: Db, dedupeKey: string): Decision | null {
+  const r = db.query<Row, [string]>("SELECT * FROM decisions WHERE dedupe_key = ?").get(dedupeKey);
+  return r ? toDecision(r) : null;
 }
 
 export function openDecisionByKey(db: Db, dedupeKey: string): Decision | null {

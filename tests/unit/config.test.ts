@@ -221,7 +221,10 @@ describe("semantic validation", () => {
 
 describe("example configurations", () => {
   const dir = join(import.meta.dir, "../../config/examples");
-  test.each(readdirSync(dir).filter((f) => f.endsWith(".json")))("%s is valid", (file) => {
+  const configs = readdirSync(dir).filter(
+    (f) => f.endsWith(".json") && f !== "import-manifest.json",
+  );
+  test.each(configs)("%s is valid", (file) => {
     const raw = JSON.parse(readFileSync(join(dir, file), "utf8"));
     expect(() => parseConfig(raw)).not.toThrow();
   });

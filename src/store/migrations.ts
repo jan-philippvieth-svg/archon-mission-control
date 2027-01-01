@@ -308,4 +308,17 @@ CREATE TABLE draft_guard_state (
 INSERT INTO draft_guard_state (id) VALUES (1);
 `,
   },
+  {
+    version: 6,
+    sql: `
+CREATE TABLE legacy_imports (
+  path TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  kind TEXT NOT NULL,
+  sha256 TEXT NOT NULL,
+  entry TEXT NOT NULL,
+  imported_at TEXT NOT NULL
+);
+`,
+  },
 ];

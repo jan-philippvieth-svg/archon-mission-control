@@ -240,6 +240,56 @@ export function recordBlocked(db: Db, b: BlockedRun, now: number): LedgerEntry {
   return entry;
 }
 
+export interface ImportedPending {
+  projectId: string;
+  repo: string;
+  prNumber: number;
+  branch: string | null;
+  headSha: string;
+  pendingJobs: string[];
+  reasonDetail: string;
+  firstBlockedAt: string;
+}
+
+/**
+ * Pending CI an earlier control recorded in a file names checks, not workflow files, so the
+ * entry carries no workflow path: no run ever verifies it, and it stays unverified until the
+ * pull request's head moves or the pull request closes. Returns null when it is already there.
+ */
+export function recordImportedPending(
+  db: Db,
+  p: ImportedPending,
+  actor: Actor,
+  now: number,
+): LedgerEntry | null {
+  const at = new Date(now).toISOString();
+  const id = `ci-${crypto.randomUUID().slice(0, 8)}`;
+  const inserted = db
+    .query(
+      `INSERT INTO ci_ledger (id, project_id, repo, pr_number, branch, head_sha, workflow_name, workflow_path,
+         event, pending_jobs, reason, reason_detail, first_blocked_at, last_checked_at, local_evidence, status)
+       VALUES (?, ?, ?, ?, ?, ?, 'pending CI (imported)', '', 'pull_request', ?, 'unrecognised', ?, ?, ?, ?, 'unverified')
+       ON CONFLICT (repo, head_sha, workflow_path) DO NOTHING`,
+    )
+    .run(
+      id,
+      p.projectId,
+      p.repo,
+      p.prNumber,
+      p.branch,
+      p.headSha,
+      JSON.stringify(p.pendingJobs),
+      p.reasonDetail,
+      p.firstBlockedAt,
+      at,
+      JSON.stringify({ none: "imported from a pending-CI file; no local evidence recorded" }),
+    );
+  if (inserted.changes === 0) return null;
+  const entry = getEntry(db, id) as LedgerEntry;
+  auditEntry(db, actor, "ci.ledger.imported", entry, null, now);
+  return entry;
+}
+
 export interface ObservedRun {
   id: number;
   html_url: string;
