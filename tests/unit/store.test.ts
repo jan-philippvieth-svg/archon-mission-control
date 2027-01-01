@@ -64,6 +64,67 @@ describe("store", () => {
     }
   });
 
+  test("migration 8 rewrites instance-wide decisions that named a repository, an error or a run", () => {
+    const dir = join(import.meta.dir, `../../.amc-tmp/store-${crypto.randomUUID()}`);
+    mkdirSync(dir, { recursive: true });
+    try {
+      const old = new Database(join(dir, DB_FILE), { create: true, strict: true });
+      old.exec(
+        "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)",
+      );
+      for (const m of MIGRATIONS.filter((m) => m.version <= 7)) {
+        old.exec(m.sql);
+        old
+          .query("INSERT INTO schema_version (version, applied_at) VALUES (?, 't')")
+          .run(m.version);
+      }
+      const decision = old.query(
+        `INSERT INTO decisions (id, at, kind, category, title, why, evidence, status, dedupe_key)
+         VALUES (?, 't', 'operator', ?, 'synthetic', ?, ?, 'resolved', ?)`,
+      );
+      decision.run(
+        "dec-guard",
+        "draft",
+        "2 guard runs failed since t without a success in between; the latest error: demo-org/demo-api: synthetic 503. Last success: never.",
+        "[]",
+        "draft-guard:failing:t",
+      );
+      decision.run(
+        "dec-limit",
+        "capacity",
+        "Archon reported run run-synthetic-limit stopped at a provider usage limit. Running work is not cancelled.",
+        '[{"label":"Archon run run-synthetic-limit","url":"http://archon.invalid/runs/run-synthetic-limit"}]',
+        "capacity-exhausted:five-hour:unknown:t",
+      );
+      decision.run(
+        "dec-reading",
+        "capacity",
+        "The latest manual reading shows 100% used. Running work is not cancelled.",
+        "[]",
+        "capacity-exhausted:five-hour:t",
+      );
+      old.close();
+      const db = openDatabase(dir);
+      const rows = db
+        .query<{ id: string; why: string; evidence: string }, []>(
+          "SELECT id, why, evidence FROM decisions ORDER BY id",
+        )
+        .all();
+      const text = JSON.stringify(rows);
+      for (const leak of ["demo-org/demo-api", "synthetic 503", "run-synthetic-limit"])
+        expect(text, leak).not.toContain(leak);
+      expect(rows.find((r) => r.id === "dec-limit")?.why).toBe(
+        "Archon reported a run stopped at a provider usage limit; the Capacity page names it to those who may see it. Running work is not cancelled.",
+      );
+      expect(rows.find((r) => r.id === "dec-reading")?.why).toBe(
+        "The latest manual reading shows 100% used. Running work is not cancelled.",
+      );
+      db.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   test("ai_connections accepts exactly the transports and sign-ins the code knows", () => {
     const sql = MIGRATIONS.find((m) => m.version === 3)?.sql ?? "";
     const allowed = (column: string) =>

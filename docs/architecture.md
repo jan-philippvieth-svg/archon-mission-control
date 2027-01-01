@@ -269,6 +269,20 @@ first request after a restart, at no cost); automatic publish recovery with anot
 (a second identity with the `workflow` scope, against D7); a watcher per run (it multiplies
 GitHub requests and dies with its session).
 
+**D21 — An instance-wide decision names no project, repository, run or error.** A decision with
+no project, item or run (the Draft guard failing or stale, a hung tick, the GitHub rate-limit hold,
+an exhausted quota window) is shown to users of every realm and to every AI connection, so its
+title, text and evidence carry only what every realm may read: counts, times, window labels and a
+link to the page that holds the detail. That page filters the detail per user: the Draft guard
+card shows each user the rows of their repositories and withholds the run-level error from a user
+who cannot see every project, saying which of their repositories it concerns
+(`last_error_repos`, migration 8); Capacity & strategy names the run behind a usage-limit report
+only to a user who may see it. Migration 8 rewrites the text of such decisions raised before it.
+Rejected: one decision per project for a guard failure (one failure
+of one instance-wide loop would become several decisions that all resolve on the same success,
+and a run-level error belongs to no project); filtering a decision's text at render time (it is
+free text, so the filter would have to parse errors it did not write).
+
 **PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
 GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or
 every ten minutes); classification runs at read time for the view and `get_pr_hygiene`. The

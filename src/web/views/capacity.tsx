@@ -2,7 +2,7 @@ import { strategyModes } from "../../config/schema.ts";
 import type { WindowState } from "../../scheduler/capacity.ts";
 import { json } from "../../store/db.ts";
 import { atLeast } from "../auth.ts";
-import type { Capacity, CapacityItem } from "../data.ts";
+import { type Capacity, type CapacityItem, HIDDEN_RUN } from "../data.ts";
 import { Card, Empty, Form, Layout, Num, type PageContext, Pill, When } from "./ui.tsx";
 
 const MODE_LABEL: Record<(typeof strategyModes)[number], string> = {
@@ -74,7 +74,10 @@ function Windows(props: { c: Capacity; now: number }) {
                 {w.limitReached && (
                   <span class="muted">
                     {" "}
-                    Archon run {w.limitReached.runId} hit a usage limit
+                    {w.limitReached.runId === HIDDEN_RUN
+                      ? "An Archon run in another realm"
+                      : `Archon run ${w.limitReached.runId}`}{" "}
+                    hit a usage limit
                     {!w.limitReached.resetAt &&
                       "; held until Archon no longer lists the report, a reading does not lift it"}
                   </span>

@@ -327,4 +327,21 @@ CREATE TABLE legacy_imports (
 ALTER TABLE draft_guard_state ADD COLUMN repo_backoff TEXT NOT NULL DEFAULT '{}';
 `,
   },
+  // Decisions without a project are read in every realm; those raised before this version named
+  // the guard's error or the run behind a usage-limit report, so their text is replaced.
+  {
+    version: 8,
+    sql: `
+ALTER TABLE draft_guard_state ADD COLUMN last_error_repos TEXT;
+UPDATE decisions
+SET why = 'Draft guard runs failed without a success in between. Until a run succeeds, pull requests marked ready are not restored to Draft. The Draft guard card on the Operator page shows the error and each repository''s state, limited to the realms of whoever reads it.',
+  evidence = '[{"label":"Draft guard card","url":"/operator"}]'
+WHERE dedupe_key LIKE 'draft-guard:failing:%';
+UPDATE decisions
+SET why = 'Archon reported a run stopped at a provider usage limit; the Capacity page names it to those who may see it.'
+    || substr(why, instr(why, ' stopped at a provider usage limit.') + length(' stopped at a provider usage limit.')),
+  evidence = '[{"label":"Capacity","url":"/capacity"}]'
+WHERE dedupe_key LIKE 'capacity-exhausted:%' AND why LIKE 'Archon reported run %';
+`,
+  },
 ];

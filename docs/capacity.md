@@ -197,7 +197,8 @@ window is exhausted it:
 - starts nothing new until the reset; running work continues, and Archon stops a run that reaches
   the provider limit itself. The run's worktree and branch are its checkpoint (adopted by the next
   launch, see [operator manual](operator-manual.md#recovery-runbook));
-- raises a `capacity` decision naming the window and its reset, once per reset; without a reset
+- raises a `capacity` decision naming the window and its reset (not the run behind a usage-limit
+  report, which Capacity & strategy names to the users who may see it), once per reset; without a reset
   time, once per exhaustion — the window keeps its decision for as long as it keeps reading
   exhausted (a dismissed decision stays dismissed), and any exhaustion after the window read
   otherwise — a reading below 100 % or with a reset time, even one recorded while the

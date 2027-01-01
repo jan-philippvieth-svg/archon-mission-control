@@ -362,8 +362,17 @@ describe("read-only instance", () => {
     expect(page).toContain("</span> demo-org/demo-web: ");
     expect(page).toContain(">ok<");
     expect(page).toContain("Last error: withheld");
+    expect(page).toContain("It concerns none of your repositories.");
     for (const leak of ["demo-org/demo-api", "demo-org/demo-docs", "503"])
       expect(page, leak).not.toContain(leak);
+
+    h.github.failures.push({ path: /demo-web\/pulls$/, status: 502 });
+    h.advance(121_000);
+    await h.app.guard?.runOnce();
+    const own = await (await biz.get("/operator")).text();
+    expect(own).toContain("Of your repositories it concerns demo-org/demo-web;");
+    for (const leak of ["demo-org/demo-api", "demo-org/demo-docs", "503"])
+      expect(own, leak).not.toContain(leak);
   });
 
   test("every page says why nothing is written, and the operator view offers no activation", async () => {
