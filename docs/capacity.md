@@ -28,7 +28,8 @@ every mode. Mission Control never fills a gap with an assumed value.
 A window is **exhausted** when a fresh reading shows 100 % used, or while Archon reports a run
 stopped at a provider usage limit (an attention item of kind `usage_limit`) whose reset has not
 passed. Archon does not say which window was hit, so such a report marks every configured window
-exhausted until its reset (or, without a reset time, until the report goes away).
+exhausted until its reset (or, without a reset time, until Archon no longer lists the report, for
+example once the run is resumed or ends). A reading recorded here does not lift that hold.
 
 ## Provider sources
 

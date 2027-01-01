@@ -70,7 +70,12 @@ function Windows(props: { c: Capacity; now: number }) {
               <td>
                 <Pill text={w.status} tone={STATUS_TONE[w.status]} />
                 {w.limitReached && (
-                  <span class="muted"> Archon run {w.limitReached.runId} hit a usage limit</span>
+                  <span class="muted">
+                    {" "}
+                    Archon run {w.limitReached.runId} hit a usage limit
+                    {!w.limitReached.resetAt &&
+                      "; held until Archon no longer lists the report, a reading does not lift it"}
+                  </span>
                 )}
               </td>
               <td>
