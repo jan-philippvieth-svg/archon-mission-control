@@ -219,18 +219,27 @@ function DraftGuardStatus(props: { ctx: PageContext }) {
         <Empty text="no pull requests read yet" />
       ) : (
         <ul class="list">
-          {observed.map(([repo, o]) => (
-            <li>
-              {repo}: {o.governedNotDraft} governed pull request(s) not Draft
-              {o.ambiguousNotDraft > 0 && (
-                <>
-                  , {o.ambiguousNotDraft} with ambiguous provenance (see{" "}
-                  <a href="/decisions">Decisions</a>)
-                </>
-              )}{" "}
-              at <When at={o.readAt} />
-            </li>
-          ))}
+          {observed.map(([repo, o]) => {
+            const stale = state.lastRunAt !== null && o.readAt < state.lastRunAt;
+            return (
+              <li>
+                {stale && (
+                  <>
+                    <Pill text="stale" tone="blocked" />{" "}
+                  </>
+                )}
+                {repo}: {o.governedNotDraft} governed pull request(s) not Draft
+                {o.ambiguousNotDraft > 0 && (
+                  <>
+                    , {o.ambiguousNotDraft} with ambiguous provenance (see{" "}
+                    <a href="/decisions">Decisions</a>)
+                  </>
+                )}{" "}
+                at <When at={o.readAt} />
+                {stale && ", not read by the last run"}
+              </li>
+            );
+          })}
         </ul>
       )}
       <p class="muted">

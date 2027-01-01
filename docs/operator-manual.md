@@ -324,7 +324,10 @@ inactive: read-only, inactive: no write token, off), its last run and success, c
 failures, the last error, the next attempt, the lease holder and, per repository, how many
 governed pull requests and how many with ambiguous provenance were not Draft at its last read. A
 pill ending in "failing" means the last run failed: one repository or pull request that could not
-be read is skipped, the others are still guarded, and the last error names it. When the guard is
+be read is skipped, the others are still guarded, and the last error names it. A repository whose
+read failed backs off on its own (doubling from twice the interval up to 15 minutes) while the
+others keep the normal interval; its row keeps its last counts, marked **stale** ("not read by the
+last run"). When the guard is
 off (no GitHub token, or both Draft rules off) the card says so and nothing else.
 
 ## Limits and permissions
