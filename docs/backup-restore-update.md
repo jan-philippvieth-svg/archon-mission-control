@@ -180,7 +180,7 @@ cd /opt/archon-mission-control
 git checkout --detach 94cde01c2b2cc5c09a8dac1c0a136e821f598951
 deploy/rollback.sh --dry-run
 deploy/rollback.sh --yes           # AMC_VERSION -> local, database from the pre-update snapshot
-docker compose up -d --wait mission-control    # applies the 94cde01 compose.yaml
+docker compose up -d --wait mission-control    # applies the 94cde01 compose.yaml (it has no overlays)
 docker compose exec mission-control amc validate
 ```
 

@@ -112,6 +112,8 @@ interface RepoBackoff {
   error: string;
 }
 
+type BackoffChanges = Map<string, RepoBackoff | null>;
+
 export class DraftGuard {
   private seq = 0;
   private readonly backoff = new Map<string, RepoBackoff>();
@@ -199,6 +201,7 @@ export class DraftGuard {
     report.lease = true;
     const run = { token, startedAt: now };
     this.inFlight = run;
+    const backoffChanges: BackoffChanges = new Map();
     try {
       this.d.db
         .query("UPDATE draft_guard_state SET last_run_at = ? WHERE id = 1")
@@ -206,31 +209,53 @@ export class DraftGuard {
       if (status === "off") return report;
       const observed: GuardObservation = {};
       const errors: string[] = [];
-      const completed = await this.guardRepos(token, status, observed, errors, report);
+      const completed = await this.guardRepos(
+        token,
+        status,
+        observed,
+        errors,
+        backoffChanges,
+        report,
+      );
       report.notes.push(...errors.map((e) => `guard run failed: ${e}`));
       if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
-      else if (errors.length > 0) this.recordFailure(errors.join("; "), status, observed);
-      else if (completed) this.recordSuccess(observed);
+      else {
+        this.applyBackoff(backoffChanges);
+        if (errors.length > 0) this.recordFailure(errors.join("; "), status, observed);
+        else if (completed) this.recordSuccess(observed);
+      }
     } catch (err) {
       report.notes.push(`guard run failed: ${(err as Error).message}`);
       if (!this.renew(token)) report.notes.push(`${LEASE_LOST}: this run records nothing`);
-      else this.recordFailure((err as Error).message, status, {}, true);
+      else {
+        this.applyBackoff(backoffChanges);
+        this.recordFailure((err as Error).message, status, {}, true);
+      }
     } finally {
       if (this.inFlight === run) this.inFlight = null;
     }
     return report;
   }
 
+  /** Backoff changes take effect only for a run that still holds its lease at the end. */
+  private applyBackoff(changes: BackoffChanges): void {
+    for (const [repo, backoff] of changes)
+      if (backoff) this.backoff.set(repo, backoff);
+      else this.backoff.delete(repo);
+  }
+
   /**
    * False when the run had to stop writing part-way (lease lost or emergency stop). A failed read
    * lands in `errors` and skips only its repository or pull request; a repository whose read
-   * failed is skipped, with its last error, until its own backoff has passed.
+   * failed is skipped, with its last error, until its own backoff has passed. Backoff changes
+   * are collected in `backoffChanges` (null clears a repository's backoff).
    */
   private async guardRepos(
     token: string,
     status: GuardStatus,
     observed: GuardObservation,
     errors: string[],
+    backoffChanges: BackoffChanges,
     report: GuardReport,
   ): Promise<boolean> {
     const github = this.d.github;
@@ -258,11 +283,12 @@ export class DraftGuard {
       } catch (err) {
         const error = (err as Error).message;
         const failures = (backoff?.failures ?? 0) + 1;
-        this.backoff.set(repo, { failures, retryAt: this.now() + this.backoffMs(failures), error });
-        errors.push(`${repo}: ${error}`);
+        const retryAt = this.now() + this.backoffMs(failures);
+        backoffChanges.set(repo, { failures, retryAt, error });
+        errors.push(`${repo}: ${error} (next read after ${this.iso(retryAt)})`);
         continue;
       }
-      this.backoff.delete(repo);
+      backoffChanges.set(repo, null);
       const notDraft = pulls.filter((p) => !p.draft).map((p) => provenanceOf(p).verdict);
       observed[repo] = {
         governedNotDraft: notDraft.filter((v) => v === "governed").length,

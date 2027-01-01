@@ -1,7 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import { pullSha, type SyntheticPull } from "../../mocks/github.ts";
 import { runSchema } from "../../src/archon/types.ts";
-import { WRITE_ALLOWLIST } from "../../src/github/client.ts";
+import { type PullRequest, WRITE_ALLOWLIST } from "../../src/github/client.ts";
 import { DraftGuard, readGuardState } from "../../src/github/guard.ts";
 import { listDecisions } from "../../src/orchestrator/decisions.ts";
 import { beginIntent, completeIntent } from "../../src/orchestrator/intents.ts";
@@ -95,6 +95,28 @@ function expectAllowlisted(h: H) {
 
 const openDraftDecisions = (h: H) =>
   listDecisions(h.app.db, { status: "open" }).filter((d) => d.category === "draft");
+
+/**
+ * Holds the guard's first list read until `release`, which may hand it a result of its own;
+ * later reads go through.
+ */
+function hangFirstListRead(github: NonNullable<H["app"]["github"]>) {
+  const list = github.openPullsAll.bind(github);
+  let release: (result?: PullRequest[]) => void = () => {};
+  const gate = new Promise<PullRequest[] | undefined>((resolve) => {
+    release = resolve;
+  });
+  let blocked = true;
+  github.openPullsAll = async (repo) => {
+    if (blocked) {
+      blocked = false;
+      const result = await gate;
+      return result === undefined ? list(repo) : result;
+    }
+    return list(repo);
+  };
+  return { release: (result?: PullRequest[]) => release(result) };
+}
 
 describe("independence from the orchestrator tick", () => {
   test("restores a flipped governed PR while Archon is unreachable", async () => {
@@ -334,6 +356,9 @@ describe("failure handling", () => {
     let state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(1);
     expect(state.lastError).toContain("503");
+    expect(state.lastError).toContain(
+      `next read after ${new Date(h.now() + 2 * 60_000).toISOString()}`,
+    );
     expect(state.nextAttemptAt).toBeNull();
     expect(openDraftDecisions(h)).toEqual([]);
     const reads = listReads();
@@ -406,6 +431,19 @@ describe("failure handling", () => {
     const state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(0);
     expect(state.lastObserved["demo-org/demo-web"]).toBeDefined();
+  });
+
+  test("a run that fails as a whole backs off the loop", async () => {
+    const h = guarded();
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    github.openPullsAll = async () => null as unknown as PullRequest[];
+    const report = await guardOf(h).runOnce();
+    expect(report.notes.join()).toContain("guard run failed");
+    const state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(1);
+    const interval = h.app.config.actions.draftGuard.intervalSeconds * 1000;
+    expect(state.nextAttemptAt).toBe(new Date(h.now() + 2 * interval).toISOString());
   });
 
   test("a failed re-read skips only that pull request", async () => {
@@ -524,19 +562,7 @@ describe("lease", () => {
     });
     const github = h.app.github;
     if (!github) throw new Error("no GitHub client");
-    const list = github.openPullsAll.bind(github);
-    let release = () => {};
-    const gate = new Promise<void>((resolve) => {
-      release = resolve;
-    });
-    let blocked = true;
-    github.openPullsAll = async (repo) => {
-      if (blocked) {
-        blocked = false;
-        await gate;
-      }
-      return list(repo);
-    };
+    const gate = hangFirstListRead(github);
     const hung = first.runOnce();
     await Bun.sleep(10);
     h.advance(first.leaseTtlMs() + 1_000);
@@ -547,12 +573,60 @@ describe("lease", () => {
 
     h.github.failures.push({ path: /demo-api\/pulls$/, status: 503 });
     addPull(h, 66, "archon/task-unrecorded", { repo: "demo-org/demo-web" });
-    release();
+    gate.release();
     const report = await hung;
     expect(report.notes.join()).toContain("guard lease lost");
     expect(readGuardState(h.app.db)).toEqual(after);
     expect(openDraftDecisions(h)).toEqual(decisions);
     expect(h.github.writes).toEqual([]);
+  });
+
+  test("a run of the same instance that lost its lease leaves no backoff behind", async () => {
+    const h = guarded();
+    const guard = guardOf(h);
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    const hung = hangFirstListRead(github);
+    const run = guard.runOnce();
+    await Bun.sleep(10);
+    h.advance(guard.leaseTtlMs() + 1_000);
+    expect((await guard.runOnce()).lease).toBe(true);
+
+    h.github.failures.push({ path: /\/pulls$/, status: 503 });
+    hung.release();
+    expect((await run).notes.join()).toContain("guard lease lost");
+    h.github.failures.length = 0;
+    h.advance(60_000);
+    await guard.runOnce();
+    const state = readGuardState(h.app.db);
+    expect(state.consecutiveFailures).toBe(0);
+    expect(state.lastError).toBeNull();
+  });
+
+  test("a run that fails as a whole after losing its lease records nothing", async () => {
+    const h = guarded();
+    const first = guardOf(h);
+    const second = new DraftGuard({
+      db: h.app.db,
+      config: h.app.config,
+      github: h.app.github,
+      clock: h.now,
+      instanceId: "other-instance",
+    });
+    const github = h.app.github;
+    if (!github) throw new Error("no GitHub client");
+    const hung = hangFirstListRead(github);
+    const run = first.runOnce();
+    await Bun.sleep(10);
+    h.advance(first.leaseTtlMs() + 1_000);
+    expect((await second.runOnce()).lease).toBe(true);
+    const after = readGuardState(h.app.db);
+
+    hung.release(null as unknown as PullRequest[]);
+    const report = await run;
+    expect(report.notes.join()).toContain("guard run failed");
+    expect(report.notes.join()).toContain("guard lease lost");
+    expect(readGuardState(h.app.db)).toEqual(after);
   });
 });
 
