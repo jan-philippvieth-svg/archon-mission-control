@@ -152,6 +152,30 @@ compare that shows its head already integrated, or another open PR that builds o
 The evidence list names which comparisons were read. Its checks and age stay listed there too.
 "Inconclusive" means GitHub listed only part of a very long commit list.
 
+## Known operational limits
+
+These come from GitHub or Archon, not from Mission Control. Mission Control works around them
+where it can and leaves the rest visible.
+
+- **GitHub's secondary rate limit.** GitHub refuses bursts of requests from one identity with a
+  secondary rate limit, and not every GitHub call an Archon run makes retries it (publishing a
+  review comment, for example), so such a step can fail. Mission Control holds every GitHub
+  request of its own and every launch while a limit is in force, shows the hold as a `capacity`
+  decision, and resumes runs that failed on the limit within
+  `orchestrator.failurePolicy.maxAutoResumes` ([GitHub's request limit](dispatcher.md#githubs-request-limit)).
+  Fewer users of the same GitHub identity make it rarer.
+- **Deferred chat dispatch.** A workflow invoked from an Archon chat turn that a background
+  notification woke, rather than a message someone typed, is not started right away: Archon
+  dispatches it with the next user message, possibly hours later and out of context. Mission
+  Control never uses the chat route; it creates a conversation and starts the workflow through
+  Archon's workflow-run API. When you drive Archon from a chat yourself, invoke workflows only
+  from a turn you typed.
+- **Draft-only deliver override.** If an Archon workflow's deliver step marks its pull request
+  ready for review, keeping pull requests Draft needs a local override of that step. Compare the
+  override with upstream's step after every Archon update: an update can change the step it
+  replaces without any error (drift). The [Draft guard](operator-manual.md#draft-guard) restores
+  Draft on governed pull requests either way, but only on its next run.
+
 ## Other
 
 | Symptom                                     | Check                                                                                                                                                                                            |
