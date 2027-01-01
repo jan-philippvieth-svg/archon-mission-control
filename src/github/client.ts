@@ -234,6 +234,7 @@ const rateLimitSchema = z.looseObject({
 });
 
 export const OPEN_PULLS_PAGE = 50;
+export const OPEN_PULLS_MAX_PAGES = 20;
 
 /**
  * Every write Mission Control can perform. Merge, ready-for-review, releases,
@@ -341,6 +342,20 @@ export class GitHubClient {
       `/repos/${repo}/pulls?state=open&per_page=${OPEN_PULLS_PAGE}`,
       pullSchema.array(),
     );
+  }
+
+  /** Every open pull request, page by page, up to {@link OPEN_PULLS_MAX_PAGES} pages. */
+  async openPullsAll(repo: string): Promise<PullRequest[]> {
+    const all: PullRequest[] = [];
+    for (let page = 1; page <= OPEN_PULLS_MAX_PAGES; page++) {
+      const pulls = await this.read(
+        `/repos/${repo}/pulls?state=open&per_page=${OPEN_PULLS_PAGE}&page=${page}`,
+        pullSchema.array(),
+      );
+      all.push(...pulls);
+      if (pulls.length < OPEN_PULLS_PAGE) break;
+    }
+    return all;
   }
 
   pull(repo: string, number: number) {

@@ -9,7 +9,6 @@ import { unverifiedForSha } from "../ci/ledger.ts";
 import type { CiMonitor } from "../ci/monitor.ts";
 import type { Config } from "../config/schema.ts";
 import type { GitHubClient } from "../github/client.ts";
-import { planDraftActions } from "../github/draft-guard.ts";
 import type { HealthAssessment } from "../health/monitor.ts";
 import { log } from "../log.ts";
 import type { Queue, WorkItem } from "../queue/queue.ts";
@@ -247,8 +246,6 @@ export class Orchestrator {
       this.syncGates(archon.attention);
       this.syncCapacity(report.autonomy.active);
       this.syncRunHealth(archon.runs);
-      if (!this.d.config.access.readOnly && !readState(this.d.db).emergencyStop)
-        await this.enforceDrafts(report);
       if (report.autonomy.active) {
         const launched = await this.launchNext(ORCHESTRATOR);
         report.launched = launched;
@@ -1040,86 +1037,6 @@ export class Orchestrator {
       this.now(),
     );
     resolveByKeyPrefix(this.d.db, "stale:", stale, "run active again or finished", this.now());
-  }
-
-  private async enforceDrafts(report: TickReport): Promise<void> {
-    const { actions, github } = this.d.config;
-    if (!this.d.github || (!actions.enforceDraft && !actions.rewriteClosingKeywords)) return;
-    for (const project of this.d.config.projects) {
-      if (!project.repo) continue;
-      const pulls = getSnapshot<PullWithChecks[]>(this.d.db, `github:${project.repo}:pulls`)?.data;
-      if (!pulls) continue;
-      const planned = planDraftActions(pulls, {
-        governedBranchPrefix: github.governedBranchPrefix,
-        enforceDraft: actions.enforceDraft,
-        rewriteClosingKeywords: actions.rewriteClosingKeywords,
-        canWrite: this.d.github.canWrite,
-      });
-      for (const a of planned) {
-        const target = `${project.repo}#${a.pull.number}`;
-        const evidence: Evidence[] = [{ label: `PR ${target}`, url: a.pull.html_url }];
-        if (a.kind === "escalate") {
-          raiseDecision(
-            this.d.db,
-            {
-              kind: "operator",
-              category: "draft",
-              projectId: project.codebaseId,
-              title: `Draft rule on ${target}`,
-              why: a.reason,
-              evidence,
-              dedupeKey: `draft:${target}:${a.reason}`,
-            },
-            this.now(),
-          );
-          continue;
-        }
-        try {
-          if (a.kind === "restore-draft") await this.d.github.convertToDraft(a.pull.node_id);
-          else await this.d.github.updatePullBody(project.repo, a.pull.number, a.body);
-          audit(this.d.db, ORCHESTRATOR, `github.${a.kind}`, target, "ok", {});
-          raiseDecision(
-            this.d.db,
-            {
-              kind: "autonomous",
-              category: "draft",
-              projectId: project.codebaseId,
-              title:
-                a.kind === "restore-draft"
-                  ? `Restored Draft on ${target}`
-                  : `Rewrote closing keywords on ${target} to "Refs"`,
-              why:
-                a.kind === "restore-draft"
-                  ? "Governed pull requests stay Draft; it had been marked ready for review."
-                  : "Configured to keep merges from closing issues implicitly.",
-              evidence,
-            },
-            this.now(),
-          );
-          report.notes.push(`${a.kind} ${target}`);
-        } catch (err) {
-          const error = (err as Error).message;
-          audit(this.d.db, ORCHESTRATOR, `github.${a.kind}`, target, "failed", { error });
-          raiseDecision(
-            this.d.db,
-            {
-              kind: "operator",
-              category: "draft",
-              projectId: project.codebaseId,
-              title:
-                a.kind === "restore-draft"
-                  ? `Could not restore Draft on ${target}`
-                  : `Could not rewrite closing keywords on ${target}`,
-              why: `GitHub refused the change (${error}). The pull request stays as it is until the write succeeds on a later tick or someone fixes it by hand.`,
-              evidence,
-              dedupeKey: `draft-failed:${target}:${a.kind}`,
-            },
-            this.now(),
-          );
-          report.notes.push(`${a.kind} ${target} failed: ${error}`);
-        }
-      }
-    }
   }
 
   // ---- Operator actions -----------------------------------------------------------------

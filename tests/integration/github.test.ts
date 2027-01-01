@@ -3,14 +3,16 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { createMockGitHub, fetchInto, pullSha } from "../../mocks/github.ts";
 import { GitHubClient, GitHubError, WRITE_ALLOWLIST } from "../../src/github/client.ts";
-import { planDraftActions, rewriteClosingKeywords } from "../../src/github/draft-guard.ts";
+import {
+  classifyProvenance,
+  planDraftActions,
+  type Provenance,
+  type ProvenanceRecords,
+  rewriteClosingKeywords,
+} from "../../src/github/draft-guard.ts";
 
-const policy = {
-  governedBranchPrefix: "archon/",
-  enforceDraft: true,
-  rewriteClosingKeywords: true,
-  canWrite: true,
-};
+const policy = { enforceDraft: true, rewriteClosingKeywords: true, canWrite: true };
+const governed = (): Provenance => ({ verdict: "governed", evidence: ["synthetic"] });
 
 function github(writeToken?: string) {
   const mock = createMockGitHub();
@@ -146,7 +148,7 @@ describe("Draft rules", () => {
   test("a governed PR flipped to ready is restored to Draft and its body rewritten", async () => {
     const { client, mock } = github("synthetic-write");
     const pulls = await client.openPulls("demo-org/demo-web");
-    const actions = planDraftActions(pulls, policy);
+    const actions = planDraftActions(pulls, policy, governed);
     expect(actions.map((a) => a.kind)).toEqual(["restore-draft", "rewrite-keywords"]);
     await client.convertToDraft(pulls[0]?.node_id ?? "");
     expect(mock.pulls.get("demo-org/demo-web")?.[0]?.draft).toBe(true);
@@ -155,13 +157,82 @@ describe("Draft rules", () => {
   test("without a write token a flipped PR escalates instead of being changed", async () => {
     const { client } = github();
     const pulls = await client.openPulls("demo-org/demo-web");
-    const actions = planDraftActions(pulls, { ...policy, canWrite: false });
+    const actions = planDraftActions(pulls, { ...policy, canWrite: false }, governed);
     expect(actions.every((a) => a.kind === "escalate")).toBe(true);
   });
 
-  test("PRs outside the governed branch prefix are left alone", async () => {
+  test("manual PRs are left alone and ambiguous ones only escalate", async () => {
     const { client } = github("synthetic-write");
     const pulls = await client.openPulls("demo-org/demo-web");
-    expect(planDraftActions(pulls, { ...policy, governedBranchPrefix: "release/" })).toEqual([]);
+    expect(planDraftActions(pulls, policy, () => ({ verdict: "manual", evidence: [] }))).toEqual(
+      [],
+    );
+    const ambiguous = planDraftActions(pulls, policy, () => ({
+      verdict: "ambiguous",
+      evidence: ["synthetic hint"],
+    }));
+    expect(ambiguous.map((a) => a.kind)).toEqual(["escalate", "escalate"]);
+  });
+});
+
+describe("Draft guard provenance", () => {
+  const repo = "demo-org/demo-api";
+  const pull = (ref: string, headRepo: string | null = repo) => ({
+    number: 1,
+    node_id: "PR_1",
+    title: "t",
+    html_url: "https://github.com/demo-org/demo-api/pull/1",
+    draft: false,
+    state: "open",
+    body: null,
+    updated_at: "2026-06-01T00:00:00Z",
+    head: { ref, sha: "a".repeat(40), repo: headRepo ? { full_name: headRepo } : null },
+    base: { ref: "main" },
+    user: { login: "demo-bot" },
+  });
+  const records: ProvenanceRecords = {
+    items: [
+      { id: "wi-fix", branch: "fix/header-parsing", launched: true },
+      { id: "wi-idle", branch: "feat/never-started", launched: false },
+    ],
+    runs: [
+      {
+        id: "run-mc",
+        workflow: "demo-implement",
+        itemId: "wi-products",
+        launchedByMissionControl: true,
+        workingPath: "/srv/archon/worktrees/products/catalog",
+      },
+      {
+        id: "run-ext",
+        workflow: "archon-build-queue",
+        itemId: null,
+        launchedByMissionControl: false,
+        workingPath: "/srv/archon/worktrees/build/12-retry",
+      },
+    ],
+  };
+  const verdict = (ref: string, headRepo?: string | null) =>
+    classifyProvenance(pull(ref, headRepo), repo, records, ["archon/"]).verdict;
+
+  test("a launched item's branch or a Mission Control run's worktree makes a PR governed", () => {
+    expect(verdict("fix/header-parsing")).toBe("governed");
+    expect(verdict("products/catalog")).toBe("governed");
+    expect(
+      classifyProvenance(pull("fix/header-parsing"), repo, records, []).evidence.join(),
+    ).toContain("work item wi-fix, launched by Mission Control");
+  });
+
+  test("no evidence is manual, whatever the branch name", () => {
+    expect(verdict("feat/owner-change")).toBe("manual");
+    expect(verdict("fix/by-hand")).toBe("manual");
+  });
+
+  test("hints without Mission Control provenance are ambiguous", () => {
+    expect(verdict("archon/task-unknown")).toBe("ambiguous");
+    expect(verdict("build/12-retry")).toBe("ambiguous");
+    expect(verdict("feat/never-started")).toBe("ambiguous");
+    expect(verdict("fix/header-parsing", "someone/fork")).toBe("ambiguous");
+    expect(verdict("fix/header-parsing", null)).toBe("ambiguous");
   });
 });

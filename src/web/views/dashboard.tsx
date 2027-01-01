@@ -1,5 +1,6 @@
 import type { ArchonRun, RunDetail } from "../../archon/types.ts";
 import { ledgerTarget } from "../../ci/ledger.ts";
+import { classifyProvenance, governedPrefixes, readProvenance } from "../../github/draft-guard.ts";
 import { billedCost } from "../../metrics/metrics.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import type { CompletionReport } from "../../orchestrator/reports.ts";
@@ -369,15 +370,20 @@ function Risks(props: { model: ReadModel }) {
     .filter((r) => r.run.status === "running" && r.run.owner_observation === "unreachable");
   for (const r of ownerless)
     risks.push(`Archon run ${r.run.id} (${r.run.workflow_name}) has no live owner`);
-  const governed = model.app.config.github.governedBranchPrefix;
+  const prefixes = governedPrefixes(model.app.config);
   for (const { project, pulls } of model.repoData()) {
+    const records = readProvenance(model.app.db, project.id);
     for (const pr of pulls.data ?? []) {
       const target = `${project.repo}#${pr.number}`;
       const counts = pr.checks && checkCounts(pr.checks, model.blockedChecks(project, pr));
       if (counts?.failed) risks.push(`CI failing on ${target}`);
       if (counts?.notRun) risks.push(`CI did not run ${counts.notRun} check(s) on ${target}`);
-      if (!pr.draft && pr.head.ref.startsWith(governed))
+      const verdict =
+        project.repo && classifyProvenance(pr, project.repo, records, prefixes).verdict;
+      if (!pr.draft && verdict === "governed")
         risks.push(`Governed pull request ${target} is not Draft`);
+      if (!pr.draft && verdict === "ambiguous")
+        risks.push(`Pull request ${target} is not Draft and its provenance is ambiguous`);
     }
   }
   for (const e of model.ciLedger(["unverified"]))
