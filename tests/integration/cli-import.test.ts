@@ -267,7 +267,7 @@ describe("amc import-legacy", () => {
     app.db.close();
   });
 
-  test("a decision or CI entry quoted in two files is planned and recorded once", async () => {
+  test("a decision or CI entry quoted in two files, or one head under two pull requests, is recorded once", async () => {
     const { amc, open, files } = instance();
     const api = join(files, "demo-api/operator-prompts");
     const decision =
@@ -281,7 +281,10 @@ describe("amc import-legacy", () => {
       `# Demo API – Workstream D: synthetic metrics\n\n${decision}`,
     );
     const ci = JSON.parse(readFileSync(join(api, "pending-ci.json"), "utf8"));
-    writeFileSync(join(api, "pending-ci-2.json"), JSON.stringify({ ...ci, items: ci.items }));
+    writeFileSync(
+      join(api, "pending-ci-2.json"),
+      JSON.stringify({ ...ci, items: [...ci.items, { ...ci.items[0], pr: 9 }] }),
+    );
     const twice = join(files, "twice.json");
     writeFileSync(
       twice,
@@ -313,6 +316,9 @@ describe("amc import-legacy", () => {
     );
     expect(dry.stdout).toContain(
       "! demo-org/demo-api#7 at 0123456789abcdef0123456789abcdef01234567 repeats an entry planned earlier in this import; recorded once",
+    );
+    expect(dry.stdout).toContain(
+      "! demo-org/demo-api#9 at 0123456789abcdef0123456789abcdef01234567 repeats an entry planned earlier in this import; recorded once",
     );
     const real = await amc("import-legacy", "--manifest", twice);
     expect(real.code).toBe(0);

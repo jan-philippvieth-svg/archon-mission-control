@@ -333,7 +333,10 @@ function planPendingCi(
   for (const e of file.items) {
     const headSha = e.head.toLowerCase();
     const inLedger = headSha.length === 40;
-    const key = `import:ci:${e.repo}#${e.pr}@${headSha}`;
+    // The ledger keeps one entry per repository and head, whichever pull request names it.
+    const key = inLedger
+      ? `import:ci:${e.repo}@${headSha}`
+      : `import:ci:${e.repo}#${e.pr}@${headSha}`;
     const repeated = planned.has(key);
     planned.add(key);
     if (repeated)
