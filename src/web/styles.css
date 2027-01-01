@@ -408,6 +408,14 @@ form.stack fieldset.choices label {
   align-items: center;
 }
 
+fieldset.choices label {
+  flex-wrap: nowrap;
+}
+
+fieldset.choices input {
+  flex: none;
+}
+
 input,
 select,
 textarea,
