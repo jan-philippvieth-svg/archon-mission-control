@@ -10,7 +10,7 @@ import {
 } from "../config/schema.ts";
 import type { Candidate, RunningWork } from "./admission.ts";
 import type { ActionsState, WindowState } from "./capacity.ts";
-import type { Estimate, Figure } from "./estimate.ts";
+import { CI_HISTORY_DAYS, type Estimate, type Figure } from "./estimate.ts";
 
 export interface StrategyContext {
   mode: StrategyMode;
@@ -222,8 +222,7 @@ function judgeActions(c: Candidate, running: RunningWork[], ctx: StrategyContext
   if (c.estimate.ciLargerRunners)
     return {
       verdict: "wait",
-      reason:
-        "its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage; the hold lifts once none of its CI runs in the last 30 days used larger runners",
+      reason: `its repository runs on larger runners, which GitHub bills outside the included minutes; no paid overage; the hold lifts once none of its CI runs in the last ${CI_HISTORY_DAYS} days used larger runners`,
       limit: `${limit}: larger runners`,
       until: null,
       paid: true,

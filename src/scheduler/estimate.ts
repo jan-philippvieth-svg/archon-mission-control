@@ -86,13 +86,15 @@ export interface CiHistory {
   largerRunners: boolean;
 }
 
+export const CI_HISTORY_DAYS = 30;
+
 /**
- * Billable Actions minutes per tested commit of a repository over the last 30 days, and whether
- * any job ran on a larger runner. Job timings carry no item or branch, so this is a repository
- * figure, not a per-class one.
+ * Billable Actions minutes per tested commit of a repository over the last CI_HISTORY_DAYS days,
+ * and whether any job ran on a larger runner. Job timings carry no item or branch, so this is a
+ * repository figure, not a per-class one.
  */
 export function measuredCiMinutes(db: Db, repo: string, now: number): CiHistory | null {
-  const since = new Date(now - 30 * 86_400_000).toISOString();
+  const since = new Date(now - CI_HISTORY_DAYS * 86_400_000).toISOString();
   const r = db
     .query<
       { minutes: number | null; commits: number; larger: number | null },
@@ -140,7 +142,7 @@ export function estimate(
       : ci.history
         ? {
             value: Math.round(ci.history.minutesPerCommit * 10) / 10,
-            basis: `measured per commit (${ci.history.commits} commit${ci.history.commits === 1 ? "" : "s"}, last 30 days)`,
+            basis: `measured per commit (${ci.history.commits} commit${ci.history.commits === 1 ? "" : "s"}, last ${CI_HISTORY_DAYS} days)`,
           }
         : cfg(config.quota.ciMinutesPerItem[taskClass]),
     ciLargerRunners: ci.history?.largerRunners ?? false,
