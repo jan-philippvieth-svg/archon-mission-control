@@ -162,7 +162,10 @@ function backupDetail(backup: StopBackup): Record<string, unknown> {
 type RecoveryAction = "recover" | "abandon" | "cancel" | "resume" | "adopt";
 
 /** The Archon actions the recovery log records: every resume, abandon, cancel and adopt. */
-function recoveryActionOf(kind: IntentKind, params: Record<string, unknown>): RecoveryAction | null {
+function recoveryActionOf(
+  kind: IntentKind,
+  params: Record<string, unknown>,
+): RecoveryAction | null {
   if (kind === "resume" || kind === "abandon") return kind;
   if (kind === "cancel-for-pause") return "cancel";
   if (kind === "launch" && typeof params.adoptRunId === "string") return "adopt";
