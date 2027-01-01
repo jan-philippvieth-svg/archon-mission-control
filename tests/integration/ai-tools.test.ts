@@ -19,6 +19,7 @@ import { READ_TOOLS } from "../../src/ai/tools.ts";
 import { raiseDecision } from "../../src/orchestrator/decisions.ts";
 import { writeCompletionReport } from "../../src/orchestrator/reports.ts";
 import { recordManualReading, setStrategyMode } from "../../src/scheduler/capacity.ts";
+import { audit } from "../../src/store/audit.ts";
 import {
   connect,
   envelopeOf,
@@ -44,6 +45,7 @@ const ARGS: Record<ToolName, Record<string, unknown>> = {
   get_ci_status: {},
   get_autonomy_status: {},
   get_capacity: {},
+  get_recovery_log: {},
   get_pr_hygiene: {},
 };
 
@@ -115,6 +117,37 @@ describe("read tools", () => {
 
     const runs = envelopeOf(CONTRACTS.list_active_runs, await read("list_active_runs")).data;
     expect(runs.runs.map((r) => r.id)).toContain("run-api-0001");
+    const active = runs.runs.find((r) => r.id === "run-api-0001");
+    expect(active?.class).toBe("active");
+    expect(active?.classEvidence.map((e) => e.text)).toContain("owner reachable");
+
+    audit(h.app.db, OPERATOR, "recovery.resume", "run-api-0001", "ok", {
+      projectId: "cb-demo-api",
+      class: "ended",
+      classEvidence: ["status failed"],
+      backup: "/data/recovery/run-api-0001/2026-06-01T10-00-00-000Z",
+      manifestSha256: "a".repeat(64),
+    });
+    const log = envelopeOf(CONTRACTS.get_recovery_log, await read("get_recovery_log")).data;
+    expect(log.entries).toEqual([
+      {
+        at: expect.any(String),
+        runId: "run-api-0001",
+        project: "cb-demo-api",
+        class: "ended",
+        classEvidence: [{ kind: "untrusted-text", text: "status failed", truncated: false }],
+        action: "resume",
+        outcome: "ok",
+        by: "operator",
+        backup: {
+          kind: "untrusted-text",
+          text: "/data/recovery/run-api-0001/2026-06-01T10-00-00-000Z",
+          truncated: false,
+        },
+        manifestSha256: "a".repeat(64),
+        reason: null,
+      },
+    ]);
     const progress = envelopeOf(
       CONTRACTS.get_run_progress,
       await read("get_run_progress", { run: "run-api-0001" }),
@@ -515,6 +548,7 @@ describe("read tools", () => {
       "get_ci_status",
       "get_capacity",
       "get_autonomy_status",
+      "get_recovery_log",
       "get_pr_hygiene",
     ]);
     for (const t of READ_TOOLS) {

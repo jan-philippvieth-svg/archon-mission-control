@@ -23,7 +23,7 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
   that PID 1 is an init that reaps, growth rate, history, and an operator-confirmed recovery
   runbook.
 - **AI assistant access**: ChatGPT, Claude and any MCP client can read project state — runs,
-  backlog, decisions, reports, host health, cost, CI, autonomy — through thirteen read-only tools
+  backlog, decisions, reports, host health, cost, CI, autonomy — through fourteen read-only tools
   over MCP (stdio or Streamable HTTP) or a plain read API, with per-connection project scopes,
   expiry, immediate revocation, redaction and an audit entry per call.
 - **Autonomy is disabled by default.** It never merges, marks a PR ready, publishes, deploys,
@@ -97,7 +97,7 @@ autonomy stays off until an operator enables it in the Operator view.
 | [Backup, restore, updates](docs/backup-restore-update.md)  | deploy scripts, rollback, what a backup contains                                                    |
 | [Security](docs/security.md)                               | security concept                                                                                    |
 | [AI integrations](docs/ai-integrations.md)                 | connecting Claude, ChatGPT and other MCP clients; tested and untested paths                         |
-| [Read API](docs/ai-read-api.md)                            | the thirteen read-only tools, envelope, pagination, errors, versioning                              |
+| [Read API](docs/ai-read-api.md)                            | the fourteen read-only tools, envelope, pagination, errors, versioning                              |
 | [AI security](docs/ai-security.md)                         | threat model, prompt-injection hardening, remote exposure behind TLS                                |
 | [Go public over HTTPS](docs/https-exposure.md)             | optional Caddy overlay for hosted AI clients, `amc expose-check`, rollback                          |
 | [Troubleshooting](docs/troubleshooting.md)                 | zombies, `workflow` scope, `/tmp`, billing, quota resets, cookies behind a proxy, `expose-check`    |

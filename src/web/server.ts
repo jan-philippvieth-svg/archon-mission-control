@@ -27,6 +27,7 @@ import {
   backupRun,
   checkoutInventory,
   type RecoveryRun,
+  recoveryCheck,
   verifyAfterRestart,
 } from "../health/runbook.ts";
 import { log } from "../log.ts";
@@ -59,7 +60,7 @@ import {
   sessionUser,
   type User,
 } from "./auth.ts";
-import { ReadModel } from "./data.ts";
+import { ReadModel, type StoredRun } from "./data.ts";
 import {
   AiPage,
   ConnectionPage,
@@ -85,6 +86,7 @@ import { ItemPage } from "./views/item.tsx";
 import { LoginPage } from "./views/login.tsx";
 import { DecisionsPage, OperatorPage } from "./views/operator.tsx";
 import { QueuePage } from "./views/queue.tsx";
+import { RecoveryPage } from "./views/recovery.tsx";
 import { ForbiddenPage, type PageContext } from "./views/ui.tsx";
 
 type Env = { Variables: { user: User; csrf: string } };
@@ -412,6 +414,50 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
       githubWrite: Boolean(app.github?.canWrite),
     }),
   );
+  page("/recovery", "developer", async (_c, ctx) => {
+    const { model } = ctx;
+    const stored = model.storedRuns(500);
+    const classified = stored.map((r) => ({ stored: r, class: model.runClass(r.run) }));
+    const waitsOn = (r: StoredRun) => {
+      const item = r.itemId ? safeItem(r.itemId) : null;
+      return item?.state === "needs_decision" && item.currentRunId === r.run.id;
+    };
+    const candidates = await Promise.all(
+      classified
+        .filter(
+          (r) =>
+            r.class.class === "orphaned" ||
+            (["failed", "cancelled"].includes(r.stored.run.status) && waitsOn(r.stored)),
+        )
+        .slice(0, 20)
+        .map(async (r) => {
+          const nodes = await app.archon.runDetail(r.stored.run.id).then(
+            (d) => d.run.nodes,
+            () => null,
+          );
+          const run = r.stored.run;
+          return {
+            ...r,
+            check: recoveryCheck(
+              {
+                id: run.id,
+                status: run.status,
+                working_path: run.working_path ?? null,
+                owner_observation: run.owner_observation ?? null,
+              },
+              nodes,
+              config.archon,
+              config.dataDir,
+            ),
+          };
+        }),
+    );
+    return RecoveryPage({
+      ctx,
+      runs: classified.filter((r) => r.class.class !== "ended"),
+      candidates,
+    });
+  });
   page("/health/runbook", "operator", (_c, ctx) => {
     const runs = recoveryRuns(ctx.model);
     const compat = ctx.model.compat().data;

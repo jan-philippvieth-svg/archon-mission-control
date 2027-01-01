@@ -152,10 +152,10 @@ the test with the same client and connection as before the update:
 
 1. `docker compose exec mission-control amc connection list` shows the connection `active`, and
    `docker compose exec mission-control amc connection test <ID> --as <operator>` passes.
-2. The client's `tools/list` shows the same 13 tools, each `readOnlyHint: true`: `list_projects`,
+2. The client's `tools/list` shows the same 14 tools, each `readOnlyHint: true`: `list_projects`,
    `get_project_status`, `list_active_runs`, `get_run_progress`, `get_backlog`,
    `get_pending_decisions`, `get_recent_reports`, `get_host_health`, `get_resource_usage`,
-   `get_ci_status`, `get_capacity`, `get_autonomy_status`, `get_pr_hygiene`.
+   `get_ci_status`, `get_capacity`, `get_autonomy_status`, `get_recovery_log`, `get_pr_hygiene`.
 3. Call each tool once. Every answer has `apiVersion: "1"`, `tool`, `generatedAt` and `data`, and
    validates against [the schema](ai-read-api-v1.schema.json) of this version.
 4. `get_host_health` is the only tool whose output has new fields. Each sample now also carries:

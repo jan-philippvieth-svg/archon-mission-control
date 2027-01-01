@@ -13,7 +13,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { dirname, join, relative, resolve } from "node:path";
-import type { ResumeFacts } from "../orchestrator/recovery.ts";
+import { type ResumeCheck, type ResumeFacts, resumeCheck } from "../orchestrator/recovery.ts";
 import type { HealthAssessment } from "./monitor.ts";
 
 export interface BackupResult {
@@ -384,6 +384,21 @@ export function checkoutFacts(
     return { worktree: "unreadable", branch: inRepository() };
   const name = git.optional(["symbolic-ref", "--short", "-q", "HEAD"]);
   return { worktree: "present", branch: name ? { name, present: true } : null };
+}
+
+/** The resume check of a run from its checkout, read through the mount, and Archon's node states. */
+export function recoveryCheck(
+  run: RecoveryRun & { status: ResumeFacts["status"] },
+  nodes: ResumeFacts["nodes"],
+  mount: WorktreeMount,
+  dataDir: string,
+): ResumeCheck {
+  const entry = inventoryEntry(run, mount);
+  return resumeCheck({
+    status: run.status,
+    nodes,
+    ...checkoutFacts(entry, latestBackup(dataDir, run.id)),
+  });
 }
 
 /** The newest backup manifest of a run, for the branch and repository it recorded. */

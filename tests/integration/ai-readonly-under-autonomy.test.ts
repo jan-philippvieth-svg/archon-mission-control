@@ -27,7 +27,7 @@ import {
   planImport,
 } from "../../src/queue/import-legacy.ts";
 import { recordManualReading, setStrategyMode } from "../../src/scheduler/capacity.ts";
-import { ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
+import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { ReadModel } from "../../src/web/data.ts";
 import { createServer } from "../../src/web/server.ts";
@@ -166,6 +166,22 @@ async function activeAutonomy() {
   if (!pull) throw new Error("no governed PR");
   pull.draft = false;
 
+  // One recovery log entry in each realm.
+  audit(h.app.db, ORCHESTRATOR, "recovery.abandon", run.id, "refused", {
+    projectId: "cb-demo-docs",
+    class: "orphaned",
+    classEvidence: ["owner unreachable"],
+    reason: "no backup possible: synthetic",
+  });
+  const webRun = h.app.queue.item(web).currentRunId ?? "";
+  audit(h.app.db, OPERATOR, "recovery.cancel", webRun, "ok", {
+    projectId: "cb-demo-web",
+    class: "active",
+    classEvidence: ["owner reachable"],
+    backup: `/data/recovery/${webRun}/2026-06-01T10-00-00-000Z`,
+    manifestSha256: "b".repeat(64),
+  });
+
   const state = h.app.orchestrator.view();
   expect(state.entries.find((e) => e.item.id === held)?.blockers.join(" ")).toContain(
     "another launcher (",
@@ -189,6 +205,7 @@ const ARGS = (runId: string): Record<ToolName, Record<string, string>> => ({
   get_ci_status: {},
   get_autonomy_status: {},
   get_capacity: {},
+  get_recovery_log: {},
   get_pr_hygiene: {},
 });
 const INVALID = { unexpected: "merge_pr" };
@@ -206,6 +223,7 @@ const PAGES = [
   "/health",
   "/operator",
   "/health/runbook",
+  "/recovery",
   "/ai",
 ];
 
@@ -537,6 +555,21 @@ describe("AI connectors under active autonomy", () => {
       ])
         expect(text, `${name} leaks ${leak}`).not.toContain(leak);
     }
+    const recovery = envelopeOf(
+      CONTRACTS.get_recovery_log,
+      (await service.call(scoped.id, "get_recovery_log", {}, "read-api")).envelope,
+    );
+    expect(recovery.data.entries.map((e) => [e.project, e.action])).toEqual([
+      ["cb-demo-web", "cancel"],
+    ]);
+    const everyRealm = envelopeOf(
+      CONTRACTS.get_recovery_log,
+      (await service.call(connect(h).connection.id, "get_recovery_log", {}, "read-api")).envelope,
+    );
+    expect(everyRealm.data.entries.map((e) => e.project)).toEqual(["cb-demo-web", "cb-demo-docs"]);
+    const bizRecovery = await (await biz.get(`${LOCAL}/recovery`)).text();
+    expect(bizRecovery).toContain(h.app.queue.item(webItem).currentRunId ?? "");
+    expect(bizRecovery).not.toContain("cb-demo-docs");
     const backlog = envelopeOf(
       CONTRACTS.get_backlog,
       (await service.call(scoped.id, "get_backlog", {}, "read-api")).envelope,
