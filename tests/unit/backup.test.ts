@@ -13,7 +13,13 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { audit, SYSTEM } from "../../src/store/audit.ts";
-import { BackupError, backupTo, exportAudit, restoreFrom } from "../../src/store/backup.ts";
+import {
+  BackupError,
+  backupTo,
+  DATABASE_UNCHANGED,
+  exportAudit,
+  restoreFrom,
+} from "../../src/store/backup.ts";
 import { openDatabase } from "../../src/store/db.ts";
 
 function dataDir() {
@@ -115,14 +121,27 @@ describe("backup and restore", () => {
     const { dir, backup, unchanged } = restoreSetup();
     const truncated = join(dataDir(), "truncated.db");
     halfCopy(backup, truncated);
-    expect(() => restoreFrom(dir, truncated, new Date())).toThrow(BackupError);
+    expect(() => restoreFrom(dir, truncated, new Date())).toThrow(
+      /restore failed; the database is unchanged: /,
+    );
     unchanged();
     const corrupt = join(dataDir(), "corrupt.db");
     const bytes = readFileSync(backup);
     bytes.fill(0x5a, 4096, 8192);
     writeFileSync(corrupt, bytes);
-    expect(() => restoreFrom(dir, corrupt, new Date())).toThrow(BackupError);
+    expect(() => restoreFrom(dir, corrupt, new Date())).toThrow(
+      /restore failed; the database is unchanged: /,
+    );
     unchanged();
+  });
+
+  test("the words a refused restore uses are the ones the deploy scripts start the service on", () => {
+    const { dir } = restoreSetup();
+    const lib = readFileSync(join(import.meta.dir, "../../deploy/lib.sh"), "utf8");
+    expect(lib).toContain(`says \\"${DATABASE_UNCHANGED}\\"; then start`);
+    const garbage = join(dataDir(), "garbage.db");
+    writeFileSync(garbage, "synthetic garbage");
+    expect(() => restoreFrom(dir, garbage, new Date())).toThrow(DATABASE_UNCHANGED);
   });
 
   test("a restore that fails while moving the current files puts them back", () => {
@@ -195,7 +214,7 @@ describe("backup and restore", () => {
     const target = dataDir();
     openDatabase(target).close();
     expect(() => restoreFrom(target, backup, new Date())).toThrow(
-      /restore with the image that wrote it/,
+      /the database is unchanged: .* restore with the image that wrote it/,
     );
   });
 

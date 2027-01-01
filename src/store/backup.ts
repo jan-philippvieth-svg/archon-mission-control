@@ -17,6 +17,9 @@ import { MIGRATIONS } from "./migrations.ts";
 
 export class BackupError extends Error {}
 
+/** The words a failed restore uses when nothing was changed; deploy/lib.sh tells the operator to start on them. */
+export const DATABASE_UNCHANGED = "the database is unchanged";
+
 /** A consistent copy of the database, taken while the service may keep running. */
 export function backupTo(dbPath: string, outFile: string): void {
   if (!existsSync(dbPath)) throw new BackupError(`no database at ${dbPath}`);
@@ -76,11 +79,11 @@ export function restoreFrom(
   now: Date,
   { copy, rename }: RestoreFs = { copy: copyFileSync, rename: renameSync },
 ): string | null {
-  checkBackup(file);
   mkdirSync(dataDir, { recursive: true });
   const target = join(dataDir, DB_FILE);
   const staged = `${target}.restoring`;
   try {
+    checkBackup(file);
     copy(file, staged);
     fsync(staged, "r+");
     if (sha256(staged) !== sha256(file))
@@ -88,7 +91,7 @@ export function restoreFrom(
     checkBackup(staged);
   } catch (err) {
     removeStaged(staged);
-    throw new BackupError(`restore failed; the database is unchanged: ${(err as Error).message}`);
+    throw new BackupError(`restore failed; ${DATABASE_UNCHANGED}: ${(err as Error).message}`);
   }
   const keep = join(dataDir, "pre-restore", now.toISOString().replace(/[:.]/g, "-"));
   const moved: string[] = [];
@@ -109,7 +112,7 @@ export function restoreFrom(
         `restore failed (${(err as Error).message}) and the replaced files could not be moved back (${(undo as Error).message}); the database is incomplete: move every file in ${keep} back into ${dataDir} before starting the service`,
       );
     }
-    throw new BackupError(`restore failed; the database is unchanged: ${(err as Error).message}`);
+    throw new BackupError(`restore failed; ${DATABASE_UNCHANGED}: ${(err as Error).message}`);
   }
   fsync(dataDir, "r");
   return moved.length > 0 ? keep : null;
