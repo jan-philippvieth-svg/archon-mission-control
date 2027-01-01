@@ -328,7 +328,8 @@ failed; the row shows the error and when it is read next) or **never read**. A p
 "failing" means a run failed since the last success: one repository or pull request that could
 not be read is skipped, the others are still guarded, and the last error names it (a user limited
 to some realms sees the rows of their repositories only, and the last error as withheld, with
-which of their repositories it concerns, if any). The "The Draft guard is failing" decision names
+which of their repositories it concerns, if any; for an error stored before migration 8 that is
+unknown, and the card says so until the next failed run). The "The Draft guard is failing" decision names
 no repository and no error: it is shown in every realm, so it points to this card. A repository
 whose read failed backs off on its own (doubling from twice the interval up to 15 minutes) while
 the others keep the normal interval; a run that only skips it while reading the others does not

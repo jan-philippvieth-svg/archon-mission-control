@@ -1,6 +1,7 @@
 import { describe, expect, spyOn, test } from "bun:test";
 import { BILLING_REFUSAL } from "../../mocks/github.ts";
 import { listLedger, recordImportedPending } from "../../src/ci/ledger.ts";
+import { UNRECORDED } from "../../src/github/guard.ts";
 import { raiseDecision, resolveDecision } from "../../src/orchestrator/decisions.ts";
 import { beginIntent } from "../../src/orchestrator/intents.ts";
 import { setEmergencyStop, setMode } from "../../src/orchestrator/state.ts";
@@ -370,9 +371,15 @@ describe("read-only instance", () => {
     h.advance(121_000);
     await h.app.guard?.runOnce();
     const own = await (await biz.get("/operator")).text();
-    expect(own).toContain("Of your repositories it concerns demo-org/demo-web;");
+    expect(own).toContain("Of your repositories it concerns demo-org/demo-web.");
     for (const leak of ["demo-org/demo-api", "demo-org/demo-docs", "503"])
       expect(own, leak).not.toContain(leak);
+
+    h.app.db
+      .query("UPDATE draft_guard_state SET last_error_repos = ? WHERE id = 1")
+      .run(JSON.stringify(UNRECORDED));
+    const legacy = await (await biz.get("/operator")).text();
+    expect(legacy).toContain("It was stored before Mission Control recorded which repositories");
   });
 
   test("every page says why nothing is written, and the operator view offers no activation", async () => {

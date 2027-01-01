@@ -30,6 +30,9 @@ export type GuardObservation = Record<
 /** Per repository whose last read failed: it is not read again before `nextReadAt`. */
 export type RepoBackoff = Record<string, { failures: number; nextReadAt: string; error: string }>;
 
+/** Migration 8 writes this value for an error it found stored. */
+export const UNRECORDED = "unrecorded";
+
 export interface GuardState {
   leaseOwner: string | null;
   leaseExpiresAt: string | null;
@@ -38,8 +41,11 @@ export interface GuardState {
   consecutiveFailures: number;
   failingSince: string | null;
   lastError: string | null;
-  /** Repositories the last error concerns; null when it is not tied to repositories (a run that failed as a whole). */
-  lastErrorRepos: string[] | null;
+  /**
+   * Repositories the last error concerns; null when it is not tied to repositories (a run that
+   * failed as a whole); UNRECORDED for an error stored before migration 8 recorded them.
+   */
+  lastErrorRepos: string[] | typeof UNRECORDED | null;
   nextAttemptAt: string | null;
   lastObserved: GuardObservation;
   repoBackoff: RepoBackoff;
@@ -76,7 +82,7 @@ export function readGuardState(db: Db): GuardState {
     consecutiveFailures: r.consecutive_failures,
     failingSince: r.failing_since,
     lastError: r.last_error,
-    lastErrorRepos: json<string[] | null>(r.last_error_repos, null),
+    lastErrorRepos: json<string[] | typeof UNRECORDED | null>(r.last_error_repos, null),
     nextAttemptAt: r.next_attempt_at,
     lastObserved: json<GuardObservation>(r.last_observed, {}),
     repoBackoff: json<RepoBackoff>(r.repo_backoff, {}),
@@ -549,7 +555,7 @@ export class DraftGuard {
         kind: "operator",
         category: "draft",
         title: "The Draft guard is failing",
-        why: `${failures} guard runs failed since ${since} without a success in between. Last success: ${before.lastSuccessAt ?? "never"}. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff. The Draft guard card on the Operator page shows the error and each repository's state, limited to the realms of whoever reads it.`,
+        why: `${failures} guard runs failed since ${since} without a success in between. Last success: ${before.lastSuccessAt ?? "never"}. Until a run succeeds, pull requests marked ready are not restored to Draft. The guard keeps retrying with backoff. Operators find the error and each repository's state on the Draft guard card of the Operator page, limited to their realms.`,
         evidence: [{ label: "Draft guard card", url: "/operator" }],
         dedupeKey: `draft-guard:failing:${since}`,
       },

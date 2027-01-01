@@ -13,12 +13,14 @@ import { beginIntent, completeIntent } from "../../src/orchestrator/intents.ts";
 import { ITEM_MARKER, recordRun } from "../../src/orchestrator/poller.ts";
 import { setEmergencyStop } from "../../src/orchestrator/state.ts";
 import { type Actor, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
+import { MIGRATIONS } from "../../src/store/migrations.ts";
 import { putSnapshot } from "../../src/store/snapshots.ts";
 import { harness } from "../fixtures/harness.ts";
 
 type H = ReturnType<typeof harness>;
 const operator: Actor = { name: "ops", kind: "operator" };
 const API = "demo-org/demo-api";
+const migration8 = MIGRATIONS.find((m) => m.version === 8)?.sql.replaceAll("''", "'") ?? "";
 
 function guarded(config: Record<string, unknown> = {}, writeToken = true): H {
   return harness({
@@ -377,6 +379,8 @@ describe("failure handling", () => {
     state = readGuardState(h.app.db);
     expect(state.consecutiveFailures).toBe(2);
     expect(state.lastError).toContain("503");
+    // Every repository was only skipped for its backoff; the skips are what the error concerns.
+    expect(state.lastErrorRepos).toEqual([API, "demo-org/demo-web", "demo-org/demo-docs"]);
 
     h.advance(60_000);
     await guard.runOnce();
@@ -390,6 +394,10 @@ describe("failure handling", () => {
     // Users of every realm read it, so the error and the repositories stay on the card.
     for (const leak of ["503", API, "demo-org/demo-web"])
       expect(JSON.stringify(failing[0]), leak).not.toContain(leak);
+    const why = failing[0]?.why ?? "";
+    expect(migration8, "migration 8 rewrites stored decisions to today's text").toContain(
+      why.slice(why.indexOf("Until a run succeeds")),
+    );
 
     h.github.failures.length = 0;
     h.advance(240_000);

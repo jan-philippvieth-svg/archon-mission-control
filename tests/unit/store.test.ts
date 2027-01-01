@@ -3,6 +3,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { AUTH_KINDS, TRANSPORTS } from "../../src/ai/connections.ts";
+import { readGuardState, UNRECORDED } from "../../src/github/guard.ts";
 import { redact, registerSecret } from "../../src/log.ts";
 import { audit, SYSTEM } from "../../src/store/audit.ts";
 import { DB_FILE, openDatabase, openMemoryDatabase } from "../../src/store/db.ts";
@@ -96,6 +97,9 @@ describe("store", () => {
         '[{"label":"Archon run run-synthetic-limit","url":"http://archon.invalid/runs/run-synthetic-limit"}]',
         "capacity-exhausted:five-hour:unknown:t",
       );
+      old.exec(
+        "UPDATE draft_guard_state SET last_error = 'demo-org/demo-api: synthetic 503' WHERE id = 1",
+      );
       decision.run(
         "dec-reading",
         "capacity",
@@ -119,6 +123,7 @@ describe("store", () => {
       expect(rows.find((r) => r.id === "dec-reading")?.why).toBe(
         "The latest manual reading shows 100% used. Running work is not cancelled.",
       );
+      expect(readGuardState(db).lastErrorRepos).toBe(UNRECORDED);
       db.close();
     } finally {
       rmSync(dir, { recursive: true, force: true });
