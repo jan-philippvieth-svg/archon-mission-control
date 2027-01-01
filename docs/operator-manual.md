@@ -50,21 +50,53 @@ launch adopts their work).
 
 Mission Control escalates only what its policy cannot decide:
 
-| Decision                                                                                         | Your options                                                                                                                                                                                      |
-| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| gate (approval or question in a workflow)                                                        | approve, reject, answer — Mission Control never answers gates; the decision closes once Archon no longer waits                                                                                    |
-| failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve                                                                                                                              |
-| owner died / stale run                                                                           | back up uncommitted work, abandon, then requeue to adopt                                                                                                                                          |
-| launch cannot be confirmed (Archon's search keeps failing)                                       | open the linked Archon run (found through the item's conversation; the evidence says when Archon lists none); the decision closes once the search answers, and the item stays reserved until then |
-| GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage, unrecognised)   | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                  |
-| Actions usage threshold reached or forecast (`ci-budget`)                                        | raise the limit, reduce CI usage (see the advisor), or resolve with a note; each threshold fires once per billing period                                                                          |
-| quota window exhausted (`capacity`)                                                              | nothing to do; new work waits for the reset and running work continues. It closes at the reset and says whether launches resume (only while autonomy is active)                                   |
-| budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                                                                                                                  |
-| Draft rule on a pull request with ambiguous provenance                                           | check the listed evidence; if automation opened it, mark it Draft (or fix its body) on GitHub yourself; then resolve with a note                                                                  |
-| Draft guard failing or not succeeded recently                                                    | check the last error on the Operator page (token, network, GitHub status); the decision closes on the next successful guard run                                                                   |
+| Decision                                                                                         | Your options                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| gate (approval or question in a workflow)                                                        | approve, reject, answer — Mission Control never answers gates; the decision closes once Archon no longer waits                                                                                                                           |
+| failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve                                                                                                                                                                     |
+| owner died / stale run                                                                           | back up uncommitted work, abandon, then requeue to adopt                                                                                                                                                                                 |
+| launch cannot be confirmed (Archon's search keeps failing)                                       | open the linked Archon run (found through the item's conversation; the evidence says when Archon lists none); the decision closes once the search answers, and the item stays reserved until then                                        |
+| GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage, unrecognised)   | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                                                         |
+| Actions usage threshold reached or forecast (`ci-budget`)                                        | raise the limit, reduce CI usage (see the advisor), or resolve with a note; each threshold fires once per billing period                                                                                                                 |
+| quota window exhausted (`capacity`)                                                              | nothing to do; new work waits for the reset and running work continues. It closes at the reset and says whether launches resume (only while autonomy is active)                                                                          |
+| budget, Draft rule without write token, refused Draft restore or `Refs` rewrite, launch problems | resolve with a note after acting                                                                                                                                                                                                         |
+| Draft rule on a pull request with ambiguous provenance                                           | check the listed evidence; if automation opened it, mark it Draft (or fix its body) on GitHub yourself; then resolve with a note                                                                                                         |
+| Draft guard failing or not succeeded recently                                                    | check the last error on the Operator page (token, network, GitHub status); the decision closes on the next successful guard run                                                                                                          |
+| run carrying an item this database does not know (`foreign-item`)                                | find the other Mission Control instance (or the restore that lost the item); autonomous launches are held while it is open; dismiss it to accept the run, otherwise it closes when the run ends                                          |
+| competing workflow active on a project (`competing`)                                             | disable that workflow's Archon trigger binding for the repository; every start in the project waits until no run of it is open or started within `orchestrator.competingLookbackHours`, and the decision then closes                     |
+| merges outside Mission Control (`merge-outside`)                                                 | decide whether the merge queue keeps running; Mission Control only reports it and never triggers it; it closes after the lookback without a run                                                                                          |
+| another launcher on a project (`foreign-launcher`, only while autonomy is active)                | stop the other launcher (trigger binding, CLI, chat session, Archon UI) for that project; autonomous starts there wait, other projects continue, and you may still start items yourself; it closes after the lookback without such a run |
+| orchestrator tick hung (`orchestrator-hung`)                                                     | a tick runs longer than the lease; nothing else starts meanwhile and it sends nothing without renewing the lease; restart Mission Control if it does not close on its own                                                                |
 
 Automatic actions (for example resuming a failed publish step once) are documented on the
 Decisions page with what, why and evidence links.
+
+## One scheduler per project
+
+Mission Control must be the only launcher on the projects it governs. It marks every run it
+launches with `mission-control-item: <id>`, so a run without that marker was started by something
+else. A run counts while it is open or started within `orchestrator.competingLookbackHours` (24).
+
+- A run of a workflow in `orchestrator.competingWorkflows` (`archon-build-queue` by default) holds
+  every start in its project, yours included, and raises a `competing` decision. Disable the
+  workflow's trigger binding for that repository; Mission Control never changes Archon.
+- A run of a workflow in `orchestrator.mergeWorkflows` (`archon-merge-queue`) is only reported
+  (`merge-outside`). Mission Control never merges and never triggers it.
+- Any other unmarked run (a trigger binding, the Archon CLI, a chat session, Archon's UI) holds
+  autonomous starts in its project, with the reason listed under each queued item there. While
+  autonomy is active it also raises one `foreign-launcher` decision per project, naming the run,
+  its workflow and start time; while autonomy is off it is only listed. Other projects keep
+  launching, and you can still start an item there yourself. `orchestrator.holdForeignLaunches:
+  false` turns this hold off.
+- A run whose marker names an item this database does not know (another Mission Control instance,
+  or a restored database) holds all autonomous launches until you dismiss its `foreign-item`
+  decision or the run ends.
+
+Dismissing a `competing`, `merge-outside` or `foreign-launcher` decision does not lift its hold;
+the hold ends once the lookback holds no such run. Two Mission Control processes on one database
+launch an item once: autonomous actions renew the orchestrator lease right before sending and
+are refused without it, and the launch intent is claimed atomically. Both may still create an empty
+Archon conversation for the same item before that claim; it is harmless.
 
 ## Capacity and strategy
 

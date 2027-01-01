@@ -62,9 +62,9 @@ reports, so a restart resumes where it stopped.
 
 **D5 — Orchestrator.** One tick at a time per database (lease). Each tick: refresh snapshots,
 reconcile intents (an action written before it is sent is resolved by reading Archon, never
-re-sent blindly), sync items with their runs, raise decisions for gates, dead owners and stale
-runs, then — only if autonomy is active — launch at most one admitted item. Draft rules are not
-part of the tick (D18).
+re-sent blindly), sync items with their runs, raise decisions for gates, dead owners, stale runs
+and other launchers (D19), then — only if autonomy is active — launch at most one admitted item.
+Draft rules are not part of the tick (D18).
 Modes: `disabled` (default), `timeboxed` (≤ `autonomy.maxTimeboxHours`, reverts to disabled),
 `hours` and `continuous` (both explicitly confirmed), limited to `autonomy.allowedModes`. The
 emergency stop halts launches and Draft enforcement; operator actions on Decisions still go
@@ -198,6 +198,29 @@ add or remove it); a sidecar container (D13); keeping the rules in `tick` behind
 (still skipped by the Archon early return and the `ticking` flag, and still reading snapshots);
 guard state in `snapshots` or `orchestrator_state` (one means polled data, the other would tie the
 two leases together).
+
+**D19 — One scheduler.** An autonomous action renews the orchestrator lease right before it is
+sent and is refused, audited, when another instance holds it, so a tick that outlived its lease
+sends nothing; operator actions stay lease-free. A launch intent is the launch claim: it is
+inserted in an immediate transaction only while no other launch of the item is open and the item
+is still queued. A tick skipped because the previous one has run longer than the lease raises an
+`orchestrator-hung` decision that resolves when that tick finishes; no parallel tick starts. A
+non-terminal run whose item marker names an item this database does not know raises
+`foreign-item:<run>` and holds autonomous launches until it is dismissed or the run ends. Runs
+without a marker in a configured project, open or started within
+`orchestrator.competingLookbackHours`, come from another launcher (`outsideLaunches` in
+`src/orchestrator/planner.ts`, read from the `runs` table): a `competingWorkflows` run is a hard
+queue blocker for its project, a `mergeWorkflows` run is only reported, and any other run
+(`holdForeignLaunches`) holds autonomous starts in its project only; an operator may still start
+there. Their decisions (`competing:`, `merge-outside:`, and, only while autonomy is active,
+`foreign-launcher:`) are one per project (and workflow), keyed by the run that opened them because
+a key is never raised twice, and resolve once the lookback holds no such run. Mission Control never
+launches a listed workflow, never triggers Archon's queues and never reads or writes pack state.
+Rejected: a unique partial index for the claim (a migration for what one statement does); binding
+operator actions to the lease (it would change shipped behaviour); reading pack state over HTTP
+(only the `archon state` CLI exists, and D1 makes the HTTP API the only integration); disabling
+trigger bindings from Mission Control (it never changes Archon). Residual: two processes may each
+create an empty Archon conversation before the claim.
 
 **PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
 GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or
