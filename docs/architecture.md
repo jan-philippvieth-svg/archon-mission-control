@@ -48,10 +48,17 @@ read-only SQLite connection.
 
 **D2 — Archon's own lifecycle.** Invoke = create a conversation and launch a workflow with a marker
 line `mission-control-item: <id>`. Resume = Archon's resume of a failed run. Respond = approve,
-reject or answer, only by an operator. Abandon = Archon's abandon, after the patch backup. Adopt =
-the next launch of the item carries `adopt_run_id`, so Archon continues in the earlier run's
-worktree and branch. Archon has no "pause a running run"; pausing a running item therefore cancels
-its run only after explicit confirmation, and the work is adopted later.
+reject or answer, only by an operator. Abandon = Archon's abandon, sent only after a backup of the
+run's uncommitted work (patch, untracked files, manifest) was written to `dataDir/recovery/`; a
+cancel tries the same backup and goes ahead without one, so the emergency path is never blocked.
+Git only reads the worktree, at Archon's own path (a linked worktree's `.git` file holds an
+absolute path); nothing runs `reset`, `clean`, `checkout` or `stash`, because `git stash create`
+would write into Archon's repository. Adopt = the next launch of the item carries `adopt_run_id`,
+so Archon continues in the earlier run's worktree and branch. Archon has no "pause a running run";
+pausing a running item therefore cancels its run only after explicit confirmation, and the work is
+adopted later. Owner-died runs are changed only by an operator unless
+`orchestrator.recovery.autoAdopt` (default off) lets the orchestrator back up, abandon and
+release an active item's run after `ownerDeadMinutes`, so the next launch adopts it.
 
 **D3 — Persistence.** SQLite in `dataDir`, never under `/tmp`, `/var/tmp` or `/dev/shm` (refused at
 start). State includes the mode, a lease, action intents, snapshots with provenance, decisions and
@@ -221,7 +228,8 @@ Rejected: a unique partial index for the claim (a migration for what one stateme
 operator actions to the lease (it would change shipped behaviour); reading pack state over HTTP
 (only the `archon state` CLI exists, and D1 makes the HTTP API the only integration); disabling
 trigger bindings from Mission Control (it never changes Archon). Residual: two processes may each
-create an empty Archon conversation before the claim.
+create an Archon conversation before the claim; the launch that loses it points the item back at
+the winner's conversation and raises `unused-conversation:<conversation>` (category `recovery`).
 
 **PR hygiene is computed from snapshots and never writes.** The poller reads branch tips and
 GitHub compare results for open PR heads (cached per SHA pair, refreshed when heads change or

@@ -24,7 +24,9 @@ clear it; an operator's Approve, Reject, Answer, Resume or Abandon on Decisions 
 through. The Draft guard keeps reading and shows what it would restore. It does not stop runs
 that are already in Archon; "Cancel launched runs" is a separate, confirmed step that cancels the runs
 Mission Control started (their worktrees and branches stay, and the items are paused so the next
-launch adopts their work).
+launch adopts their work). Each cancel first tries a backup of the run's uncommitted work and goes
+ahead without one, so the emergency path is never blocked; the result names the backup or why
+there is none.
 
 ## Backlog
 
@@ -42,7 +44,9 @@ launch adopts their work).
 - **New request** adds an item to a project; with `actions.createIssues` and a write token you
   can also open a GitHub issue for it.
 - Reordering never touches a running item. **Pause running item** cancels its Archon run only
-  after you confirm; the worktree and branch stay and the next launch adopts them.
+  after you confirm; the worktree and branch stay and the next launch adopts them. Its
+  uncommitted work is backed up first when the worktree is readable (see
+  [Backups before cancel and abandon](#backups-before-cancel-and-abandon)).
 - Project priorities and project pause live in the Operator view.
 - Every change is stored in an append-only history with who and when.
 
@@ -54,7 +58,8 @@ Mission Control escalates only what its policy cannot decide:
 | ------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | gate (approval or question in a workflow)                                                        | approve, reject, answer — Mission Control never answers gates; the decision closes once Archon no longer waits                                                                                                                           |
 | failure outside the auto-resume policy                                                           | resume the run, requeue the item (adopts the run's work), or resolve                                                                                                                                                                     |
-| owner died / stale run                                                                           | back up uncommitted work, abandon, then requeue to adopt                                                                                                                                                                                 |
+| owner died / stale run                                                                           | abandon (Mission Control backs up uncommitted work first and refuses without a backup), then requeue to adopt; with `orchestrator.recovery.autoAdopt` this happens on its own                                                            |
+| unused conversation (`unused-conversation`)                                                      | two launches of one item raced and the loser's Archon conversation stays empty; delete it in Archon if you like, then dismiss                                                                                                            |
 | launch cannot be confirmed (Archon's search keeps failing)                                       | open the linked Archon run (found through the item's conversation; the evidence says when Archon lists none); the decision closes once the search answers, and the item stays reserved until then                                        |
 | GitHub Actions did not run CI (`ci-blocked`: billing, quota, rate limit, outage, unrecognised)   | fix the cause, then follow the replay plan in CI & limits; the decision closes once no unverified entry with that reason is left                                                                                                         |
 | Actions usage threshold reached or forecast (`ci-budget`)                                        | raise the limit, reduce CI usage (see the advisor), or resolve with a note; each threshold fires once per billing period                                                                                                                 |
@@ -96,8 +101,11 @@ else. A run counts while it is open or started within `orchestrator.competingLoo
 Dismissing a `competing`, `merge-outside` or `foreign-launcher` decision does not lift its hold;
 the hold ends once the lookback holds no such run. Two Mission Control processes on one database
 launch an item once: autonomous actions renew the orchestrator lease right before sending and
-are refused without it, and the launch intent is claimed atomically. Both may still create an empty
-Archon conversation for the same item before that claim; it is harmless.
+are refused without it, and the launch intent is claimed atomically. Both may still create an
+Archon conversation for the same item before that claim, for example an operator start beside the
+other instance's orchestrator. The launch that loses the claim keeps the item on the winner's
+conversation and raises an `unused-conversation` recovery decision naming the empty one; Mission
+Control never deletes anything in Archon.
 
 ## Capacity and strategy
 
@@ -203,13 +211,42 @@ to the audit history. Mission Control never restarts or reconfigures anything.
 1. **Online backup** of Archon's SQLite database through a read-only connection (`VACUUM INTO`
    into `dataDir/backups/`), followed by `PRAGMA integrity_check` on the copy. For PostgreSQL the
    page shows a `pg_dump` command instead.
-2. **Checkout inventory** of unfinished runs. With a read-only worktree mount, "Save patch backup"
-   writes `git diff --binary HEAD`, `git status` and the untracked-file list to
-   `dataDir/recovery/<run>/`; otherwise the page shows the commands to run on the Archon host.
+2. **Checkout inventory** of unfinished runs. With the read-only worktree mount, "Save patch backup"
+   writes a backup (below) to `dataDir/recovery/<run>/<UTC stamp>/`; otherwise the page shows the
+   commands to run on the Archon host.
 3. **Controlled restart** — the commands to run yourself (Compose with `init: true`, or systemd).
 4. **Verification** — Archon answers, PID 1 is an init, zombies and headroom are within limits, no
    running run without an owner. Then abandon orphaned runs and requeue their items to adopt the
    work, each as a separate confirmed action.
+
+### Backups before cancel and abandon
+
+Before Mission Control cancels or abandons a run it backs up the run's uncommitted work into a
+new `dataDir/recovery/<run>/<UTC stamp>/` directory in the data volume: `uncommitted.patch`,
+copies of untracked files under `untracked/` (up to 50 MiB; symlinks and the rest are listed as
+skipped) and `manifest.json`. An earlier backup is never overwritten. Git only reads, the
+worktree is left exactly as found, and Mission Control never runs `reset`, `clean`, `checkout` or
+`stash`. This needs the worktree mount at Archon's own path
+([configuration](configuration.md#worktree-mount-for-recovery-backups)).
+
+- **Abandon** is refused when no backup can be written; the error says why. Back up by hand on the
+  Archon host and abandon in Archon's UI if you accept the loss. A successful abandon records the
+  backup directory in the intent, the audit entry and a `recovery` decision.
+- **Cancel** (Pause running item, Cancel launched runs) tries the backup and always goes ahead;
+  the intent and audit entry record the directory or `no backup: <reason>`.
+
+### Resuming after restarts
+
+Every Archon action is an intent in the database before it is sent, so after a restart of Mission
+Control, Archon or the host nothing is sent twice: a launch whose outcome was not recorded is
+linked to the run carrying its marker, running items are re-read from Archon, and a time box that
+expired meanwhile turns autonomy off on the first tick. A run whose owner died during the restart
+raises an `owner-died` decision. With `orchestrator.recovery.autoAdopt` (off by default) and
+autonomy active, Mission Control recovers an item's run itself once that decision has been open
+for `ownerDeadMinutes`: backup (required), abandon, release; the next launch adopts the run's
+worktree and branch. If the backup or the abandon fails, it adds "automatic recovery skipped" with
+the reason to the decision once and leaves the run to you. Dismissing the `owner-died` decision
+also leaves it to you.
 
 ## Draft guard
 

@@ -147,9 +147,9 @@ export const configSchema = z.object({
       timeoutMs: z.number().int().positive().default(10_000),
       /** Read-only path to Archon's SQLite file, used only by the operator-confirmed backup step. */
       sqlitePath: z.string().optional(),
-      /** Read-only mount of Archon's worktrees, used only for the recovery patch backup. */
+      /** Read-only mount of Archon's workspaces, used only for recovery backups; must equal worktreesPrefix. */
       worktreesMount: z.string().optional(),
-      /** Maps Archon `working_path` prefixes to the mount above. */
+      /** The Archon path of the mounted directory; `working_path` values below it are read through the mount. */
       worktreesPrefix: z.string().optional(),
     })
     .prefault({}),
@@ -217,6 +217,14 @@ export const configSchema = z.object({
       competingLookbackHours: z.number().positive().default(24),
       /** Any other run without a Mission Control marker holds autonomous starts in its project. */
       holdForeignLaunches: z.boolean().default(true),
+      recovery: z
+        .object({
+          /** Back up, abandon and release an autonomous item whose run lost its owner, so the next launch adopts it. */
+          autoAdopt: z.boolean().default(false),
+          /** How long the owner-died decision stays open before automatic recovery acts. */
+          ownerDeadMinutes: z.number().int().positive().default(15),
+        })
+        .prefault({}),
     })
     .prefault({}),
   resources: z

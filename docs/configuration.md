@@ -53,7 +53,7 @@ Compose also reads these from `.env` (they are not Mission Control settings):
 | `archon.auth` / `authHeader`                                       | `none`                                                           | `none`, `header`, `cookie`                                                                                                                                                                                         |
 | `archon.timeoutMs`                                                 | `10000`                                                          | per request                                                                                                                                                                                                        |
 | `archon.sqlitePath`                                                |                                                                  | read-only path for the runbook backup                                                                                                                                                                              |
-| `archon.worktreesMount` / `worktreesPrefix`                        |                                                                  | read-only worktree mount for the patch backup, and the Archon path prefix it replaces                                                                                                                              |
+| `archon.worktreesMount` / `worktreesPrefix`                        |                                                                  | read-only mount of Archon's workspaces for recovery backups, and the Archon path it covers; both must be the **same absolute path** and cover the repositories too (see below)                                     |
 | `github.apiUrl` / `webUrl`                                         | github.com                                                       | GitHub or GHES                                                                                                                                                                                                     |
 | `github.governedBranchPrefix`                                      | `archon/`                                                        | a prefix or list of prefixes that only hint at automation: without provenance a matching PR is ambiguous and gets a decision, never a write; `[]` drops the hint                                                   |
 | `github.priorityLabels`                                            | `priority:critical` +40, `priority:high` +20, `priority:low` −10 | label → priority component                                                                                                                                                                                         |
@@ -70,6 +70,8 @@ Compose also reads these from `.env` (they are not Mission Control settings):
 | `orchestrator.mergeWorkflows`                                      | `["archon-merge-queue"]`                                         | Archon workflows that merge: their runs raise one `merge-outside` decision per project; Mission Control never triggers them                                                                                        |
 | `orchestrator.competingLookbackHours`                              | `24`                                                             | how long a finished run of another launcher still counts                                                                                                                                                           |
 | `orchestrator.holdForeignLaunches`                                 | `true`                                                           | any other run without a Mission Control item marker holds autonomous starts in its project; while autonomy is active it raises a `foreign-launcher` decision                                                       |
+| `orchestrator.recovery.autoAdopt`                                  | `false`                                                          | while autonomy is active, back up and abandon the run of an active item whose owner died, then release the item so the next launch adopts the run; off leaves owner-died runs to the operator                      |
+| `orchestrator.recovery.ownerDeadMinutes`                           | `15`                                                             | how long the `owner-died` decision stays open before automatic recovery acts                                                                                                                                       |
 | `resources.classes`                                                | light/medium/heavy estimates                                     | CPU, memory, disk, runtime, tokens per class                                                                                                                                                                       |
 | `resources.slots`                                                  | heavy 1, medium 2, light 2                                       | caps; one heavy excludes medium                                                                                                                                                                                    |
 | `resources.reserve`                                                | 1024 MiB, 1 core, 2048 MiB disk                                  | kept free for the OS and services                                                                                                                                                                                  |
@@ -135,8 +137,17 @@ or `mergeWorkflows`, `archon.auth` is `header` without `archon.authHeader`,
 names the key, for example `orchestrator.timezone: "Mars/Olympus" is not an IANA time zone`.
 Warnings are logged at start and listed by `amc validate`: a realm no operator covers, a user
 realm no project uses, the all-zero placeholder token hash, Archon auth without
-`AMC_ARCHON_AUTH_VALUE`, GitHub write actions without a write token, and `ai.http.exposure`
-`external`.
+`AMC_ARCHON_AUTH_VALUE`, GitHub write actions without a write token, `ai.http.exposure`
+`external`, and `archon.worktreesMount` differing from `archon.worktreesPrefix`.
+
+### Worktree mount for recovery backups
+
+Archon's worktrees are linked worktrees: their `.git` file names the absolute path of
+`<repository>/.git/worktrees/<name>`. Git reads a worktree only where that path resolves, so
+mount Archon's workspaces root (the repositories and their `worktrees/` directory) read-only at
+the **identical** path in the Mission Control container and set `archon.worktreesMount` and
+`archon.worktreesPrefix` to that path. Under any other path git answers `fatal: not a git
+repository`, no backup can be written, and Mission Control refuses to abandon.
 
 ## Commands
 

@@ -1,3 +1,4 @@
+import { resolve } from "node:path";
 import type { Secrets } from "./load.ts";
 import type { Config } from "./schema.ts";
 
@@ -98,6 +99,12 @@ export function configIssues(config: Config, secrets?: Secrets): ConfigIssues {
       `ai.http.exposure: "external" — AI endpoints answer requests for ${ai.publicUrl ?? "(no publicUrl)"}; keep the reverse proxy and TLS in front of them`,
     );
   }
+
+  const { worktreesMount, worktreesPrefix } = config.archon;
+  if (worktreesMount && (!worktreesPrefix || resolve(worktreesMount) !== resolve(worktreesPrefix)))
+    warnings.push(
+      `archon.worktreesMount: "${worktreesMount}" must equal archon.worktreesPrefix ("${worktreesPrefix ?? "not set"}"); Archon's worktrees are linked worktrees whose .git file names an absolute path, so git cannot read them under another path, recovery backups fail and Mission Control refuses to abandon`,
+    );
 
   if (secrets) {
     if (config.archon.auth !== "none" && !secrets.archonAuthValue)

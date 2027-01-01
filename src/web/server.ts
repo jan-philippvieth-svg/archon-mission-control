@@ -771,13 +771,14 @@ export function createServer(app: App, opts: ServerOptions = {}): Hono<Env> {
     if (!entry) throw new ActionError(`run ${form.runId} has no unfinished checkout`);
     const actor = operatorActor(c.get("user"));
     try {
-      const r = backupUncommittedWork(entry, config.dataDir);
-      audit(db, actor, "runbook.patch-backup", r.runId, "ok", {
-        dir: r.dir,
-        patchBytes: r.patchBytes,
-        untracked: r.untracked.length,
+      const { dir, manifest } = backupUncommittedWork(entry, config.dataDir, new Date(app.clock()));
+      audit(db, actor, "runbook.patch-backup", entry.runId, "ok", {
+        dir,
+        patchBytes: manifest.patch.bytes,
+        copied: manifest.copied.length,
+        skipped: manifest.skipped.length,
       });
-      return `patch backup of ${r.runId} written to ${r.dir} (${r.patchBytes} bytes, ${r.untracked.length} untracked files listed)`;
+      return `patch backup of ${entry.runId} written to ${dir} (${manifest.patch.bytes} bytes of diff, ${manifest.copied.length} untracked files copied, ${manifest.skipped.length} skipped; see manifest.json)`;
     } catch (err) {
       audit(db, actor, "runbook.patch-backup", entry.runId, "failed", { error: message(err) });
       throw err;
