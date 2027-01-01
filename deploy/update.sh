@@ -7,12 +7,14 @@ set -eu
 
 usage() {
   cat <<'USAGE'
-usage: deploy/update.sh --version VERSION [--image-archive FILE [--no-verify]] [--build] [--dry-run]
+usage: deploy/update.sh --version VERSION [--image-archive FILE [--no-verify]] [--build] [--confirm] [--dry-run]
 
   --version VERSION     image tag to run, for example 0.2.0
   --image-archive FILE  load that image from a release archive, verified against SHA256SUMS
   --no-verify           skip that checksum verification
   --build               build the image from this source checkout and tag it VERSION
+  --confirm             keep the healthy running version: forget the rollback target the last
+                        update recorded, so this update records its own
   --dry-run             print what would change and change nothing
 USAGE
 }
@@ -20,6 +22,7 @@ USAGE
 TARGET=''
 ARCHIVE=''
 VERIFY=1
+CONFIRM=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --version)
@@ -34,6 +37,7 @@ while [ $# -gt 0 ]; do
       ;;
     --no-verify) VERIFY=0 ;;
     --build) BUILD=1 ;;
+    --confirm) CONFIRM=1 ;;
     --dry-run) DRY_RUN=1 ;;
     -h | --help)
       usage
@@ -64,6 +68,18 @@ if [ "$CURRENT" = "$TARGET" ]; then
   exit 0
 fi
 
+# The record of the last update stays until a rollback or --confirm resolves it, so a failed
+# update never overwrites the version and snapshot it would return to.
+if [ -f "$STATE_DIR/previous-version" ]; then
+  RECORDED=$(cat "$STATE_DIR/previous-version")
+  [ "$CONFIRM" = 1 ] ||
+    die "the update from $RECORDED to $CURRENT is not resolved: return to $RECORDED with deploy/rollback.sh --yes, or keep $CURRENT by adding --confirm"
+  [ "$(health)" = healthy ] ||
+    die "$CURRENT is not healthy, so it cannot be confirmed; return to $RECORDED with deploy/rollback.sh --yes"
+  done_dir="$STATE_DIR/confirmed-$(date -u +%Y%m%dT%H%M%SZ)"
+  run mkdir -p "$done_dir"
+  run mv "$STATE_DIR/previous-version" "$STATE_DIR/previous-backup" "$done_dir/"
+fi
 ensure_image "$TARGET" "$ARCHIVE" "$VERIFY"
 backup_database "pre-update-$CURRENT"
 if [ "$DRY_RUN" = 1 ]; then

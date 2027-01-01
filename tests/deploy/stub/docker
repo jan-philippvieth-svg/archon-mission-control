@@ -1,7 +1,8 @@
 #!/bin/sh
 # A stand-in for docker in the deploy script tests: records every call in $STUB_LOG and answers
 # the read-only probes. STUB_RUNNING=1 reports a running container; STUB_IMAGE=0 a missing image;
-# STUB_RESTORE_FAIL=1 a restore the container refuses.
+# STUB_RESTORE_FAIL=1 a restore the container refuses; STUB_UP_FAIL=1 a service that never becomes
+# healthy.
 set -eu
 printf '%s\n' "$*" >>"$STUB_LOG"
 case " $* " in
@@ -9,6 +10,7 @@ case " $* " in
   *" image inspect "*) [ "${STUB_IMAGE:-1}" = 1 ] ;;
   *" ps -q --status running "*) if [ "${STUB_RUNNING:-0}" = 1 ]; then echo stub-container; fi ;;
   *" ps --format "*) echo "${STUB_HEALTH:-healthy}" ;;
+  *" up -d "*) [ "${STUB_UP_FAIL:-0}" = 0 ] ;;
   *" amc backup --stdout "*) printf 'SYNTHETIC BACKUP BYTES\n' ;;
   *" amc restore --stdin "*)
     cat >/dev/null

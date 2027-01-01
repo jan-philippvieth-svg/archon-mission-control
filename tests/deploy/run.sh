@@ -134,6 +134,22 @@ out=$(script update --version 2.0.0)
 printf "%s" "$out" | grep -q "nothing to do" && ! mutating
 check $? "a repeated update is a no-op"
 
+first_backup=$(cat "$B/.amc-state/previous-backup")
+recorded() { [ "$(cat "$B/.amc-state/previous-version")" = "$1" ] && [ "$(cat "$B/.amc-state/previous-backup")" = "$2" ]; }
+reset_log
+! err=$(STUB_RUNNING=1 script update --version 2.1.0 2>&1 >/dev/null)
+check $? "an update to another version while the last one is unresolved is refused"
+printf "%s" "$err" | grep -q "the update from 1.2.3-test to 2.0.0 is not resolved" &&
+  printf "%s" "$err" | grep -q "rollback.sh --yes" && printf "%s" "$err" | grep -q -- "--confirm"
+check $? "the refusal names the rollback and --confirm"
+recorded 1.2.3-test "$first_backup" && grep -q "^AMC_VERSION=2.0.0$" "$B/.env" && ! mutating
+check $? "a refused update keeps the rollback target and changes nothing"
+reset_log
+! STUB_RUNNING=1 STUB_HEALTH=unhealthy script update --version 2.1.0 --confirm 2>/dev/null >/dev/null
+check $? "--confirm is refused while the running version is not healthy"
+recorded 1.2.3-test "$first_backup" && ! mutating
+check $? "a refused --confirm keeps the rollback target"
+
 reset_log
 env_before=$(cksum <"$B/.env")
 ! script rollback 2>/dev/null >/dev/null
@@ -174,6 +190,21 @@ check $? "rollback stops, restores, then starts"
 [ ! -f "$B/.amc-state/previous-version" ] && ls -d "$B"/.amc-state/rolled-back-* >/dev/null 2>&1
 check $? "rollback archives the update record"
 
+reset_log
+! STUB_RUNNING=1 STUB_UP_FAIL=1 script update --version 2.0.0 2>/dev/null >/dev/null
+check $? "an update that does not become healthy exits with an error"
+failed_backup=$(cat "$B/.amc-state/previous-backup")
+recorded 1.2.3-test "$failed_backup"
+check $? "a failed update records the version to return to"
+reset_log
+STUB_RUNNING=1 STUB_HEALTH=unhealthy script update --version 2.0.0 >/dev/null
+recorded 1.2.3-test "$failed_backup" && logged "up -d" && ! logged "amc backup"
+check $? "a retry of the failed update keeps the original rollback target"
+reset_log
+STUB_RUNNING=1 script update --version 2.1.0 --confirm >/dev/null
+recorded 2.0.0 "$(cat "$B/.amc-state/previous-backup")" && [ "$(cat "$B"/.amc-state/confirmed-*/previous-version)" = 1.2.3-test ]
+check $? "--confirm archives the resolved record and the update records its own"
+
 # --- restore --------------------------------------------------------------------------------
 backup=$(find "$B/backups" -name '*drill*.db' | head -n 1)
 reset_log
@@ -200,7 +231,7 @@ grep -q "^AMC_HTTPS_OVERLAY=off$" "$B/.env" && grep -q "^AMC_HTTPS_PUBLISH_ADDRE
 check $? "install keeps the HTTPS overlay off and its ports on loopback"
 sed 's/^AMC_HTTPS_OVERLAY=off$/AMC_HTTPS_OVERLAY=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
 reset_log
-STUB_RUNNING=1 script update --version 3.0.0 >/dev/null
+STUB_RUNNING=1 script update --version 3.0.0 --confirm >/dev/null
 logged "compose.yaml -f $B/compose.https.yaml up"
 check $? "AMC_HTTPS_OVERLAY=on adds the overlay after compose.yaml"
 sed 's/^AMC_HTTPS_OVERLAY=on$/AMC_HTTPS_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
@@ -212,12 +243,12 @@ grep -q "^AMC_HOST_OVERLAY=off$" "$B/.env"
 check $? "install keeps the host overlay off"
 sed 's/^AMC_HOST_OVERLAY=off$/AMC_HOST_OVERLAY=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
 reset_log
-STUB_RUNNING=1 script update --version 3.1.0 >/dev/null
+STUB_RUNNING=1 script update --version 3.1.0 --confirm >/dev/null
 logged "compose.yaml -f $B/compose.host.yaml up"
 check $? "AMC_HOST_OVERLAY=on adds the host overlay after compose.yaml"
 sed 's/^AMC_HOST_OVERLAY=on$/AMC_HOST_OVERLAY=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
 reset_log
-STUB_RUNNING=1 script update --version 3.2.0 >/dev/null
+STUB_RUNNING=1 script update --version 3.2.0 --confirm >/dev/null
 logged "compose.yaml up" && ! logged "compose.host.yaml"
 check $? "AMC_HOST_OVERLAY=off leaves the host overlay out again"
 
@@ -235,7 +266,7 @@ printf "%s\n" "$out" | grep -q "^compose files: compose.yaml compose.override.ya
 check $? "a script says which compose files it uses"
 override_backup=$(find "$B/backups" -name '*-override-*.db' | head -n 1)
 reset_log
-STUB_RUNNING=1 script update --version 4.0.0 >/dev/null
+STUB_RUNNING=1 script update --version 4.0.0 --confirm >/dev/null
 every_compose_call "-f $B/compose.override.yaml" && logged "compose.override.yaml up -d"
 check $? "update passes compose.override.yaml to docker compose"
 reset_log
@@ -265,7 +296,7 @@ every_compose_call "-f $B/compose.override.yml" && logged "compose.yaml -f $B/co
 check $? "compose.override.yml is passed too"
 sed 's/^AMC_COMPOSE_OVERRIDE=on$/AMC_COMPOSE_OVERRIDE=off/' "$B/.env" >"$B/.env.off" && mv "$B/.env.off" "$B/.env"
 reset_log
-STUB_RUNNING=1 script update --version 4.2.0 >/dev/null
+STUB_RUNNING=1 script update --version 4.2.0 --confirm >/dev/null
 logged "compose.yaml up" && ! logged "compose.override"
 check $? "AMC_COMPOSE_OVERRIDE=off leaves the override out"
 sed 's/^AMC_COMPOSE_OVERRIDE=off$/AMC_COMPOSE_OVERRIDE=on/' "$B/.env" >"$B/.env.on" && mv "$B/.env.on" "$B/.env"
