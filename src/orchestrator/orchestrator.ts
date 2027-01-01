@@ -26,6 +26,7 @@ import { getSnapshot } from "../store/snapshots.ts";
 import {
   appendEvidence,
   countByKeyPrefix,
+  decisionByKey,
   type Evidence,
   hasDecision,
   latestByKeyPrefix,
@@ -122,7 +123,10 @@ export class ActionError extends Error {}
 
 type ActResult =
   | { ok: true; result: unknown; intentId: string }
-  /** `contested`: another instance acts, or another launch of the item is open; nothing failed. */
+  /**
+   * `contested`: another instance acts, another launch of the item is open, or autonomy ended
+   * since the tick began; nothing failed.
+   */
   | { ok: false; error: string; status: number | null; contested?: true };
 
 type StopBackup = { ok: true; dir: string; skipped: number } | { ok: false; reason: string };
@@ -143,6 +147,9 @@ const RATE_LIMIT_RESUME = "GitHub rate limit";
 const RATE_LIMIT_RESUME_BASE_MS = 60_000;
 const RATE_LIMIT_RESUME_MAX_MS = 60 * 60_000;
 const RATE_LIMITED_RUN = "github-rate-limit-run:";
+
+/** Archon lists an answered gate until its run continues; longer than this needs an operator. */
+const GATE_STILL_LISTED_MS = 5 * 60_000;
 
 /** A launched run must show up in Archon within this time, or the launch is reported as lost. */
 const LAUNCH_LINK_TIMEOUT_MS = 10 * 60_000;
@@ -398,11 +405,13 @@ export class Orchestrator {
     };
     const available = this.availability(op);
     if (!available.ok) return refuse(available.reason, false);
-    if (
-      actor.kind === "orchestrator" &&
-      !acquireLease(this.d.db, this.d.instanceId, this.leaseTtl(), this.now())
-    )
-      return refuse(LEASE_HELD, true);
+    if (actor.kind === "orchestrator") {
+      if (!acquireLease(this.d.db, this.d.instanceId, this.leaseTtl(), this.now()))
+        return refuse(LEASE_HELD, true);
+      // Read now, not at the tick's start: an emergency stop or mode change meanwhile wins.
+      const autonomy = autonomyActive(this.d.db, this.d.config, this.now());
+      if (!autonomy.active) return refuse(autonomy.reason, true);
+    }
     let intentId: string;
     try {
       intentId = beginIntent(this.d.db, kind, target, params, actor, this.now());
@@ -1259,8 +1268,9 @@ export class Orchestrator {
   }
 
   /**
-   * Answers the Draft exit gate with `finish`, once per occurrence. Returns null once it is
-   * answered, else why it was not, for the operator decision.
+   * Answers the Draft exit gate with `finish`, once per occurrence. Returns null while no
+   * operator is needed, else why, for the operator decision: the answer was not sent, or Archon
+   * still lists the gate `GATE_STILL_LISTED_MS` after accepting it.
    */
   private async answerDraftExitGate(
     a: AttentionItem & { occurrence: string },
@@ -1269,7 +1279,11 @@ export class Orchestrator {
   ): Promise<string | null> {
     const key = `gate-finish:${a.runId}:${a.occurrence}`;
     // Archon may still list a gate it has accepted an answer for; it is never answered twice.
-    if (hasDecision(this.d.db, key)) return null;
+    const answered = decisionByKey(this.d.db, key);
+    if (answered) {
+      if (this.now() - Date.parse(answered.at) < GATE_STILL_LISTED_MS) return null;
+      return `Archon accepted "${DRAFT_EXIT_FINISH}" at ${answered.at} and still lists this gate, so the run has not continued. Mission Control never answers a gate twice: check the run in Archon and answer or stop it there; this decision closes once Archon no longer lists the gate`;
+    }
     // Read now, not at the tick's start: an emergency stop engaged meanwhile stops the answer.
     if (!autonomyActive(this.d.db, this.d.config, this.now()).active)
       return "sent only while autonomy is active and the emergency stop is clear; answer it yourself meanwhile";
@@ -1542,6 +1556,12 @@ export class Orchestrator {
     const { autoAdopt, ownerDeadMinutes } = this.d.config.orchestrator.recovery;
     if (!autoAdopt) return;
     for (const item of this.d.queue.items({ states: ["active"] })) {
+      // The backup is written before the abandon, so autonomy is read again for every run.
+      const autonomy = autonomyActive(this.d.db, this.d.config, this.now());
+      if (!autonomy.active) {
+        report.notes.push(`owner-died recovery stopped: ${autonomy.reason}`);
+        return;
+      }
       const run = item.currentRunId ? runs.get(item.currentRunId) : undefined;
       if (run?.status !== "running" || run.owner_observation !== "unreachable") continue;
       const decision = openDecisionByKey(this.d.db, `owner-died:${run.id}`);

@@ -211,6 +211,38 @@ describe("restart of Mission Control, Archon and the host", () => {
     expect(ownerDied(h, run.id)?.status).toBe("open");
   });
 
+  test("with autoAdopt on, an emergency stop engaged during the tick stops the backup and the abandon", async () => {
+    const { config, data, workspaces } = recoveryConfig(true);
+    const h = harness({ config });
+    const { run } = await launched(h);
+    run.working_path = linkedWorktree(workspaces).worktree;
+    run.owner_observation = "unreachable";
+    await h.app.orchestrator.tick();
+    h.advance(16 * 60_000);
+    // The tick reads GitHub after it has checked autonomy and before it recovers owner-died runs.
+    const requests = h.github.requests;
+    const record = requests.push.bind(requests);
+    requests.push = (...r) => {
+      if (!readState(h.app.db).emergencyStop)
+        setEmergencyStop(h.app.db, true, "drill", operator, h.now());
+      return record(...r);
+    };
+    const stopped = await h.app.orchestrator.tick();
+    expect(stopped.autonomy.active).toBe(true);
+    expect(requests.length).toBeGreaterThan(0);
+    expect(stopped.notes).toContain("owner-died recovery stopped: emergency stop: drill");
+    expect(abandonPosts(h)).toEqual([]);
+    expect(existsSync(join(data, "recovery"))).toBe(false);
+    expect(ownerDied(h, run.id)?.evidence.map((e) => e.label)).not.toContain(
+      "automatic recovery skipped",
+    );
+
+    requests.push = record;
+    setEmergencyStop(h.app.db, false, "drill over", operator, h.now());
+    await h.app.orchestrator.tick();
+    expect(abandonPosts(h).map((p) => p.path)).toEqual([`/api/workflows/runs/${run.id}/abandon`]);
+  });
+
   test("with autoAdopt on and the worktree unreadable, nothing is abandoned and the decision says why, once", async () => {
     const { config } = recoveryConfig(true);
     const h = harness({ config });

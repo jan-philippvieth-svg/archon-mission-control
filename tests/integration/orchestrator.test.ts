@@ -307,6 +307,7 @@ describe("single orchestrator", () => {
     const h = harness();
     await h.app.orchestrator.tick();
     createItem(h, "Contested task", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
     const launched = await Promise.all([
       h.app.orchestrator.launchNext(ORCHESTRATOR),
       secondInstance(h).launchNext(ORCHESTRATOR),
@@ -329,6 +330,7 @@ describe("single orchestrator", () => {
     const h = harness();
     await h.app.orchestrator.tick();
     const id = createItem(h, "Contested task", "cb-demo-docs", { taskClass: "light" });
+    enable(h);
     await Promise.allSettled([
       h.app.orchestrator.launchNext(ORCHESTRATOR),
       secondInstance(h).operatorAction({ type: "start", itemId: id }, operator),
@@ -1403,7 +1405,9 @@ describe("capacity strategy", () => {
         { type: "start", itemId: id, overrideStrategy: true },
         operator,
       ),
-    ).rejects.toThrow(/^cannot start now: .*runs on larger runners[^;]*; no paid overage$/);
+    ).rejects.toThrow(
+      /^cannot start now: .*runs on larger runners[^;]*; no paid overage; the hold lifts once none of its CI runs in the last 30 days used larger runners$/,
+    );
     expect(h.archonPosts()).toEqual([]);
   });
 
@@ -1453,6 +1457,17 @@ describe("capacity strategy", () => {
       expect(strategy()).toMatchObject({ verdict: "wait", paid: true });
       await expect(start()).rejects.toThrow(/GitHub Actions usage for demo-org is unknown/);
       expect(h.archonPosts()).toEqual([]);
+    });
+
+    test("a hold on unknown usage names the cause and what lifts it", async () => {
+      const { h, strategy } = enforced(null);
+      await h.app.orchestrator.tick();
+      const [reason] = strategy()?.reasons ?? [];
+      expect(reason).toContain("GitHub's billing usage report is unavailable (");
+      expect(reason).toContain(
+        "the hold lifts once Mission Control reads it, every 15 min (ci.refreshMinutes), which needs a GitHub read token allowed to read demo-org's billing usage",
+      );
+      expect(reason).toEndWith("; no paid overage");
     });
 
     /** 66 used + 15 reserved for the harness's running work + 15 needed fits 100, not 80. */
