@@ -228,6 +228,11 @@ describe("Draft guard provenance", () => {
     expect(verdict("fix/by-hand")).toBe("manual");
   });
 
+  test("a branch that only ends a run's worktree path is not that run's branch", () => {
+    expect(verdict("catalog")).toBe("manual");
+    expect(verdict("12-retry")).toBe("manual");
+  });
+
   test("hints without Mission Control provenance are ambiguous", () => {
     expect(verdict("archon/task-unknown")).toBe("ambiguous");
     expect(verdict("build/12-retry")).toBe("ambiguous");
