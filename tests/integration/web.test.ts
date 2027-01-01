@@ -9,7 +9,7 @@ import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { createServer } from "../../src/web/server.ts";
 import { Browser, flash } from "../fixtures/browser.ts";
-import { harness, simulatedSample } from "../fixtures/harness.ts";
+import { harness, SYNTHETIC_PROJECTS, simulatedSample } from "../fixtures/harness.ts";
 
 const TOKENS = {
   operator: "synthetic-operator-login",
@@ -316,6 +316,54 @@ describe("read-only instance", () => {
       `next read <time datetime="${nextRead}">${nextRead.replace("T", " ").slice(0, 19)} UTC</time>`,
     );
     expect(rowOf(page, "demo-org/demo-api")).toContain(">ok<");
+  });
+
+  test("the Draft guard card has no row for a repository removed from the configuration", async () => {
+    const config = { access: { readOnly: true }, actions: { enforceDraft: true } };
+    const before = harness({ config });
+    await before.app.guard?.runOnce();
+    const kept = SYNTHETIC_PROJECTS.filter((p) => p.repo !== "demo-org/demo-docs");
+    const h = harness({ config: { ...config, projects: kept }, restartOf: before });
+    h.advance(60_000);
+    await h.app.guard?.runOnce();
+    const ops = new Browser(createServer(h.app, { remoteAddress: () => "127.0.0.1" }));
+    const page = await (await ops.get("/operator")).text();
+    expect(page).toContain("</span> demo-org/demo-api: ");
+    expect(page).not.toContain("demo-org/demo-docs");
+  });
+
+  test("the Draft guard card shows a realm-limited operator only their repositories", async () => {
+    const bizOps = "synthetic-business-operator-login";
+    const { h, web } = setup({
+      auth: {
+        mode: "token",
+        users: [
+          ...tokenAuth.auth.users,
+          {
+            name: "biz-ops",
+            role: "operator",
+            tokenSha256: sha256Hex(bizOps),
+            realms: ["business"],
+          },
+        ],
+      },
+      access: { readOnly: true },
+      actions: { enforceDraft: true },
+    });
+    h.github.failures.push({ path: /demo-api\/pulls$/, status: 503 });
+    await h.app.guard?.runOnce();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    expect(await (await ops.get("/operator")).text()).toContain("Last error: demo-org/demo-api: ");
+
+    const biz = new Browser(web);
+    await biz.login(bizOps);
+    const page = await (await biz.get("/operator")).text();
+    expect(page).toContain("</span> demo-org/demo-web: ");
+    expect(page).toContain(">ok<");
+    expect(page).toContain("Last error: withheld");
+    for (const leak of ["demo-org/demo-api", "demo-org/demo-docs", "503"])
+      expect(page, leak).not.toContain(leak);
   });
 
   test("every page says why nothing is written, and the operator view offers no activation", async () => {

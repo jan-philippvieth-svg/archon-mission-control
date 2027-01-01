@@ -328,15 +328,24 @@ export class ReadModel {
 
   /**
    * The Draft guard's status and state row, and a row per configured repository the user may
-   * see; observations and backoffs only for those repositories.
+   * see; observations and backoffs only for those repositories. The run-level last error spans
+   * every repository, so a user who cannot see every project sees only that it was withheld.
    */
   draftGuard(): { status: GuardStatus; state: GuardState; repos: RepoGuardRow[] } {
     const state = readGuardState(this.app.db);
-    const visible = new Set(this.projects().flatMap((p) => (p.repo ? [p.repo] : [])));
+    const visible = new Set(
+      this.app.config.projects.flatMap((p) =>
+        p.repo && this.canSee(p.codebaseId) ? [p.repo] : [],
+      ),
+    );
     const only = <T>(byRepo: Record<string, T>) =>
       Object.fromEntries(Object.entries(byRepo).filter(([repo]) => visible.has(repo)));
     const scoped = {
       ...state,
+      lastError:
+        state.lastError && this.app.config.projects.some((p) => !this.canSee(p.codebaseId))
+          ? "withheld: it can name repositories in realms you cannot see"
+          : state.lastError,
       lastObserved: only(state.lastObserved),
       repoBackoff: only(state.repoBackoff),
     };
