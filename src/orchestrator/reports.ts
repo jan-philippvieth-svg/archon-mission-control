@@ -102,6 +102,13 @@ export function listReports(db: Db, limit = 100): CompletionReport[] {
     .map((r) => JSON.parse(r.data) as CompletionReport);
 }
 
+export function itemReports(db: Db, itemId: string): CompletionReport[] {
+  return db
+    .query<{ data: string }, [string]>("SELECT data FROM reports WHERE item_id = ? ORDER BY at")
+    .all(itemId)
+    .map((r) => JSON.parse(r.data) as CompletionReport);
+}
+
 export function getReport(db: Db, id: string): CompletionReport | null {
   const r = db.query<{ data: string }, [string]>("SELECT data FROM reports WHERE id = ?").get(id);
   return r ? (JSON.parse(r.data) as CompletionReport) : null;

@@ -174,7 +174,8 @@ function ItemRow(props: {
             )}
           </h3>
           <p class="muted">
-            {item.id} · {e.project?.name ?? item.projectId} · {item.taskClass}
+            <a href={`/items/${encodeURIComponent(item.id)}`}>{item.id}</a> ·{" "}
+            {e.project?.name ?? item.projectId} · {item.taskClass}
             {item.pinned && " · pinned"}
             {item.paused && " · paused"}
             {item.deferredUntil && ` · deferred until ${item.deferredUntil.slice(0, 16)}`}
@@ -327,7 +328,10 @@ function ActiveItems(props: { ctx: PageContext; view: QueueView; operator: boole
     <ul class="list">
       {view.active.map((e) => (
         <li>
-          <strong>{e.item.title}</strong> <Pill text={e.item.state.replaceAll("_", " ")} />{" "}
+          <a href={`/items/${encodeURIComponent(e.item.id)}`}>
+            <strong>{e.item.title}</strong>
+          </a>{" "}
+          <Pill text={e.item.state.replaceAll("_", " ")} />{" "}
           {e.item.phase && <Pill text={e.item.phase.replaceAll("_", " ")} tone="muted" />}{" "}
           {e.item.currentRunId && (
             <a href={`/runs/${encodeURIComponent(e.item.currentRunId)}`}>
@@ -467,7 +471,12 @@ export function QueuePage(props: { ctx: PageContext; issuesAllowed: boolean }) {
           <ol class="feed">
             {history.map((h) => (
               <li>
-                <When at={h.at} /> {h.command} {h.item_id ?? h.project_id}{" "}
+                <When at={h.at} /> {h.command}{" "}
+                {h.item_id ? (
+                  <a href={`/items/${encodeURIComponent(h.item_id)}`}>{h.item_id}</a>
+                ) : (
+                  h.project_id
+                )}{" "}
                 {h.item_title && `"${h.item_title}" `}
                 <span class="muted">
                   by {h.actor} ({h.actor_kind})

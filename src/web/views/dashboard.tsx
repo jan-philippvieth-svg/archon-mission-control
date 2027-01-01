@@ -938,7 +938,9 @@ export function ReportPage(props: { ctx: PageContext; report: CompletionReport }
               <Pill text={r.outcome} />
             </dd>
             <dt>Work item</dt>
-            <dd>{r.itemId}</dd>
+            <dd>
+              <a href={`/items/${encodeURIComponent(r.itemId)}`}>{r.itemId}</a>
+            </dd>
             <dt>Project</dt>
             <dd>{r.projectId}</dd>
             <dt>Run</dt>

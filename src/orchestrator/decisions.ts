@@ -232,6 +232,7 @@ export function listDecisions(
     status?: Decision["status"];
     kind?: Decision["kind"];
     itemId?: string;
+    runId?: string;
     limit?: number;
   } = {},
 ): Decision[] {
@@ -249,10 +250,14 @@ export function listDecisions(
     where.push("item_id = ?");
     args.push(filter.itemId);
   }
+  if (filter.runId) {
+    where.push("run_id = ?");
+    args.push(filter.runId);
+  }
   args.push(filter.limit ?? 200);
   return db
     .query<Row, (string | number)[]>(
-      `SELECT * FROM decisions ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC LIMIT ?`,
+      `SELECT * FROM decisions ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY at DESC, rowid DESC LIMIT ?`,
     )
     .all(...args)
     .map(toDecision);

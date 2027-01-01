@@ -609,6 +609,12 @@ export function DecisionsPage(props: { ctx: PageContext }) {
                 <p>{d.why}</p>
                 <p class="muted">
                   raised <When at={d.at} />
+                  {d.itemId && (
+                    <>
+                      {" · "}
+                      <a href={`/items/${encodeURIComponent(d.itemId)}`}>item {d.itemId}</a>
+                    </>
+                  )}
                   {d.runId && (
                     <>
                       {" · "}
@@ -653,6 +659,11 @@ export function DecisionsPage(props: { ctx: PageContext }) {
                 <p>{d.why}</p>
                 <p class="muted">
                   <When at={d.at} />{" "}
+                  {d.itemId && (
+                    <>
+                      <a href={`/items/${encodeURIComponent(d.itemId)}`}>item {d.itemId}</a>{" "}
+                    </>
+                  )}
                   {d.evidence.map((e) => (
                     <>
                       <Ext href={e.url}>{`[${e.label}]`}</Ext>
