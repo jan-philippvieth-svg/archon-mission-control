@@ -716,6 +716,24 @@ describe("capacity & strategy", () => {
     );
   });
 
+  test("an item held only until included usage is configured stays startable by an operator", async () => {
+    const { h, web } = setup({ ...tokenAuth, quota: { holdUntilConfigured: true } });
+    const itemId = h.app.queue.apply(
+      { type: "create", projectId: "cb-demo-docs", title: "Unmetered task", taskClass: "light" },
+      operatorActor,
+    ) as string;
+    h.app.sampleHealth();
+    await h.app.orchestrator.tick();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const page = await (await ops.get("/queue")).text();
+    expect(page).toContain("included usage not configured (no paid overage)");
+    const row = page.slice(page.indexOf(`id="${itemId}"`));
+    expect(row.slice(0, row.indexOf("Start now") + 9)).toContain('<button type="submit">Start now');
+    const start = { type: "start", itemId, csrf: await ops.csrf("/queue") };
+    expect(flash(await ops.post("/actions/orchestrator", start), "ok")).toBe(`launched ${itemId}`);
+  });
+
   test("without quota windows the panel says the mode holds no AI work", async () => {
     const { web } = setup(tokenAuth);
     const ops = new Browser(web);
