@@ -38,8 +38,9 @@ started_at, completed_at, last_activity_at, working_path, current_step_name, tot
 owner_observation`. Parsing is lenient, so fields added by newer releases do not break it.
 
 Owner-died detection uses Archon's own `owner_observation = "unreachable"`. Pull requests are
-"governed" when their head branch starts with `github.governedBranchPrefix` (default `archon/`,
-Archon's branch naming).
+"governed" when Mission Control's database ties their head branch to a run it launched; one such
+tie is a run's `working_path`, because Archon names a run's worktree after its branch
+([architecture D18](architecture.md)).
 
 ## Runtime and platforms
 

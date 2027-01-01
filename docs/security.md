@@ -54,7 +54,11 @@ dispatch, re-runs or run cancellation ([github-auth](github-auth.md)).
 
 **Never:** merge, mark a PR ready, publish, deploy, answer a gate, bypass a check, or restart or
 reconfigure a host. Draft rules keep governed PRs as Drafts and rewrite closing keywords to
-"Refs" when enabled.
+"Refs" when enabled. A PR is governed only with provenance evidence in Mission Control's database
+(a launched work item records its branch, or a launched run's worktree is named after it); a PR
+with only hints such as a branch prefix gets a decision, and a PR without evidence is never
+written to. The Draft guard writes only through the allowlist, and nothing under the emergency
+stop or `access.readOnly` ([architecture D18](architecture.md)).
 
 **Credentials** come only from environment variables or files (`*_FILE`). They are registered at
 start and redacted from every log line and audit entry, together with common token patterns.
