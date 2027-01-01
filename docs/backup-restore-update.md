@@ -17,7 +17,8 @@ none deletes data without an explicit flag.
 
 It runs `amc backup --stdout` inside the running container (or a one-off container when the
 service is stopped), which takes a consistent copy with SQLite's `VACUUM INTO` while Mission
-Control keeps running. Copy `backups/` off the host, and keep `mission-control.config.json` and
+Control keeps running. `backups/` is mode 0700 and its files 0600: the database holds
+`ai_signing_key`, which signs AI OAuth codes and tokens. Copy `backups/` off the host, and keep `mission-control.config.json` and
 `.env` too (`.env` in a secret store, not next to the backups).
 
 Without Compose: `bun run src/cli.ts backup --out /srv/backups/mission-control.db`.
@@ -67,6 +68,147 @@ nothing written by the newer version stays behind (migrations only run forward).
 database is kept under `pre-restore/`. Without `--yes` it says what it would do and exits with an
 error; `--dry-run` previews without one. If the restore fails, `AMC_VERSION` is set back, the
 service stays stopped and the update record is kept, so the rollback can be retried.
+
+## Updating an installation built from a source checkout
+
+This runbook updates an installation that was cloned to `/opt/archon-mission-control`, installed
+with `deploy/install.sh --build` at commit `94cde01` and runs read-only, published on loopback,
+with token sign-in, to 0.2.0. Such a checkout has no `VERSION` file, so `.env` says
+`AMC_VERSION=local` and the running image is `archon-mission-control:local`; the update builds
+`archon-mission-control:0.2.0` beside it and keeps `:local` for the rollback. Run every step as
+the user that owns the directory. Rehearse first (below).
+
+### What the update changes
+
+**Database.** Two migrations run at the first start, in one transaction each, and take the schema
+from version 4 to 6. Both only add a table; no existing table or row changes:
+
+| Migration | Table               | Holds                                                                                             |
+| --------- | ------------------- | ------------------------------------------------------------------------------------------------- |
+| 5         | `draft_guard_state` | one row: the Draft guard's lease, last run and success, failures, and what its last read observed |
+| 6         | `legacy_imports`    | one row per file `amc import-legacy` read; empty until that command runs                          |
+
+The rollback restores the pre-update snapshot (schema 4), so it does not depend on undoing them.
+
+**Configuration.** Every key below is new since `94cde01`. An existing configuration without them
+parses unchanged; each default is off, or only holds or reports and never writes:
+
+| Key                                                                           | Default                                                | Effect on a read-only installation                                                                                                                                            |
+| ----------------------------------------------------------------------------- | ------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `actions.draftGuard.intervalSeconds`, `staleAfterMinutes`                     | 60, 10                                                 | none: the guard is `off` while `actions.enforceDraft` and `rewriteClosingKeywords` are off, and `inactive: read-only` under `readOnly`                                        |
+| `actions.statusReports`, `projects[].statusIssue`                             | `false`, unset                                         | none: no completion report is commented                                                                                                                                       |
+| `github.governedBranchPrefix`                                                 | `"archon/"` (now also a list)                          | unchanged: an existing string means the same single prefix                                                                                                                    |
+| `github.apiReserve`                                                           | 500                                                    | holds launches while few GitHub requests remain; read-only launches nothing                                                                                                   |
+| `orchestrator.competingWorkflows`, `mergeWorkflows`, `competingLookbackHours` | `["archon-build-queue"]`, `["archon-merge-queue"]`, 24 | a run of a competing workflow in a configured project holds that project's starts and raises a decision; a run of a merge workflow raises a decision only; nothing is written |
+| `orchestrator.holdForeignLaunches`                                            | `true`                                                 | acts only while autonomy is active                                                                                                                                            |
+| `orchestrator.recovery.autoAdopt`, `ownerDeadMinutes`                         | `false`, 15                                            | none: owner-died runs are only reported, as before                                                                                                                            |
+| `projects[].mandate`                                                          | unset                                                  | none: no keyword is checked                                                                                                                                                   |
+| `health.cgroupPath`                                                           | unset                                                  | none: health reads Mission Control's own cgroup, as before                                                                                                                    |
+| `quota.holdUntilConfigured`                                                   | `true`                                                 | holds autonomous launches while included usage is not configured; autonomy is disabled                                                                                        |
+| `.env` `AMC_HOST_OVERLAY`, `AMC_ARCHON_WORKSPACES`                            | absent (= `off`), empty                                | none: Compose runs without `compose.host.yaml`                                                                                                                                |
+
+The dispatcher has no key of its own: it is the orchestrator's tick, which launches only while
+autonomy is active, and autonomy cannot be enabled while `access.readOnly` is `true`. The new
+commands `amc import-legacy` and `amc sessions` run only when an operator calls them.
+
+**The update activates nothing.** `access.readOnly` stays `true`, the autonomy mode stays
+disabled, no write token is added and no overlay is switched on. The one new refusal at start: a
+project whose `workflow` is listed in `orchestrator.competingWorkflows` or `mergeWorkflows` is a
+configuration error, so check that first (below).
+
+### Update
+
+```sh
+cd /opt/archon-mission-control
+git status --short                 # expect nothing (.env, config, backups, .amc-state are ignored)
+git rev-parse HEAD                 # expect 94cde01c2b2cc5c09a8dac1c0a136e821f598951
+grep '^AMC_VERSION=' .env          # expect AMC_VERSION=local
+docker image inspect archon-mission-control:local --format '{{.Id}}'   # the rollback image exists
+grep -E '"workflow": *"archon-(build|merge)-queue"' mission-control.config.json   # expect nothing
+deploy/backup.sh --label pre-update-manual
+git fetch origin
+git checkout --detach <NEW_COMMIT>
+deploy/update.sh --build --version 0.2.0 --dry-run
+deploy/update.sh --build --version 0.2.0
+chmod 600 backups/*                # backups written before 0.2.0 kept the umask's mode
+docker compose exec mission-control amc validate
+curl -fsS http://127.0.0.1:4310/healthz
+```
+
+`update.sh` takes its own `pre-update-local` backup and records `local` and that backup in
+`.amc-state/` for the rollback. Then check: the banner still says the instance is read-only;
+Operator shows the Draft guard `off` or `inactive: read-only`; Health names the Mission Control
+container as whose figures it shows; every configured project is listed; `amc validate` does not fail.
+
+### Repeat the AI read-tool acceptance test
+
+Connections, their tokens and OAuth clients are in the database and survive the update. Repeat
+the test with the same client and connection as before the update:
+
+1. `docker compose exec mission-control amc connection list` shows the connection `active`, and
+   `docker compose exec mission-control amc connection test <ID> --as <operator>` passes.
+2. The client's `tools/list` shows the same 13 tools, each `readOnlyHint: true`: `list_projects`,
+   `get_project_status`, `list_active_runs`, `get_run_progress`, `get_backlog`,
+   `get_pending_decisions`, `get_recent_reports`, `get_host_health`, `get_resource_usage`,
+   `get_ci_status`, `get_capacity`, `get_autonomy_status`, `get_pr_hygiene`.
+3. Call each tool once. Every answer has `apiVersion: "1"`, `tool`, `generatedAt` and `data`, and
+   validates against [the schema](ai-read-api-v1.schema.json) of this version.
+4. `get_host_health` is the only tool whose output has new fields. Each sample now also carries:
+
+   | Field                      | Value without the host overlay                                                                  |
+   | -------------------------- | ----------------------------------------------------------------------------------------------- |
+   | `cpu.coresScope`           | `mission-control` (the container's CPU limit), or `host` without a limit                        |
+   | `memory.scope`             | `mission-control` (the container's memory limit), or `host`                                     |
+   | `pids.scope`               | `mission-control`                                                                               |
+   | `pids.maxScope`            | `mission-control` (`pids_limit`), or `host` when the kernel's limit applies                     |
+   | `hostPids.current`, `.max` | the host's thread count and the lower of `pid_max` and `threads-max`, or `null` when unreadable |
+   | `processes.scope`          | `mission-control`                                                                               |
+
+   Scope values are `host`, `archon-cgroup` or `mission-control`; `archon-cgroup` appears only
+   once `health.cgroupPath` names Archon's cgroup. A sample stored before the update has no
+   scopes, so wait one `health.intervalSeconds` (15 s by default) for a fresh one.
+5. The other twelve tools answer with the same fields as before. Their values may include what
+   0.2.0 adds, such as a decision "… launches work in … outside Mission Control" or "Merges happen
+   in … outside Mission Control" in `get_pending_decisions`, and new reasons that hold launches in
+   `get_autonomy_status` and `get_capacity`.
+6. The audit log has one `ai.tool.<name>` entry per call, and nothing else by the connection.
+
+### Rollback
+
+```sh
+cd /opt/archon-mission-control
+git checkout --detach 94cde01c2b2cc5c09a8dac1c0a136e821f598951
+deploy/rollback.sh --dry-run
+deploy/rollback.sh --yes           # AMC_VERSION -> local, database from the pre-update snapshot
+docker compose up -d --wait mission-control    # applies the 94cde01 compose.yaml
+docker compose exec mission-control amc validate
+```
+
+The rollback restores the pre-update snapshot: decisions, queue edits, sessions, AI connections
+and guard state written since the update are replaced, and the replaced files stay under
+`pre-restore/` in the volume. 94cde01 has no foreign-item detection, so check Archon's runs list
+for runs launched after the update.
+
+### Rehearsal
+
+Verify the update and the rollback on a copy before touching production:
+
+```sh
+deploy/backup.sh --label pre-rehearsal             # in /opt/archon-mission-control
+cp -a /opt/archon-mission-control /opt/amc-rehearsal
+cd /opt/amc-rehearsal
+printf 'COMPOSE_PROJECT_NAME=amc-rehearsal\n' >> .env   # separate containers and volume
+sed -i 's/^AMC_PUBLISH_PORT=.*/AMC_PUBLISH_PORT=4311/' .env
+grep -q '^AMC_PUBLISH_PORT=' .env || printf 'AMC_PUBLISH_PORT=4311\n' >> .env
+deploy/restore.sh backups/<the pre-rehearsal file>.db --yes
+```
+
+`COMPOSE_PROJECT_NAME` takes precedence over `name:` in `compose.yaml`. Then run the update and
+the rollback above in `/opt/amc-rehearsal` (its `/healthz` is on port 4311). Before the update,
+after it and after the rollback, compare `/healthz`, `amc validate` and the item counts on the
+Backlog page. Keep `readOnly: true` in the copy: it reads the live Archon and GitHub, which is
+harmless, though it spends GitHub requests of the same token. Remove it with
+`docker compose down -v` in the copy, then delete the directory.
 
 ## Uninstall
 
