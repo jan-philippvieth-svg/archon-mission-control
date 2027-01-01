@@ -245,8 +245,9 @@ bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
 - [ ] Egress limited to Archon and GitHub (firewall or `internal` network).
 - [ ] The container runs as it ships: non-root, read-only root filesystem, all capabilities
       dropped, `no-new-privileges`, PID, memory and CPU limits, no Docker socket, not privileged.
-- [ ] To see Archon's processes, share Archon's PID namespace and mount its cgroup read-only
-      ([deploy-linux](deploy-linux.md#seeing-archons-processes)) — never the Docker socket.
+- [ ] To monitor Archon and the host, turn on the read-only overlay (`AMC_HOST_OVERLAY=on`)
+      and set `health.cgroupPath` ([deploy-linux](deploy-linux.md#monitoring-archon-and-the-host))
+      — never the Docker socket, and never a shared PID namespace.
 - [ ] Backups run, leave the host, and a restore drill has passed.
 - [ ] Audit export feeds your log retention.
 - [ ] `ai.http.exposure` stays `loopback` unless remote AI access was approved

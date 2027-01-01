@@ -41,6 +41,13 @@ export const SCOPE_LABELS: Record<SampleScope, string> = {
   "mission-control": "Mission Control container",
 };
 
+/** Names whose `pids.max` a sample's task limit is, as the dashboard and Health page show it. */
+export function pidLimitLabel(tasks: HostSample["tasks"]): string {
+  return tasks.maxScope === "host"
+    ? "host kernel pid_max"
+    : `${SCOPE_LABELS[tasks.maxScope]} pids.max`;
+}
+
 export interface DiskSample {
   path: string;
   freeMiB: number;
@@ -50,7 +57,14 @@ export interface DiskSample {
 export interface HostSample {
   at: string;
   /** cgroup `pids.current` counts tasks (threads), so it exceeds the process count. */
-  tasks: { current: number | null; max: number | null; source: string; scope: SampleScope };
+  /** `maxScope` is `host` when the cgroup sets no limit of its own and the kernel's `pid_max` applies. */
+  tasks: {
+    current: number | null;
+    max: number | null;
+    source: string;
+    scope: SampleScope;
+    maxScope: SampleScope;
+  };
   /** Kernel-wide threads against the kernel's limit, whatever cgroup is monitored. */
   hostTasks: { current: number | null; max: number | null; source: string };
   processes: {
@@ -240,11 +254,13 @@ export function readHostSample(opts: ReaderOptions): HostSample {
   if (pidsCurrent === null) errors.push(`cgroup pids.current unreadable in ${cgroupDir}`);
   let tasksMax = pidsMax === null ? null : parseLimit(pidsMax);
   let tasksSource = cgroup.source;
+  let tasksMaxScope = cgroup.scope;
   if (tasksMax === null) {
     const kernelMax = readText(join(opts.procRoot, "sys/kernel/pid_max"));
     if (kernelMax !== null) {
       tasksMax = parseLimit(kernelMax);
       tasksSource += " (limit from kernel pid_max)";
+      tasksMaxScope = "host";
     }
   }
 
@@ -348,6 +364,7 @@ export function readHostSample(opts: ReaderOptions): HostSample {
       max: tasksMax,
       source: tasksSource,
       scope: cgroup.scope,
+      maxScope: tasksMaxScope,
     },
     hostTasks: readHostTasks(opts.procRoot),
     processes: {

@@ -8,7 +8,7 @@ import { readings } from "../../src/scheduler/capacity.ts";
 import { audit, ORCHESTRATOR, recentAudit } from "../../src/store/audit.ts";
 import { sha256Hex } from "../../src/web/auth.ts";
 import { createServer } from "../../src/web/server.ts";
-import { harness } from "../fixtures/harness.ts";
+import { harness, simulatedSample } from "../fixtures/harness.ts";
 
 const TOKENS = {
   operator: "synthetic-operator-login",
@@ -140,6 +140,39 @@ describe("views", () => {
     const later = await (await b.get("/")).text();
     expect(later).toContain("Stale — Archon /api/dashboard/runs");
     expect(later).toContain("last good data");
+  });
+
+  test("the dashboard and Health page say whose host figures each one is", async () => {
+    const archon = harness();
+    archon.app.sampleHealth();
+    const archonWeb = new Browser(createServer(archon.app, { remoteAddress: () => "127.0.0.1" }));
+    for (const path of ["/", "/health"]) {
+      const html = await (await archonWeb.get(path)).text();
+      expect(html, path).toContain("Archon cgroup pids.current");
+      expect(html, path).toContain("Archon cgroup pids.max");
+      expect(html, path).toContain("zombies (host)");
+    }
+    const unlimited = harness({
+      sample: (at) =>
+        simulatedSample(at, {
+          tasks: {
+            current: 300,
+            max: 4_194_304,
+            source: "simulated (limit from kernel pid_max)",
+            scope: "archon-cgroup",
+            maxScope: "host",
+          },
+        }),
+    });
+    unlimited.app.sampleHealth();
+    const unlimitedWeb = new Browser(
+      createServer(unlimited.app, { remoteAddress: () => "127.0.0.1" }),
+    );
+    for (const path of ["/", "/health"]) {
+      const html = await (await unlimitedWeb.get(path)).text();
+      expect(html, path).toContain("host kernel pid_max");
+      expect(html, path).not.toContain("Archon cgroup pids.max");
+    }
   });
 
   test("assistant reads do not push other entries out of the activity and CI feeds", async () => {

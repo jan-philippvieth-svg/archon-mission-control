@@ -1,6 +1,7 @@
 import type { ArchonRun, RunDetail } from "../../archon/types.ts";
 import { ledgerTarget } from "../../ci/ledger.ts";
 import { classifyProvenance, governedPrefixes, readProvenance } from "../../github/draft-guard.ts";
+import { pidLimitLabel, SCOPE_LABELS } from "../../health/reader.ts";
 import { billedCost } from "../../metrics/metrics.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import type { CompletionReport } from "../../orchestrator/reports.ts";
@@ -71,7 +72,9 @@ function HealthSummary(props: { model: ReadModel }) {
     <>
       <dl class="stats">
         <div>
-          <dt>tasks (cgroup pids.current)</dt>
+          <dt>
+            tasks ({SCOPE_LABELS[t.scope]} pids.current) / limit ({pidLimitLabel(t)})
+          </dt>
           <dd>
             <Num v={t.current} /> / <Num v={t.max} />
           </dd>
@@ -83,7 +86,7 @@ function HealthSummary(props: { model: ReadModel }) {
           </dd>
         </div>
         <div>
-          <dt>zombies</dt>
+          <dt>zombies ({SCOPE_LABELS[h.sample.processes.scope]})</dt>
           <dd>{h.sample.processes.zombies}</dd>
         </div>
         <div>

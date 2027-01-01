@@ -132,7 +132,13 @@ describe("measured capacity", () => {
   test("PID headroom below the threshold refuses every start", () => {
     const low = assess(
       simulatedSample(NOW, {
-        tasks: { current: 8000, max: 8192, source: "simulated", scope: "archon-cgroup" },
+        tasks: {
+          current: 8000,
+          max: 8192,
+          source: "simulated",
+          scope: "archon-cgroup",
+          maxScope: "archon-cgroup",
+        },
       }),
       [],
       config.health,
@@ -585,7 +591,13 @@ describe("quota strategy", () => {
     const ample = ctx("maximize-included-usage", [win({ usedPercent: 0 })]);
     const crowded = assess(
       simulatedSample(NOW, {
-        tasks: { current: 8000, max: 8192, source: "simulated", scope: "archon-cgroup" },
+        tasks: {
+          current: 8000,
+          max: 8192,
+          source: "simulated",
+          scope: "archon-cgroup",
+          maxScope: "archon-cgroup",
+        },
       }),
       [],
       config.health,

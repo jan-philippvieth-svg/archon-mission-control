@@ -22,8 +22,17 @@ export interface SyntheticHost {
   cpuMax?: string;
   cores?: number;
   load1?: number;
-  /** Cgroups below the root, by path relative to it, with their PID counters. */
-  cgroups?: Record<string, { pidsCurrent: number; pidsMax: number | "max" }>;
+  /** Cgroups below the root, by path relative to it, with their PID counters and optional memory and CPU quota. */
+  cgroups?: Record<
+    string,
+    {
+      pidsCurrent: number;
+      pidsMax: number | "max";
+      memoryCurrentMiB?: number;
+      memoryMaxMiB?: number;
+      cpuMax?: string;
+    }
+  >;
   /** This process's PID in each namespace from the /proc's own down; more than one means a host /proc. */
   nsPids?: number[];
 }
@@ -74,6 +83,11 @@ export function buildHost(host: SyntheticHost): { procRoot: string; cgroupRoot: 
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, "pids.current"), `${c.pidsCurrent}\n`);
     writeFileSync(join(dir, "pids.max"), `${c.pidsMax}\n`);
+    if (c.memoryCurrentMiB !== undefined)
+      writeFileSync(join(dir, "memory.current"), `${c.memoryCurrentMiB * 1048576}\n`);
+    if (c.memoryMaxMiB !== undefined)
+      writeFileSync(join(dir, "memory.max"), `${c.memoryMaxMiB * 1048576}\n`);
+    if (c.cpuMax !== undefined) writeFileSync(join(dir, "cpu.max"), `${c.cpuMax}\n`);
   }
   writeFileSync(
     join(procRoot, "self/status"),

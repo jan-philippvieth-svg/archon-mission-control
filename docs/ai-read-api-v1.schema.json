@@ -2285,6 +2285,14 @@
                               "archon-cgroup",
                               "mission-control"
                             ]
+                          },
+                          "maxScope": {
+                            "type": "string",
+                            "enum": [
+                              "host",
+                              "archon-cgroup",
+                              "mission-control"
+                            ]
                           }
                         },
                         "required": [
@@ -2292,7 +2300,8 @@
                           "max",
                           "headroom",
                           "requiredHeadroom",
-                          "scope"
+                          "scope",
+                          "maxScope"
                         ],
                         "additionalProperties": false
                       },
