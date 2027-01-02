@@ -27,7 +27,12 @@ const STATE_TONE: Record<ConnectionState, string> = {
 function Exposure(props: { ctx: PageContext }) {
   const config = props.ctx.model.app.config;
   const base = issuer(config);
-  const { exposure, allowedOrigins } = config.ai.http;
+  const { exposure, allowedOrigins, internalHosts } = config.ai.http;
+  const reach: Record<typeof exposure, string> = {
+    loopback: "answers loopback hosts only",
+    internal: `also answers ${internalHosts.join(", ")} at /mcp and /api/read/v1, token connections only`,
+    external: `also answers ${base ?? "(no publicUrl)"}`,
+  };
   return (
     <div class="scroll">
       <table>
@@ -36,15 +41,17 @@ function Exposure(props: { ctx: PageContext }) {
             <th scope="row">Exposure (ai.http.exposure)</th>
             <td>
               <Pill text={exposure} tone={exposure === "loopback" ? "running" : "paused"} />{" "}
-              {exposure === "loopback"
-                ? "answers loopback hosts only"
-                : `also answers ${base ?? "(no publicUrl)"}`}
+              {reach[exposure]}
             </td>
           </tr>
           <tr>
             <th scope="row">MCP endpoint</th>
             <td>
-              <code>{base ? resourceUrl(base) : `http://127.0.0.1:${config.server.port}/mcp`}</code>
+              <code>
+                {base && exposure !== "internal"
+                  ? resourceUrl(base)
+                  : `http://127.0.0.1:${config.server.port}/mcp`}
+              </code>
               , stdio: <code>amc mcp</code>
             </td>
           </tr>
