@@ -76,6 +76,9 @@ re-sent blindly.
    back to its image and stops before the backup. Database migrations run automatically at start
    inside a transaction.
 4. Verify with `docker compose exec mission-control amc validate` and the Overview.
+5. Keep the record in `.amc-state/` after acceptance: it is what a rollback returns to. The
+   **next** update, whenever it comes, needs `--confirm` (below) to keep this healthy version as
+   its rollback target.
 
 Running `update.sh --version <running>` again, without `--build`, does nothing when that version
 is healthy; when it is not, for example after a failed update, it starts it again and keeps the
@@ -85,9 +88,23 @@ returns to.
 The record in `.amc-state/` stays until it is resolved, so a later update never overwrites the
 version and snapshot a rollback returns to. It is resolved by `rollback.sh`, or by confirming the
 running version once it is healthy: `update.sh --version <next> --confirm` moves the record to
-`.amc-state/confirmed-<time>/` and then records its own. Without `--confirm`, an update to another
-version while a record exists is refused and names both ways; `--confirm` is refused while the
-running version is not healthy.
+`.amc-state/confirmed-<time>/` and then records its own, with the confirmed version as the new
+rollback target. Without `--confirm`, an update to another version while a record exists stops
+before it changes anything with "the update from <old> to <running> is not resolved", naming
+`rollback.sh --yes` and `--confirm`. `--confirm` is refused while the running version is not
+healthy ("<running> is not healthy, so it cannot be confirmed"); then roll back. With `--dry-run`,
+`--confirm` checks the same and moves nothing.
+
+### Patch update within a release
+
+A patch of the running release, built from a source checkout, needs a tag of its own, for
+example `--version 0.2.0-<shortsha>` with the commit's short SHA: `update.sh` refuses `--build`
+onto the running version's tag. After an accepted update it also needs `--confirm`:
+
+```sh
+./deploy/update.sh --version 0.2.0-<shortsha> --build --dry-run --confirm
+./deploy/update.sh --version 0.2.0-<shortsha> --build --confirm
+```
 
 ## Rollback
 

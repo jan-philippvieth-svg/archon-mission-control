@@ -330,6 +330,13 @@ that explains it.
       request Draft on GitHub itself. A refused mutation shows as `github.restore-draft`
       `failed` and "Could not restore Draft on …" with GitHub's error
       ([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)).
+- [ ] **Confirm before the next update.** `update.sh` keeps its record of the last update in
+      `.amc-state/` until `rollback.sh` or `--confirm` resolves it. Once an update is healthy and
+      accepted, the next update, a patch update of the same release included, needs `--confirm`
+      to keep the running version as the new rollback target; without it the update stops with
+      "the update from X to Y is not resolved"
+      ([Updates](backup-restore-update.md#updates)).
+
 ## Change management for writes and autonomy
 
 Two keys, held by different people where possible:
