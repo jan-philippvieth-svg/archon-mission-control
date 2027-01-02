@@ -1,0 +1,49 @@
+# Smoke test on SYNTHETIC DEMO DATA: Mission Control against the mock Archon and mock GitHub,
+# all from the same image. Used by CI; never point this at real services.
+#   docker compose -f compose.yaml -f compose.build.yaml -f compose.smoke.yaml up -d --build --wait
+services:
+  mission-control:
+    environment:
+      AMC_DEMO: "1"
+      AMC_ARCHON_URL: http://mock-archon:3090
+      AMC_GITHUB_API_URL: http://mock-github:3091
+      AMC_GITHUB_READ_TOKEN: synthetic-smoke-read-token
+    volumes:
+      - ./config/examples/synthetic-demo.json:/etc/archon-mission-control/config.json:ro
+    depends_on:
+      mock-archon:
+        condition: service_healthy
+      mock-github:
+        condition: service_healthy
+
+  mock-archon:
+    image: ${AMC_IMAGE:-archon-mission-control}:${AMC_VERSION:-local}
+    command: ["bun", "mocks/serve.ts", "archon"]
+    environment:
+      MOCK_HOST: 0.0.0.0
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3090/api/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      retries: 10
+
+  mock-github:
+    image: ${AMC_IMAGE:-archon-mission-control}:${AMC_VERSION:-local}
+    command: ["bun", "mocks/serve.ts", "github"]
+    environment:
+      MOCK_HOST: 0.0.0.0
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "bun",
+          "-e",
+          "fetch('http://127.0.0.1:3091/repos/demo-org/demo-api/pulls').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))",
+        ]
+      interval: 5s
+      retries: 10

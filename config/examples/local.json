@@ -1,0 +1,16 @@
+{
+  "server": { "host": "127.0.0.1", "port": 4310 },
+  "dataDir": "./data",
+  "auth": { "mode": "local" },
+  "archon": { "baseUrl": "http://localhost:3090" },
+  "projects": [
+    {
+      "codebaseId": "replace-with-archon-codebase-id",
+      "name": "example-service",
+      "repo": "example-org/example-service",
+      "realm": "private",
+      "priority": 50,
+      "workflow": "replace-with-archon-workflow-name"
+    }
+  ]
+}

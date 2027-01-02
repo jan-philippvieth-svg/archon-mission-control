@@ -1,0 +1,32 @@
+{
+  "server": { "host": "127.0.0.1", "port": 4310 },
+  "dataDir": "./data",
+  "access": { "readOnly": false },
+  "autonomy": { "allowedModes": ["timeboxed", "hours"], "maxTimeboxHours": 8 },
+  "archon": { "baseUrl": "http://localhost:3090" },
+  "actions": { "enforceDraft": true, "rewriteClosingKeywords": true },
+  "orchestrator": {
+    "timezone": "Europe/Berlin",
+    "operatingHours": [{ "days": [1, 2, 3, 4, 5], "start": "08:00", "end": "18:00" }],
+    "failurePolicy": { "maxAutoResumes": 1 },
+    "budgets": { "perDayMaxLaunches": 10, "perItemMaxCostUsd": 5, "perDayMaxCostUsd": 25 }
+  },
+  "resources": {
+    "slots": { "heavy": 1, "medium": 2, "light": 2 },
+    "reserve": { "memMiB": 2048, "cpuCores": 1, "diskMiB": 4096 }
+  },
+  "billing": { "monthlyUsd": 100, "label": "example subscription" },
+  "ci": {
+    "alertPercent": [75, 90, 100],
+    "accounts": { "example-org": { "includedMinutes": 3000, "resetDay": 1 } }
+  },
+  "projects": [
+    {
+      "codebaseId": "replace-with-archon-codebase-id",
+      "name": "example-service",
+      "repo": "example-org/example-service",
+      "workflow": "replace-with-archon-workflow-name",
+      "defaultTaskClass": "medium"
+    }
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "_comment": "Starting point for a new installation. deploy/install.sh replaces the all-zero tokenSha256 with the hash of a generated sign-in token. Add projects from the suggestedProjects list of `amc validate`.",
+  "server": { "host": "0.0.0.0", "port": 4310 },
+  "dataDir": "/var/lib/archon-mission-control",
+  "access": { "readOnly": true },
+  "auth": {
+    "mode": "token",
+    "users": [
+      {
+        "name": "operator",
+        "role": "operator",
+        "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "realms": ["private", "business"]
+      }
+    ]
+  },
+  "archon": { "baseUrl": "http://host.docker.internal:3090" },
+  "projects": []
+}

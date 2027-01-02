@@ -1,0 +1,16 @@
+title = "archon-mission-control"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Hashed denylist, lockfile integrity hashes, SHA-256 digests of sign-in tokens, and the sanitizer test's synthetic JWT"
+paths = [
+  '''scripts/private-markers\.sha256''',
+  '''bun\.lock''',
+]
+regexTarget = "line"
+regexes = [
+  '''"tokenSha256":\s*"[a-f0-9]{64}"''',
+  '''eyJhbGciOiJIUzI1NiJ9\.eyJzdWIiOiJzeW50aGV0aWMifQ\.c2lnbmF0dXJlLXN5bnRo''',
+]

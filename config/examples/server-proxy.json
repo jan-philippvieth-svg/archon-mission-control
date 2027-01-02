@@ -1,0 +1,19 @@
+{
+  "server": { "host": "0.0.0.0", "port": 4310 },
+  "dataDir": "/var/lib/archon-mission-control",
+  "auth": {
+    "mode": "proxy",
+    "proxy": {
+      "userHeader": "x-forwarded-user",
+      "roleHeader": "x-forwarded-role",
+      "realmsHeader": "x-forwarded-realms",
+      "trustedCidrs": ["192.0.2.0/24"]
+    }
+  },
+  "archon": { "baseUrl": "http://archon:3090", "auth": "header", "authHeader": "x-archon-user" },
+  "github": {
+    "apiUrl": "https://github.example.com/api/v3",
+    "webUrl": "https://github.example.com"
+  },
+  "projects": []
+}

@@ -1,0 +1,45 @@
+# TLS-terminating reverse proxy for hosted AI clients; used only by compose.https.yaml, which is
+# off by default. See docs/https-exposure.md. Caddy obtains and renews the certificate for
+# AMC_PUBLIC_HOST itself and redirects plain HTTP to HTTPS.
+{
+	admin off
+}
+
+{$AMC_PUBLIC_HOST} {
+	header {
+		# No includeSubDomains or preload: both outlive a rollback.
+		Strict-Transport-Security "max-age=31536000"
+		X-Content-Type-Options nosniff
+		Referrer-Policy no-referrer
+		-Server
+	}
+	# Identity headers are for auth.proxy mode behind your own proxy, never from the internet.
+	request_header -X-Forwarded-User
+	request_header -X-Forwarded-Role
+	request_header -X-Forwarded-Realms
+
+	# MCP and the OAuth endpoints a hosted client calls; each checks its own credentials.
+	@public path /mcp /oauth/token /.well-known/oauth-protected-resource /.well-known/oauth-protected-resource/mcp /.well-known/oauth-authorization-server
+	handle @public {
+		request_body {
+			max_size 64KB
+		}
+		reverse_proxy 127.0.0.1:4310
+	}
+
+	# The OAuth consent page needs a dashboard sign-in; an extra Basic auth layer keeps the
+	# sign-in form itself off the internet. The Basic credential never reaches Mission Control.
+	@consent path /oauth/authorize /login /logout /static/app.css /static/client.js
+	handle @consent {
+		basic_auth {
+			{$AMC_CONSENT_USER} {$AMC_CONSENT_PASSWORD_HASH}
+		}
+		request_header -Authorization
+		reverse_proxy 127.0.0.1:4310
+	}
+
+	# Everything else, the dashboard and the read API included, stays private.
+	handle {
+		respond 404
+	}
+}

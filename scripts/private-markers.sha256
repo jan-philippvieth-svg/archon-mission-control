@@ -1,0 +1,7 @@
+# SHA-256 of normalised (lower-case, alphanumeric-only) private names that must never appear in this repository.
+# One hash per line. Unigrams and adjacent-token bigrams of every tracked file are hashed and compared.
+866a0eda8ac7a7e46e4896a236309250534bfd65ceb5f0dacfb4bc20d2105363
+2a3bc37917eea98ea8c3bb15e511ee314fca3f2f3c0e9de0da0c3b1e412966ee
+adee64ca4c82aa1cb4f33563fa8b310f37b1742fbf6d370912c509f6c4fb847b
+a6b63b41038d80aff57a227c56184fa7bb3f9e9d54f78b131d35fe5876775356
+01cd35f4f9e968c1016f140d373e1d0453079f91e4a5b198164d00ad8d97829b

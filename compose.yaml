@@ -1,0 +1,37 @@
+# Archon Mission Control. deploy/install.sh creates .env and mission-control.config.json from the
+# examples; see docs/quickstart.md. From a source checkout, add -f compose.build.yaml to build.
+name: archon-mission-control
+
+services:
+  mission-control:
+    image: ${AMC_IMAGE:-archon-mission-control}:${AMC_VERSION:-local}
+    # tini in the image is PID 1 and reaps orphaned children, so zombies cannot exhaust PIDs.
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: ${AMC_PIDS_LIMIT:-512}
+    mem_limit: ${AMC_MEM_LIMIT:-512m}
+    cpus: ${AMC_CPUS:-1.0}
+    env_file:
+      - path: .env
+        required: false
+    extra_hosts:
+      # Reaches an Archon published on the Docker host (AMC_ARCHON_URL in .env).
+      - host.docker.internal:host-gateway
+    volumes:
+      # State lives on a named volume, never in /tmp: it survives container recreation.
+      - amc-data:/var/lib/archon-mission-control
+      - ${AMC_CONFIG_FILE:-./mission-control.config.json}:/etc/archon-mission-control/config.json:ro
+    ports:
+      # Loopback by default; put an authenticating reverse proxy in front for remote use.
+      - ${AMC_PUBLISH_ADDRESS:-127.0.0.1}:${AMC_PUBLISH_PORT:-4310}:4310
+    # No Docker socket and no privileges. To monitor Archon's cgroup and the host, add the
+    # read-only compose.host.yaml (AMC_HOST_OVERLAY=on; docs/deploy-linux.md).
+
+volumes:
+  amc-data:

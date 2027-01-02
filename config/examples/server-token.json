@@ -1,0 +1,46 @@
+{
+  "server": { "host": "0.0.0.0", "port": 4310 },
+  "dataDir": "/var/lib/archon-mission-control",
+  "auth": {
+    "mode": "token",
+    "users": [
+      {
+        "name": "alice-operator",
+        "role": "operator",
+        "tokenSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+        "realms": ["private", "business"]
+      },
+      {
+        "name": "bob-business-viewer",
+        "role": "viewer",
+        "tokenSha256": "1111111111111111111111111111111111111111111111111111111111111111",
+        "realms": ["business"]
+      }
+    ]
+  },
+  "archon": {
+    "baseUrl": "http://archon:3090",
+    "webUrl": "https://archon.example.com",
+    "sqlitePath": "/archon-data/archon.db",
+    "worktreesMount": "/srv/archon/workspaces",
+    "worktreesPrefix": "/srv/archon/workspaces"
+  },
+  "projects": [
+    {
+      "codebaseId": "replace-with-archon-codebase-id-1",
+      "name": "personal-tool",
+      "repo": "example-user/personal-tool",
+      "realm": "private",
+      "workflow": "replace-with-archon-workflow-name"
+    },
+    {
+      "codebaseId": "replace-with-archon-codebase-id-2",
+      "name": "client-portal",
+      "repo": "example-org/client-portal",
+      "realm": "business",
+      "priority": 70,
+      "issueLabel": "mission-control",
+      "workflow": "replace-with-archon-workflow-name"
+    }
+  ]
+}
