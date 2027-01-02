@@ -4,7 +4,12 @@ import { Database } from "bun:sqlite";
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { ArchonClient } from "../archon/client.ts";
-import { type CompatReport, probeCompatibility, REQUIRED_OPERATIONS } from "../archon/compat.ts";
+import {
+  type CompatReport,
+  type OperationId,
+  probeCompatibility,
+  REQUIRED_OPERATIONS,
+} from "../archon/compat.ts";
 import type { Secrets } from "../config/load.ts";
 import type { Config } from "../config/schema.ts";
 import { configIssues } from "../config/semantics.ts";
@@ -240,6 +245,65 @@ function compatChecks(compat: CompatReport, url: string): Check[] {
   return checks;
 }
 
+/**
+ * Parses every GET Mission Control reads with the schema it reads it with (health and the
+ * OpenAPI document already passed the probe) and reports select gates whose options it cannot
+ * read: such a gate offers no choices and is never answered. Reads only what the OpenAPI
+ * document lists; missing operations, actions included, are named.
+ */
+async function contractCheck(archon: ArchonClient, compat: CompatReport): Promise<Check> {
+  const parsed = ["health", "openapi"];
+  const problems: string[] = [];
+  const read = async <T>(id: OperationId, call: () => Promise<T>): Promise<T | null> => {
+    if (!compat.available[id]) return null;
+    try {
+      const value = await call();
+      parsed.push(id);
+      return value;
+    } catch (err) {
+      problems.push(`${id}: ${message(err)}`);
+      return null;
+    }
+  };
+  await read("codebases", () => archon.codebases());
+  await read("workflows", () => archon.workflows());
+  await read("providers", () => archon.providers());
+  const runId = (await read("dashboardRuns", () => archon.dashboardRuns({ limit: 1 })))?.runs[0]
+    ?.id;
+  if (runId) {
+    await read("runDetail", () => archon.runDetail(runId));
+    await read("artifacts", () => archon.artifacts(runId));
+  }
+  const attention = await read("attention", () => archon.attention());
+  for (const a of attention?.items ?? [])
+    if (a.form === "select" && !a.options?.length)
+      problems.push(
+        `attention: run ${a.runId} waits at a select gate (occurrence ${a.occurrence ?? "unknown"}) whose options read as none, so Mission Control offers no choices and never answers it`,
+      );
+  const missing = REQUIRED_OPERATIONS.filter((o) => !compat.available[o.id]).map(
+    (o) => `${o.method} ${o.path}: missing from Archon's OpenAPI document`,
+  );
+  const notes = [
+    ...(parsed.includes("dashboardRuns") && !runId
+      ? ["runDetail, artifacts: not checked, Archon lists no run"]
+      : []),
+    ...missing,
+  ];
+  if (problems.length > 0)
+    return check(
+      "archon.contract",
+      "fail",
+      `${problems.length} response(s) unreadable or not what Mission Control reads`,
+      [...problems, ...notes],
+    );
+  return check(
+    "archon.contract",
+    missing.length > 0 ? "warn" : "pass",
+    `parsed ${parsed.join(", ")}`,
+    notes,
+  );
+}
+
 function githubRepo(repositoryUrl: string | null | undefined, webUrl: string): string | undefined {
   if (!repositoryUrl) return undefined;
   const hosts = new Set(["github.com", new URL(webUrl).host]);
@@ -333,6 +397,7 @@ export async function runValidate(opts: ValidateOptions): Promise<ValidateReport
           )
         : check("archon.inventory", "warn", "part of Archon's inventory could not be read", unread),
     );
+    checks.push(await contractCheck(archon, compat));
   }
 
   if (config.projects.length === 0) {

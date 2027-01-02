@@ -178,6 +178,45 @@ describe("validate", () => {
     );
   });
 
+  test("the contract check parses every read and names a select gate whose options read as none", async () => {
+    const passing = await validate();
+    expect(passing.checks.find((c) => c.id === "archon.contract")).toEqual({
+      id: "archon.contract",
+      status: "pass",
+      summary:
+        "parsed health, openapi, codebases, workflows, providers, dashboardRuns, runDetail, artifacts, attention",
+      details: [],
+    });
+
+    const gate = {
+      kind: "attention",
+      runId: "run-synthetic-gate",
+      workflow: "demo-implement",
+      occurrence: "occ-synthetic",
+      form: "select",
+      options: [{ label: "an option without an id" }],
+    };
+    const archon = createMockArchon({ now: () => NOW });
+    const inner = fetchInto(archon.app);
+    const withGate = (async (input: RequestInfo | URL, init?: RequestInit) =>
+      String(input).includes("/api/runs/attention")
+        ? Response.json({ runs: [], items: [gate] })
+        : inner(input, init)) as typeof fetch;
+    const failing = await validate({}, withGate);
+    const contract = failing.checks.find((c) => c.id === "archon.contract");
+    expect(contract?.status).toBe("fail");
+    expect(contract?.details).toEqual([
+      "attention: run run-synthetic-gate waits at a select gate (occurrence occ-synthetic) whose options read as none, so Mission Control offers no choices and never answers it",
+    ]);
+    expect(exitCodeFor(failing)).toBe(1);
+
+    const missing = await validate({ missing: ["answer"] });
+    expect(missing.checks.find((c) => c.id === "archon.contract")).toMatchObject({
+      status: "warn",
+      details: ["POST /api/workflows/runs/{runId}/answer: missing from Archon's OpenAPI document"],
+    });
+  });
+
   test("an unreachable Archon fails with exit code 1", async () => {
     const report = await validate({}, (async () => {
       throw new Error("connection refused");
