@@ -360,7 +360,7 @@ describe("AI connectors under active autonomy", () => {
         exp: h.now() + 600_000,
       });
       const args = ARGS(runId);
-      // Internal hosts serve token connections only; OAuth stays on the public URL.
+      // Internal hosts serve token connections only; OAuth stays on loopback.
       const mcpTokens = exposure === "internal" ? [staticToken] : [staticToken, accessToken];
       if (exposure === "internal")
         expect(

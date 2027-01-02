@@ -142,7 +142,7 @@ describe("internal exposure", () => {
     expect((await get(read, { "x-forwarded-for": "192.0.2.1" })).status).toBe(403);
     expect((await get(read, { forwarded: "for=192.0.2.1" })).status).toBe(403);
 
-    // OAuth stays on loopback and the public URL; an OAuth connection's token is refused here.
+    // OAuth stays on loopback only; an OAuth connection's token is refused here.
     for (const path of ["/.well-known/oauth-authorization-server", "/oauth/authorize"])
       expect((await web.request(`${INTERNAL}${path}`)).status, path).toBe(403);
     expect((await web.request(`${INTERNAL}/oauth/token`, { method: "POST" })).status).toBe(403);
@@ -158,6 +158,28 @@ describe("internal exposure", () => {
       expect((await web.request(read, { method, headers: bearer(token) })).status, method).toBe(
         405,
       );
+  });
+
+  test("internalHosts are not served unless exposure is internal", async () => {
+    for (const http of [
+      { exposure: "loopback", internalHosts: [HOST] },
+      { exposure: "external", publicUrl: PUBLIC, internalHosts: [HOST] },
+    ]) {
+      const auth = {
+        mode: "token",
+        users: [
+          { name: "ops", role: "operator", tokenSha256: "0".repeat(64), realms: ["private"] },
+        ],
+      };
+      const h = harness({ config: { auth, ai: { http } } });
+      const web = createServer(h.app, { remoteAddress: () => "192.0.2.3" });
+      const token = tokenOf(connect(h).secret);
+      for (const path of ["/api/read/v1", "/mcp"]) {
+        const res = await web.request(`${INTERNAL}${path}`, { headers: bearer(token) });
+        expect(res.status, `${http.exposure} ${path}`).toBe(403);
+        expect((await res.json()).error.message).toBe(`host ${HOST} is not served`);
+      }
+    }
   });
 
   test("revoked, expired, unknown and stdio tokens are refused on an internal host", async () => {

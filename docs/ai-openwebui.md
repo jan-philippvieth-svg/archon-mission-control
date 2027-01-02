@@ -111,8 +111,9 @@ for a connection that never leaves your network. No existing setting covered thi
   `mission-control:4311`, `mission-control` or `192.0.2.5:4310`. The server refuses to start with
   `internal` and no entry.
 - On those hosts only `/mcp` and `/api/read/v1` answer, and only to **token** connections. OAuth,
-  its metadata and the consent page stay on loopback and the public URL; an OAuth connection's
-  token is refused on an internal host.
+  its metadata and the consent page answer on loopback only; an OAuth connection's token is
+  refused on an internal host. The public URL is served only by `external`, so switching an
+  `external` deployment to `internal` stops its hosted connectors (ChatGPT, Claude).
 - Everything else is unchanged: requests carrying `Forwarded` or `X-Forwarded-For` are refused,
   a browser `Origin` must be Mission Control's own or in `ai.http.allowedOrigins`, the bearer
   token is mandatory, every call is re-checked, rate limited and audited. The dashboard and its

@@ -47,7 +47,7 @@ function audienceOf(config: Config, url: URL): "loopback" | "internal" | "public
   return null;
 }
 
-/** Internal hosts serve bearer-token reads only; OAuth and its metadata stay on the public URL. */
+/** Internal hosts serve bearer-token reads only; OAuth and its metadata stay on loopback. */
 const INTERNAL_PATHS = /^\/(mcp|api\/read\/v1)(\/|$)/;
 
 /**

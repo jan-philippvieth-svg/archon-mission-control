@@ -119,7 +119,8 @@ reaches `/mcp` from another container or host without any public address:
 ```
 
 Only the exact `Host` values listed are answered, only at `/mcp` and `/api/read/v1`, only to
-token connections, never proxied; OAuth and its metadata stay on loopback and the public URL; the
+token connections, never proxied; OAuth and its metadata answer on loopback only, because only
+`external` serves the public URL, so hosted connectors stop under `internal`; the
 dashboard is unaffected. The server refuses to start with `internal` and no host, and warns on
 every start. The network barrier is yours: an `internal: true` Docker network or a firewall that
 lets only the chat front end's backend reach the port. Multi-user isolation, the residual risk of
