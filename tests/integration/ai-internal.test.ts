@@ -63,7 +63,7 @@ describe("internal exposure", () => {
     const h = harness({ config: { ai: { rateLimitPerMinute: 600, http: INTERNAL_HTTP } } });
     h.app.sampleHealth();
     await h.app.orchestrator.tick();
-    const web = createServer(h.app, { remoteAddress: () => "172.18.0.3" });
+    const web = createServer(h.app, { remoteAddress: () => "192.0.2.3" });
     const hosts = new Set<string>();
     const server = Bun.serve({
       hostname: "127.0.0.1",
@@ -116,7 +116,7 @@ describe("internal exposure", () => {
         ai: { http: { ...INTERNAL_HTTP, publicUrl: PUBLIC, allowedOrigins: [WEBUI] } },
       },
     });
-    const web = createServer(h.app, { remoteAddress: () => "172.18.0.3" });
+    const web = createServer(h.app, { remoteAddress: () => "192.0.2.3" });
     const token = tokenOf(connect(h).secret);
     const get = (url: string, headers: Record<string, string> = {}, auth = token) =>
       web.request(url, { headers: { ...bearer(auth), ...headers } });
@@ -127,8 +127,8 @@ describe("internal exposure", () => {
     for (const url of [
       "http://mission-control:4311/api/read/v1",
       "http://mission-control/api/read/v1",
-      "http://mission-control.internal:4310/mcp",
-      "http://172.18.0.2:4310/mcp",
+      "http://mission-control.example.com:4310/mcp",
+      "http://192.0.2.2:4310/mcp",
       `${PUBLIC}/api/read/v1`,
     ]) {
       const res = await get(url);
@@ -162,7 +162,7 @@ describe("internal exposure", () => {
 
   test("revoked, expired, unknown and stdio tokens are refused on an internal host", async () => {
     const h = harness({ config: { ai: { http: INTERNAL_HTTP } } });
-    const web = createServer(h.app, { remoteAddress: () => "172.18.0.3" });
+    const web = createServer(h.app, { remoteAddress: () => "192.0.2.3" });
     const revoked = connect(h);
     const expired = connect(h, { expiresInDays: 1 });
     h.app.db

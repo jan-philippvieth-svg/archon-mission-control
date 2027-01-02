@@ -74,12 +74,12 @@ describe("configuration", () => {
       ).toThrow(/Host header values/);
     const internal = parseConfig({
       ai: {
-        http: { exposure: "internal", internalHosts: ["mission-control:4310", "10.0.0.5:4310"] },
+        http: { exposure: "internal", internalHosts: ["mission-control:4310", "192.0.2.5:4310"] },
       },
     });
-    expect(internal.ai.http.internalHosts).toEqual(["mission-control:4310", "10.0.0.5:4310"]);
+    expect(internal.ai.http.internalHosts).toEqual(["mission-control:4310", "192.0.2.5:4310"]);
     expect(configIssues(internal).warnings.join("\n")).toContain(
-      'ai.http.exposure: "internal" — /mcp and /api/read/v1 answer bearer tokens for mission-control:4310, 10.0.0.5:4310',
+      'ai.http.exposure: "internal" — /mcp and /api/read/v1 answer bearer tokens for mission-control:4310, 192.0.2.5:4310',
     );
     const ignored = parseConfig({ ai: { http: { internalHosts: ["mission-control:4310"] } } });
     expect(configIssues(ignored).warnings.join("\n")).toContain(
