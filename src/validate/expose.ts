@@ -100,10 +100,16 @@ function publicHost(config: Config): string | null {
 }
 
 function configCheck(config: Config): Check {
+  const { exposure, internalHosts } = config.ai.http;
   const problems = [
-    ...(config.ai.http.exposure === "external"
+    ...(exposure === "external"
       ? []
-      : ['ai.http.exposure is "loopback"; set "external" in a reviewed change']),
+      : [`ai.http.exposure is "${exposure}"; set "external" in a reviewed change`]),
+    ...(exposure === "internal"
+      ? [
+          `internal exposure serves bearer tokens to ${internalHosts.join(", ")} only; it needs no public address (docs/ai-openwebui.md)`,
+        ]
+      : []),
     ...(config.auth.mode === "token"
       ? []
       : [`auth.mode is "${config.auth.mode}"; public consent needs "token" with a named operator`]),

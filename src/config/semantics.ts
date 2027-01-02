@@ -130,6 +130,17 @@ export function configIssues(config: Config, secrets?: Secrets): ConfigIssues {
     errors.push(
       `ai.http.publicUrl: "${ai.publicUrl}" uses http on a non-loopback host; assistants outside this machine need https`,
     );
+  if (ai.exposure === "internal") {
+    if (ai.internalHosts.length === 0)
+      errors.push('ai.http.exposure: "internal" needs at least one ai.http.internalHosts entry');
+    else
+      warnings.push(
+        `ai.http.exposure: "internal" — /mcp and /api/read/v1 answer bearer tokens for ${ai.internalHosts.join(", ")}; keep that network private and firewalled`,
+      );
+  } else if (ai.internalHosts.length > 0)
+    warnings.push(
+      `ai.http.internalHosts: ignored while ai.http.exposure is "${ai.exposure}"; set "internal" to serve them`,
+    );
   if (ai.exposure === "external") {
     if (publicUrl?.protocol !== "https:")
       errors.push('ai.http.exposure: "external" needs an https ai.http.publicUrl');

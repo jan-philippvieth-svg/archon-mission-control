@@ -4,6 +4,7 @@
 import { createMcpHandler } from "@modelcontextprotocol/server";
 import type { Context, Env, Hono } from "hono";
 import type { App } from "../app.ts";
+import type { Config } from "../config/schema.ts";
 import { LOOPBACK_HOSTNAMES } from "../config/semantics.ts";
 import { log } from "../log.ts";
 import { audit } from "../store/audit.ts";
@@ -36,20 +37,38 @@ function errorBody(code: ErrorCode, message: string, now: number) {
   };
 }
 
+/** Which configured audience a request's host belongs to, or null when none is served. */
+function audienceOf(config: Config, url: URL): "loopback" | "internal" | "public" | null {
+  const { exposure, publicUrl, internalHosts } = config.ai.http;
+  if (LOOPBACK_HOSTNAMES.has(url.hostname)) return "loopback";
+  if (exposure === "internal" && internalHosts.includes(url.host)) return "internal";
+  if (exposure === "external" && publicUrl && url.hostname === new URL(publicUrl).hostname)
+    return "public";
+  return null;
+}
+
+/** Internal hosts serve bearer-token reads only; OAuth and its metadata stay on the public URL. */
+const INTERNAL_PATHS = /^\/(mcp|api\/read\/v1)(\/|$)/;
+
 /**
  * Loopback exposure answers only requests addressed to a loopback host and refuses proxied
- * ones; external exposure also answers `ai.http.publicUrl`'s host. A browser Origin must be this
- * server's own or listed in `ai.http.allowedOrigins`. This defends against DNS rebinding; it is
- * not a network barrier, which the loopback publish of the port provides.
+ * ones; internal exposure also answers the read routes on each `ai.http.internalHosts` entry,
+ * unproxied; external exposure also answers `ai.http.publicUrl`'s host. A browser Origin must
+ * be this server's own or listed in `ai.http.allowedOrigins`. This defends against DNS
+ * rebinding; it is not a network barrier, which the port's publish address and firewall provide.
  */
 export function exposureRefusal(app: App, req: Request): string | null {
   const { exposure, publicUrl, allowedOrigins } = app.config.ai.http;
   const url = new URL(req.url);
-  const external = exposure === "external" && publicUrl ? new URL(publicUrl) : null;
-  if (!LOOPBACK_HOSTNAMES.has(url.hostname) && url.hostname !== external?.hostname)
-    return `host ${url.hostname} is not served`;
-  if (!external && (req.headers.has("forwarded") || req.headers.has("x-forwarded-for")))
-    return "proxied requests are refused while ai.http.exposure is loopback";
+  const audience = audienceOf(app.config, url);
+  if (!audience) return `host ${url.host} is not served`;
+  if (
+    exposure !== "external" &&
+    (req.headers.has("forwarded") || req.headers.has("x-forwarded-for"))
+  )
+    return `proxied requests are refused while ai.http.exposure is ${exposure}`;
+  if (audience === "internal" && !INTERNAL_PATHS.test(url.pathname))
+    return "internal hosts serve only /mcp and /api/read/v1";
   const origin = req.headers.get("origin");
   const own = [url.origin, ...(publicUrl ? [new URL(publicUrl).origin] : [])];
   if (origin && !own.includes(origin) && !allowedOrigins.includes(origin))
@@ -102,7 +121,10 @@ export function mountAiRoutes<E extends Env>(
     const header = c.req.header("authorization") ?? "";
     if (!/^Bearer \S+$/i.test(header)) return refuse("no bearer token");
     const result = authenticateBearer(db, config, header.slice(7), "http", now);
-    return result.ok ? result.connection : refuse(result.reason);
+    if (!result.ok) return refuse(result.reason);
+    if (result.connection.auth !== "token" && audienceOf(config, new URL(c.req.url)) === "internal")
+      return refuse("OAuth connection on an internal host");
+    return result.connection;
   };
 
   const mcp = createMcpHandler(

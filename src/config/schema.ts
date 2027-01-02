@@ -22,6 +22,15 @@ const ipv4Cidr = z
   )
   .refine((v) => !v.endsWith("/0"), "/0 would trust every peer");
 
+/** A Host header value exactly as `URL.host` reports it: lowercase, no default port, no path. */
+function hostHeader(value: string): boolean {
+  try {
+    return /^[a-z0-9.:[\]-]+$/.test(value) && new URL(`http://${value}`).host === value;
+  } catch {
+    return false;
+  }
+}
+
 const realm = z.string().regex(/^[a-z][a-z0-9-]*$/, "realm names are lower-case slugs");
 
 const projectConfig = z.object({
@@ -357,8 +366,23 @@ export const configSchema = z.object({
     .object({
       http: z
         .object({
-          /** `external` accepts the `publicUrl` host as well as loopback; only a reviewed configuration change sets it. */
-          exposure: z.enum(["loopback", "external"]).default("loopback"),
+          /**
+           * `internal` also answers bearer tokens at `/mcp` and `/api/read/v1` on `internalHosts`;
+           * `external` accepts the `publicUrl` host as well as loopback. Only a reviewed
+           * configuration change sets either.
+           */
+          exposure: z.enum(["loopback", "internal", "external"]).default("loopback"),
+          /** Exact Host header values served while exposure is `internal`, e.g. `mission-control:4310`. */
+          internalHosts: z
+            .array(
+              z
+                .string()
+                .refine(
+                  hostHeader,
+                  "internal hosts are lowercase Host header values such as mission-control:4310",
+                ),
+            )
+            .default([]),
           /** Address assistants reach the server at; enables OAuth for remote connections. */
           publicUrl: z.string().url().optional(),
           /** Browser origins allowed to call the AI endpoints; requests with any other Origin are refused. */
