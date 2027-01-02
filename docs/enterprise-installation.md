@@ -318,20 +318,18 @@ that explains it.
       [listed](github-auth.md#read-only-token-default); the billing usage of a personal account
       also needs the account permission **Plan: read**
       ([billing usage](github-auth.md#billing-usage-optional)).
-- [ ] **Write token.** Before `actions.enforceDraft` goes on, a drill-only token on a throwaway
-      drill repository has shown which permission set lets `convertPullRequestToDraft` through:
-      the read-only check shows `viewerCanUpdate: true`, and one mutation answers `isDraft: true`
-      ([verifying the write token](github-auth.md#verifying-the-write-token)). **Pull requests:
-      Read and write** alone was observed to be refused with `FORBIDDEN: Resource not accessible
-      by personal access token`; **Contents: Read and write** is the candidate, being verified,
-      and lets the token push commits
-      ([what it costs](github-auth.md#what-contents-read-and-write-costs)). The production token
-      has that permission set, is used only by Mission Control, covers only the governed
-      repositories, expires soon, sits in `AMC_GITHUB_WRITE_TOKEN_FILE` with mode 0600, and
-      activation drill 3a leaves its pull request Draft on GitHub itself. A refused mutation
-      shows as `github.restore-draft` `failed` and "Could not restore Draft on …" with GitHub's
-      error ([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)).
-
+- [ ] **Write token.** The write token for `actions.enforceDraft` is a fine-grained token with
+      **Pull requests: Read and write** and **Contents: Read and write**; with Pull requests
+      alone GitHub refused `convertPullRequestToDraft` with `FORBIDDEN: Resource not accessible
+      by personal access token`, although the token showed `viewerCanUpdate: true`
+      ([write path](github-auth.md#the-draft-guards-write-path)). Contents: Read and write lets
+      the token push commits ([what it costs](github-auth.md#what-contents-read-and-write-costs));
+      if you do not accept that, leave `actions.enforceDraft` off. The token is used only by
+      Mission Control, covers only the governed repositories, expires soon, sits in
+      `AMC_GITHUB_WRITE_TOKEN_FILE` with mode 0600, and activation drill 3a leaves its pull
+      request Draft on GitHub itself. A refused mutation shows as `github.restore-draft`
+      `failed` and "Could not restore Draft on …" with GitHub's error
+      ([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)).
 ## Change management for writes and autonomy
 
 Two keys, held by different people where possible:

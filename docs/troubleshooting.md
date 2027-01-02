@@ -195,15 +195,14 @@ GraphQL `errors` array. Mission Control records such a restore only when GitHub 
 
 **`FORBIDDEN: Resource not accessible by personal access token`.** The write token lacks a
 permission the mutation needs, even though it can read the pull request and GitHub reports
-`viewerCanUpdate: true` for it. GitHub's answer does not name the permission. The candidate,
-being verified, is **Contents: Read and write**, which lets the token push commits; weigh that
-and find out on a drill repository with a drill-only token first, as in
-[verifying the write token](github-auth.md#verifying-the-write-token). If you do not accept
-Contents: Read and write, turn `actions.enforceDraft` off
-([what it costs](github-auth.md#what-contents-read-and-write-costs)).
+`viewerCanUpdate: true` for it. GitHub's answer does not name the permission; the observed
+requirement is **Contents: Read and write** in addition to Pull requests: Read and write
+([write path](github-auth.md#the-draft-guards-write-path)). Contents: Read and write lets the
+token push commits ([what it costs](github-auth.md#what-contents-read-and-write-costs)); if you
+do not accept that, turn `actions.enforceDraft` off.
 
 For any refusal, check the write token with the read-only check in
-[GitHub authentication](github-auth.md#the-draft-guards-write-path), fix its permissions, and
+[GitHub authentication](github-auth.md#checking-the-write-token), fix its permissions, and
 mark the pull request Draft by hand or wait for the next attempt. Accept a fix only when the pull
 request is Draft on GitHub itself, not only in the audit.
 

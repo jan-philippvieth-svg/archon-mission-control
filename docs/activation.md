@@ -205,17 +205,16 @@ Rollback: `access.readOnly: true`, recreate.
 The Draft guard writes only to pull requests Mission Control's own runs produced, identified by
 provenance, not by branch name ([Draft guard](operator-manual.md#draft-guard)).
 
-1. Find the write token's permission set first, with a drill-only token on a throwaway drill
-   repository ([verifying the write token](github-auth.md#verifying-the-write-token)): a
-   fine-grained token with **Pull requests: Read and write** alone was observed to be refused
-   (`FORBIDDEN: Resource not accessible by personal access token`) although it showed
-   `viewerCanUpdate: true`. **Contents: Read and write** is the candidate, being verified, and
-   lets the token push commits; if you do not accept that
-   ([what it costs](github-auth.md#what-contents-read-and-write-costs)), or neither set worked,
-   leave `actions.enforceDraft` off and do not continue this stage.
-   Then create the production write token with the permission set that worked, on the governed
-   repositories only (with the drill project's repository of step 3 while the drills run), with a
-   short expiry ([GitHub authentication](github-auth.md#optional-write-token));
+1. Create the production write token as a fine-grained token with **Pull requests: Read and
+   write** and **Contents: Read and write**: with Pull requests alone, GitHub was observed to
+   refuse the Draft restore (`FORBIDDEN: Resource not accessible by personal access token`)
+   although the token showed `viewerCanUpdate: true`
+   ([write path](github-auth.md#the-draft-guards-write-path)). Contents: Read and write lets the
+   token push commits; if you do not accept that
+   ([what it costs](github-auth.md#what-contents-read-and-write-costs)), leave
+   `actions.enforceDraft` off and do not continue this stage. Use it only for Mission Control,
+   on the governed repositories only (with the drill project's repository of step 3 while the
+   drills run), with a short expiry ([GitHub authentication](github-auth.md#optional-write-token));
    set `AMC_GITHUB_WRITE_TOKEN_FILE` (or `AMC_GITHUB_WRITE_TOKEN`) and
    `actions.enforceDraft: true`. Keep `github.governedBranchPrefix` at `"archon/"`: a prefix is
    only a hint, never provenance. Drill 3a proves the production token.

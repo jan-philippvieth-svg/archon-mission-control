@@ -39,12 +39,12 @@ For a personal account's usage, a fine-grained token needs the account permissio
 
 Only needed when you enable one of these in `actions`:
 
-| Setting                  | What it does                                                                                                                                             | Permission                                                                                                                          |
-| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `enforceDraft`           | turns a governed PR (one Mission Control's own runs produced, see [Draft guard](operator-manual.md#draft-guard)) that was marked ready back into a Draft | Pull requests: Read and write; Contents: Read and write is a candidate, being verified ([write path](#the-draft-guards-write-path)) |
-| `rewriteClosingKeywords` | rewrites `Fixes #12`, `Closes #12`, `Resolves #12` to `Refs #12` in governed PR bodies, so a merge never closes issues implicitly                        | Pull requests: Read and write                                                                                                       |
-| `createIssues`           | the "Also open a GitHub issue" option for new requests                                                                                                   | Issues: Read and write                                                                                                              |
-| `statusReports`          | a comment per completion report on the project's `statusIssue` ([dispatcher](dispatcher.md#status-reports))                                              | Issues: Read and write                                                                                                              |
+| Setting                  | What it does                                                                                                                                             | Permission                                                                                                  |
+| ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------- |
+| `enforceDraft`           | turns a governed PR (one Mission Control's own runs produced, see [Draft guard](operator-manual.md#draft-guard)) that was marked ready back into a Draft | Pull requests: Read and write **and** Contents: Read and write ([write path](#the-draft-guards-write-path)) |
+| `rewriteClosingKeywords` | rewrites `Fixes #12`, `Closes #12`, `Resolves #12` to `Refs #12` in governed PR bodies, so a merge never closes issues implicitly                        | Pull requests: Read and write                                                                               |
+| `createIssues`           | the "Also open a GitHub issue" option for new requests                                                                                                   | Issues: Read and write                                                                                      |
+| `statusReports`          | a comment per completion report on the project's `statusIssue` ([dispatcher](dispatcher.md#status-reports))                                              | Issues: Read and write                                                                                      |
 
 Without a write token these situations become operator decisions instead. The client holds an
 allowlist of exactly four write calls (PR body update, issue creation, an issue comment, the
@@ -58,25 +58,27 @@ token to `POST /graphql`. GitHub's documentation of the mutation names no token 
 permission, and its GraphQL guide says only that the data you request dictates the scopes or
 permissions you need.
 
-**Observed:** a fine-grained token with **Pull requests: Read and write** on the repository could
-read the pull request, and GitHub said it could update it (`viewerCanUpdate: true`). The same
-token's `convertPullRequestToDraft` was answered with HTTP 200, a GraphQL error of type
-`FORBIDDEN` with the message "Resource not accessible by personal access token", and
-`data.convertPullRequestToDraft: null`. The answer carried no `x-accepted-github-permissions`
-header, so GitHub did not name the missing permission. Mission Control shows this as "Could not
-restore Draft on <repo>#<n>" with `convertPullRequestToDraft refused: FORBIDDEN: Resource not
-accessible by personal access token`
-([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)): the token lacks a
-permission the mutation needs, although it can read and update the pull request.
+**Observed requirement:** the write token needs **Pull requests: Read and write** and
+**Contents: Read and write**. On a drill installation, a fine-grained token with Pull requests:
+Read and write alone could read the pull request, and GitHub said it could update it
+(`viewerCanUpdate: true`), yet its `convertPullRequestToDraft` was answered with HTTP 200, a
+GraphQL error of type `FORBIDDEN` with the message "Resource not accessible by personal access
+token", and `data` null. The answer carried no `x-accepted-github-permissions` header, so GitHub
+did not name the missing permission. A fine-grained token with Pull requests: Read and write and
+Contents: Read and write succeeded: [activation drill 3a](activation.md#stage-3-write-token-and-draft-guard)
+passed with the audit `github.restore-draft` `ok`, and an independent read of GitHub showed the
+pull request Draft.
 
-**Candidate cause, being verified:** the mutation may also need **Contents: Read and write**. This
-rests on a community report for the Actions `GITHUB_TOKEN`, not for fine-grained tokens, and GitHub
-has not confirmed it ([cli/cli#8910](https://github.com/cli/cli/issues/8910), open, labelled bug
-and needs-investigation): `gh pr ready --undo` (this mutation) and `gh pr ready`
+With Pull requests: Read and write alone, Mission Control shows "Could not restore Draft on
+<repo>#<n>" with `convertPullRequestToDraft refused: FORBIDDEN: Resource not accessible by
+personal access token` ([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)).
+
+Background: a community report for the Actions `GITHUB_TOKEN` describes the same refusal
+([cli/cli#8910](https://github.com/cli/cli/issues/8910), open, labelled bug and
+needs-investigation): `gh pr ready --undo` (this mutation) and `gh pr ready`
 (`markPullRequestReadyForReview`) failed with "Resource not accessible by integration" under
 `pull-requests: write`, and one user reported that changing `contents: read` to `contents: write`
-made them succeed. Until the [verification](#verifying-the-write-token) below has shown it for a
-fine-grained token, treat Contents: Read and write as a candidate, not as a known requirement.
+made them succeed.
 
 #### What Contents: Read and write costs
 
@@ -100,56 +102,29 @@ way, the dispatcher's automatic `finish` answer keeps the pull requests of runs 
 launched Draft at the gate, while autonomy is active
 ([dispatcher](dispatcher.md#the-one-gate-mission-control-answers)).
 
-#### Verifying the write token
+#### Checking the write token
 
-Do this once before you turn `enforceDraft` on for a new installation. It uses a separate token,
-so the production token never needs a permission you have not seen work. On GitHub Enterprise
-Server, use its `/api/graphql` instead of `https://api.github.com/graphql`.
+[Activation drill 3a](activation.md#stage-3-write-token-and-draft-guard) is the acceptance check
+for the production write token: the pull request must be Draft on GitHub itself, not only in the
+audit. A refused mutation is audited `failed` and raises "Could not restore Draft on …" with
+GitHub's error in its text.
 
-1. Create a throwaway **drill repository** with synthetic content, open a pull request in it that
-   is not Draft, and create a fine-grained token restricted to that repository with **Pull
-   requests: Read and write**. Read the token without echoing it or leaving it in the shell's
-   history, and never print it:
+To see whether the token can write a pull request at all, run this read-only check; `OWNER`,
+`REPO` and `1` name the pull request. Read the token without echoing it or leaving it in the
+shell's history, and never print it. On GitHub Enterprise Server, use its `/api/graphql` instead
+of `https://api.github.com/graphql`.
 
-   ```sh
-   read -rs DRILL_TOKEN
-   ```
+```sh
+read -rs WRITE_TOKEN
+curl -sS https://api.github.com/graphql \
+  -H "Authorization: Bearer $WRITE_TOKEN" \
+  -d '{"query":"query { repository(owner: \"OWNER\", name: \"REPO\") { pullRequest(number: 1) { id isDraft viewerCanUpdate } } }"}' \
+  | jq '{errors, data}'
+```
 
-2. Read-only check; `OWNER`, `REPO` and `1` name the drill pull request:
-
-   ```sh
-   curl -sS https://api.github.com/graphql \
-     -H "Authorization: Bearer $DRILL_TOKEN" \
-     -d '{"query":"query { repository(owner: \"OWNER\", name: \"REPO\") { pullRequest(number: 1) { id isDraft viewerCanUpdate } } }"}' \
-     | jq '{errors, data}'
-   ```
-
-   `viewerCanUpdate: false`, or an `errors` array, means the token cannot write the pull request
-   at all; fix that first. `true` is necessary but not proof that the mutation is allowed.
-3. Run **one** mutation on that pull request, with `PR_NODE_ID` the `id` from step 2, and read
-   only the answer's `errors` and `data` fields (with `jq`) and the one header that may name a
-   missing permission:
-
-   ```sh
-   curl -sS -D drill-headers.txt https://api.github.com/graphql \
-     -H "Authorization: Bearer $DRILL_TOKEN" \
-     -d '{"query":"mutation { convertPullRequestToDraft(input: {pullRequestId: \"PR_NODE_ID\"}) { pullRequest { isDraft } } }"}' \
-     | jq '{errors, data}'
-   grep -i '^x-accepted-github-permissions' drill-headers.txt
-   ```
-
-   `data.convertPullRequestToDraft.pullRequest.isDraft: true` and no `errors` means the
-   permission set works. An error of type `FORBIDDEN` means it does not.
-4. If it was `FORBIDDEN`, add **Contents: Read and write** to the drill token only and repeat
-   step 3 once; the refused mutation left the pull request ready. Do not try further permissions.
-5. Record which permission set worked, or that neither did. Then delete the drill token and
-   `drill-headers.txt`.
-6. Only then create the production write token with that same permission set, restricted to the
-   governed repositories (and the [costs above](#what-contents-read-and-write-costs) accepted if
-   it includes Contents). If neither set worked, leave `enforceDraft` off.
-7. [Activation drill 3a](activation.md#stage-3-write-token-and-draft-guard) confirms the
-   production token: the pull request must be Draft on GitHub itself. A refused mutation is
-   audited `failed` and raises "Could not restore Draft on …" with GitHub's error in its text.
+`viewerCanUpdate: false`, or an `errors` array, means the token cannot write the pull request at
+all; fix that first. `true` is necessary but not proof that the mutation is allowed: a token
+without Contents: Read and write shows `true` and is still refused.
 
 ## The `workflow` scope
 
