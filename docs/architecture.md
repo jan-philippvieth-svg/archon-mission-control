@@ -192,7 +192,9 @@ migration 5). It needs neither Archon nor the tick: it lists open pull requests 
 each pull request and renews its lease right before a write, backs off
 exponentially on failure (at most 15 minutes; a failed repository read backs off only that
 repository, with its next read time persisted in the state row (`repo_backoff`, migration 7), the
-loop keeps its interval for the others), and raises a `draft` decision from the second
+loop keeps its interval for the others; a failed write backs off only its pull request, persisted
+in `pull_backoff`, migration 10, until its head or Draft state changes or the write is no longer
+needed), records a Draft restore only when a fresh read confirms it, and raises a `draft` decision from the second
 failure without a success in between or when no run succeeded within
 `actions.draftGuard.staleAfterMinutes`; both resolve on the next success. A failed read skips only
 its repository or pull request; the run still guards the others and then counts as failed. A run

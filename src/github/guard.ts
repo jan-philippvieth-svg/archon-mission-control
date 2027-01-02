@@ -124,16 +124,17 @@ export function repoGuardRows(state: GuardState, repos: string[]): RepoGuardRow[
     const backoff = state.repoBackoff[repo] ?? null;
     const stale =
       observed !== null && state.lastRunAt !== null && observed.readAt < state.lastRunAt;
-    const rowState: RepoGuardState = backoff
-      ? "failing"
-      : !observed
-        ? "never read"
-        : stale
-          ? "stale"
-          : "ok";
     const pullBackoff = Object.entries(state.pullBackoff)
       .filter(([target]) => repoOfPull(target) === repo)
       .map(([target, b]) => ({ number: Number(target.slice(repo.length + 1)), ...b }));
+    const rowState: RepoGuardState =
+      backoff || pullBackoff.length > 0
+        ? "failing"
+        : !observed
+          ? "never read"
+          : stale
+            ? "stale"
+            : "ok";
     return { repo, state: rowState, observed, stale, backoff, pullBackoff };
   });
 }
@@ -377,10 +378,19 @@ export class DraftGuard {
         continue;
       }
       backoffChanges.set(repo, null);
+      const plan = planDraftActions(pulls, policy, provenanceOf);
+      const writeTargets = new Set(
+        plan.filter((a) => a.kind !== "escalate").map((a) => `${repo}#${a.pull.number}`),
+      );
       for (const [target, held] of Object.entries(pullBackoff)) {
         if (repoOfPull(target) !== repo) continue;
         const pull = pulls.find((p) => `${repo}#${p.number}` === target);
-        if (!pull || pull.head.sha !== held.head || pull.draft !== held.draft)
+        if (
+          !pull ||
+          pull.head.sha !== held.head ||
+          pull.draft !== held.draft ||
+          !writeTargets.has(target)
+        )
           pullBackoffChanges.set(target, null);
       }
       const notDraft = pulls.filter((p) => !p.draft).map((p) => provenanceOf(p).verdict);
@@ -390,7 +400,7 @@ export class DraftGuard {
         readAt: this.iso(),
       };
       if (!enforcing(status)) continue;
-      for (const planned of planDraftActions(pulls, policy, provenanceOf)) {
+      for (const planned of plan) {
         const target = `${repo}#${planned.pull.number}`;
         if (planned.kind === "escalate") {
           if (!this.renew(token)) {
@@ -422,6 +432,7 @@ export class DraftGuard {
         );
         if (!action || action.kind === "escalate") {
           report.notes.push(`${planned.kind} ${target} no longer needed`);
+          if (!pullBackoffChanges.get(target)) pullBackoffChanges.set(target, null);
           continue;
         }
         const blocker = this.writeBlocker(token);
@@ -538,7 +549,7 @@ export class DraftGuard {
             a.kind === "restore-draft"
               ? `Could not restore Draft on ${target}`
               : `Could not rewrite closing keywords on ${target}`,
-          why: `GitHub refused the change (${error}). The pull request stays as it is until the write succeeds on a later guard run, tried again after a backoff, or someone fixes it by hand.`,
+          why: `The write did not take effect: ${error}. The pull request stays as it is until the write succeeds on a later guard run, tried again after a backoff, or someone fixes it by hand.`,
           evidence: this.evidence(target, a),
           dedupeKey: `draft-failed:${target}:${a.kind}`,
         },

@@ -135,7 +135,8 @@ from version 4 to 10. They add a table or a column of the new Draft guard table,
 rewrites the text of decisions that belong to no project but named a repository, an error or a
 run ([architecture D21](architecture.md)), and marks a Draft guard error already stored as not
 attributed (`last_error_repos`); migration 9 moves each Actions budget alert from a project to
-its GitHub owner ([architecture D22](architecture.md)); no other row changes:
+its GitHub owner ([architecture D22](architecture.md)); migration 10 adds the Draft guard's
+per-pull-request write backoff; no other row changes:
 
 | Migration | Table               | Holds                                                                                                                       |
 | --------- | ------------------- | --------------------------------------------------------------------------------------------------------------------------- |

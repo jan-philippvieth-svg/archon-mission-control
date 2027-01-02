@@ -531,6 +531,31 @@ describe("a Draft restore GitHub does not confirm", () => {
     await guardOf(h).runOnce();
     expect(mutations(h)).toBe(3);
   });
+
+  test("a backoff whose write is no longer needed (Draft enforcement off, body fixed by hand) is cleared, and its card row with it", async () => {
+    const h = refusing({
+      json: { errors: [{ type: "FORBIDDEN", message: "no" }] },
+      converts: false,
+    });
+    await guardOf(h).runOnce();
+    expect(repoGuardRows(readGuardState(h.app.db), [WEB])[0]?.state).toBe("failing");
+
+    const rewriteOnly = harness({
+      writeToken: true,
+      restartOf: h,
+      config: { actions: { enforceDraft: false, rewriteClosingKeywords: true } },
+    });
+    const pull = pull17(rewriteOnly);
+    if (!pull) throw new Error("no demo-web#17");
+    pull.body = "Refs #3, fixed by hand";
+    await guardOf(rewriteOnly).runOnce();
+    expect(readGuardState(h.app.db).pullBackoff).toEqual({});
+    const [row] = repoGuardRows(readGuardState(h.app.db), [WEB]);
+    expect(row?.pullBackoff).toEqual([]);
+    expect(row?.state).toBe("ok");
+    expect(mutations(h)).toBe(1);
+    expect(h.github.writes.filter((w) => w.path === `/repos/${WEB}/pulls/17`)).toEqual([]);
+  });
 });
 
 describe("failure handling", () => {
@@ -738,7 +763,7 @@ describe("failure handling", () => {
 });
 
 describe("card rows", () => {
-  test("a repository is stale when read before the last run, failing while backed off, ok when read by it", () => {
+  test("a repository is stale when read before the last run, failing while a read or a write is backed off, ok when read by it", () => {
     const run = "2026-06-01T10:01:00.000Z";
     const read = (readAt: string) => ({ governedNotDraft: 0, ambiguousNotDraft: 0, readAt });
     const state: GuardState = {
@@ -777,7 +802,7 @@ describe("card rows", () => {
     ]);
     expect(rows.map((r) => [r.repo, r.state, r.stale])).toEqual([
       ["demo-org/earlier", "stale", true],
-      ["demo-org/same", "ok", false],
+      ["demo-org/same", "failing", false],
       ["demo-org/backed-off", "failing", true],
       ["demo-org/unread", "never read", false],
     ]);

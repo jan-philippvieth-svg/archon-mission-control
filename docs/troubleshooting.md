@@ -188,8 +188,10 @@ GraphQL `errors` array. Mission Control records such a restore only when GitHub 
   Draft on …";
 - the pull request stays ready, and the guard tries it again only after a per-pull-request
   backoff (doubling from twice `actions.draftGuard.intervalSeconds` up to 15 minutes), or at
-  once when its head or Draft state changes; the Draft guard card shows the error and the next
-  attempt on the repository's row.
+  once when its head or Draft state changes; the Draft guard card marks the repository's row
+  **failing** and shows the error and the next attempt. The row entry goes away when the write
+  succeeds, when it is no longer needed (the pull request fixed by hand, or the rule turned off),
+  or when the pull request closes.
 
 Check the write token with the read-only preflight in
 [GitHub authentication](github-auth.md#the-draft-guards-write-path), fix its permissions, and

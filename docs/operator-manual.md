@@ -433,7 +433,8 @@ inactive: read-only, inactive: no write token, off), its last run and success, c
 failures, the last error, the next attempt, the lease holder and a row for every configured
 repository: how many governed pull requests and how many with ambiguous provenance were not Draft
 at its last read, marked **ok**, **stale** (not read by the last run), **failing** (its last read
-failed; the row shows the error and when it is read next) or **never read**. A pill ending in
+failed, or a write to one of its pull requests did; the row shows the error and when it is read
+or tried next) or **never read**. A pill ending in
 "failing" means a run failed since the last success: one repository or pull request that could
 not be read is skipped, the others are still guarded, and the last error names it (a user limited
 to some realms sees the rows of their repositories only, and the last error as withheld, with
@@ -451,8 +452,8 @@ else (GraphQL errors, which GitHub sends with HTTP 200, a missing result, `isDra
 answer that is not JSON, or a fresh read that still shows it ready) is audited
 `github.restore-draft` `failed` and raises "Could not restore Draft on <repo>#<n>" with GitHub's
 error in its text. A failed write backs off for that pull request alone, with the same doubling
-and cap as a repository's read, until its head or Draft state changes; its repository's row shows
-the error and the next attempt.
+and cap as a repository's read, until its head or Draft state changes or the write is no longer
+needed; its repository's row shows the error and the next attempt.
 
 ## Limits and permissions
 
