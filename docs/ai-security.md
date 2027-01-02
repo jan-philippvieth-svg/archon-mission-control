@@ -63,8 +63,9 @@ who can reach the port; authors of text that ends up in repositories, runs and r
 | Stolen or leaked connection token                               | read-only reach limited to the connection's projects; expiry (at most `ai.maxConnectionDays`); revocation applies to the next request; every use audited with its result size                                                 |
 | Assistant tricked into "doing" something                        | there is nothing to do: no write tool, no write route, annotations say read-only                                                                                                                                              |
 | Prompt injection through repository, run, report or user text   | see [below](#prompt-injection)                                                                                                                                                                                                |
-| DNS rebinding from a browser page                               | AI routes answer only requests addressed to a loopback host (or `ai.http.publicUrl`'s host when external) and refuse foreign `Origin` headers with 403                                                                        |
-| Accidental exposure (port published wider, reverse proxy added) | `ai.http.exposure` defaults to `loopback`: requests to any other host, and requests carrying `Forwarded` or `X-Forwarded-For`, are refused; the bearer token stays mandatory in every mode                                    |
+| DNS rebinding from a browser page                               | AI routes answer only requests addressed to a loopback host (or an exact `ai.http.internalHosts` entry when internal, or `ai.http.publicUrl`'s host when external) and refuse foreign `Origin` headers with 403               |
+| Accidental exposure (port published wider, reverse proxy added) | `ai.http.exposure` defaults to `loopback`: requests to any other host, and requests carrying `Forwarded` or `X-Forwarded-For`, are refused; `internal` adds only exact Host values, bearer reads and token connections; the bearer token stays mandatory in every mode |
+| A shared chat front end (Open WebUI) gives everyone one reach   | one connection per group with identical permissions, one connector per connection granted to that group only; a global connector only for one user or users allowed to see the same projects ([design](ai-openwebui.md#multi-user-isolation)) |
 | Data from another realm or project                              | the connection is a viewer with explicit projects; every tool reads through the realm-filtered model; usage figures spanning unseen projects are `unavailable`                                                                |
 | Another Mission Control instance's credentials                  | per-instance hashes and signing key; tested                                                                                                                                                                                   |
 | Confused deputy, token passthrough                              | no upstream credential is ever forwarded; the OAuth `resource` must be this server's `/mcp`                                                                                                                                   |
@@ -107,6 +108,22 @@ change Mission Control, because it can only read.
   and your firewall are the barrier, the bearer token the second line.
 - Authorization codes are single-use within one process; a restart within the 60-second code
   lifetime forgets used codes. PKCE and the client secret still bind the code to its client.
+
+## Internal network exposure
+
+A chat front end on your own network, such as [Open WebUI with a local model](ai-openwebui.md),
+reaches `/mcp` from another container or host without any public address:
+
+```json
+"ai": { "http": { "exposure": "internal", "internalHosts": ["mission-control:4310"] } }
+```
+
+Only the exact `Host` values listed are answered, only at `/mcp` and `/api/read/v1`, only to
+token connections, never proxied; OAuth and its metadata stay on loopback and the public URL; the
+dashboard is unaffected. The server refuses to start with `internal` and no host, and warns on
+every start. The network barrier is yours: an `internal: true` Docker network or a firewall that
+lets only the chat front end's backend reach the port. Multi-user isolation, the residual risk of
+a global connector, and the rollback are in the [Open WebUI guide](ai-openwebui.md#multi-user-isolation).
 
 ## Remote exposure
 

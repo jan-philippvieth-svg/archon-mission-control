@@ -6,8 +6,9 @@ serves one read-only interface, the [read API v1](ai-read-api.md), in three ways
 
 - **MCP over stdio** (`amc mcp`) for clients on the same machine, such as Claude Desktop and Claude
   Code;
-- **MCP over Streamable HTTP** at `/mcp` on the existing port, for local HTTP clients and, after a
-  deliberate configuration change, for hosted clients;
+- **MCP over Streamable HTTP** at `/mcp` on the existing port, for local HTTP clients, for
+  clients on your internal network such as [Open WebUI with a local model](ai-openwebui.md) and,
+  after a deliberate configuration change, for hosted clients;
 - **plain HTTP** at `/api/read/v1` for scripts.
 
 All three call the same fourteen tools, which only read. No tool or route starts, stops, changes,
@@ -37,6 +38,7 @@ Vendor documentation retrieved **2026-12-31**:
 | Claude Code                                           | stdio (`claude mcp add [--env K=V] <name> -- <command>`) or HTTP (`claude mcp add --transport http <name> <url> --header …`); SSE is deprecated ([Claude Code MCP](https://code.claude.com/docs/en/mcp))                                                                                                                                                                                                                                                                                                                                                                  | stdio connection, or HTTP connection with a bearer token on loopback                                    |
 | Claude (claude.ai, Desktop, mobile) remote connectors | Streamable HTTP, reached **from Anthropic's cloud** over the public internet on port 443; sign-in by OAuth (including "your own OAuth client"), an API key sent as `Authorization: Bearer`, or none ([custom connectors](https://support.claude.com/en/articles/11175166-getting-started-with-custom-connectors-using-remote-mcp), [building connectors](https://claude.com/docs/connectors/building), [authentication](https://claude.com/docs/connectors/building/authentication.md))                                                                                   | HTTP connection with a bearer token or OAuth; needs [external exposure](ai-security.md#remote-exposure) |
 | ChatGPT (developer mode, web)                         | SSE and streaming HTTP over a public HTTPS endpoint; OAuth 2.1 with PKCE (`S256`), predefined OAuth clients supported, custom API keys not; tools without `readOnlyHint` are treated as writes; stdio is for local clients only ([developer mode](https://developers.openai.com/api/docs/guides/developer-mode), [connect from ChatGPT](https://developers.openai.com/apps-sdk/deploy/connect-chatgpt), [authentication](https://developers.openai.com/apps-sdk/build/auth), [connectors in ChatGPT](https://help.openai.com/en/articles/11487775-connectors-in-chatgpt)) | HTTP connection with OAuth; needs [external exposure](ai-security.md#remote-exposure)                   |
+| Open WebUI with a local model                         | native MCP over Streamable HTTP from the Open WebUI backend, admin-configured, auth None, Bearer, Session, OAuth or OAuth 2.1; Access per user or group ([MCP servers](https://docs.openwebui.com/features/tools/mcp), retrieved 2027-01-02)                                                                                                                                                                                                                                                                                                                              | HTTP token connection per group; [internal exposure](ai-openwebui.md#why-internal-exposure)             |
 | Any other MCP client                                  | MCP specification: stdio, or Streamable HTTP with optional OAuth ([transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports), [authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization))                                                                                                                                                                                                                                                                                                                 | stdio, or HTTP with a bearer token or OAuth                                                             |
 
 Hosted clients (Claude remote connectors, ChatGPT) connect from the vendor's cloud, not from your
@@ -45,16 +47,18 @@ internet, which is an explicit operator decision described in the [security guid
 
 ### Tested and untested paths
 
-| Path                                                                                                   | Status                                                                                       |
-| ------------------------------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------- |
-| MCP over stdio with `@modelcontextprotocol/client` 2.6.0 (2025-era `initialize` handshake)             | **tested** in CI (`tests/integration/ai-stdio.test.ts`)                                      |
-| MCP over Streamable HTTP with `@modelcontextprotocol/client` 2.6.0, protocol 2025-11-25 and 2026-07-28 | **tested** in CI (`tests/integration/ai-http.test.ts`)                                       |
-| Raw JSON-RPC over HTTP (`initialize`, `tools/list`, `tools/call`, `MCP-Protocol-Version: 2025-11-25`)  | **tested** in CI                                                                             |
-| OAuth 2.1 authorization code with PKCE S256, refresh, revocation, driven by the test suite             | **tested** in CI                                                                             |
-| Claude Desktop over stdio                                                                              | spec-compliant, **untested** with a real client                                              |
-| Claude Code over stdio and over loopback HTTP                                                          | spec-compliant, **untested** with a real client                                              |
-| Claude remote custom connector (static bearer, own OAuth client)                                       | spec-compliant, **untested** (needs public exposure and an account)                          |
-| ChatGPT developer mode (OAuth, predefined client)                                                      | spec-compliant, **untested** (needs public exposure and an account); callback URL unverified |
+| Path                                                                                                   | Status                                                                                         |
+| ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------- |
+| MCP over stdio with `@modelcontextprotocol/client` 2.6.0 (2025-era `initialize` handshake)             | **tested** in CI (`tests/integration/ai-stdio.test.ts`)                                        |
+| MCP over Streamable HTTP with `@modelcontextprotocol/client` 2.6.0, protocol 2025-11-25 and 2026-07-28 | **tested** in CI (`tests/integration/ai-http.test.ts`)                                         |
+| Raw JSON-RPC over HTTP (`initialize`, `tools/list`, `tools/call`, `MCP-Protocol-Version: 2025-11-25`)  | **tested** in CI                                                                               |
+| OAuth 2.1 authorization code with PKCE S256, refresh, revocation, driven by the test suite             | **tested** in CI                                                                               |
+| Claude Desktop over stdio                                                                              | spec-compliant, **untested** with a real client                                                |
+| Claude Code over stdio and over loopback HTTP                                                          | spec-compliant, **untested** with a real client                                                |
+| Claude remote custom connector (static bearer, own OAuth client)                                       | spec-compliant, **untested** (needs public exposure and an account)                            |
+| ChatGPT developer mode (OAuth, predefined client)                                                      | spec-compliant, **untested** (needs public exposure and an account); callback URL unverified   |
+| MCP over Streamable HTTP through internal exposure (`mission-control:4310`), all 14 tools, restart     | **tested** in CI (`tests/integration/ai-internal.test.ts`)                                     |
+| Open WebUI v0.14.3 with a local model (Bearer connector)                                               | **untested** with a real Open WebUI and model ([matrix](ai-openwebui.md#compatibility-matrix)) |
 
 ## Create a connection
 
@@ -205,8 +209,10 @@ creator is no longer an operator covering its projects stops working the same wa
 | Symptom                                          | Cause                                                                                                                     |
 | ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------- |
 | 401 with `WWW-Authenticate: Bearer`              | no `Authorization: Bearer` header, a token in the query string, or a token that is unknown, revoked, expired or for stdio |
-| 403 `host … is not served`                       | the request was not addressed to a loopback host, or exposure is `external` and the host is not `ai.http.publicUrl`'s     |
-| 403 `proxied requests are refused`               | a reverse proxy sent `Forwarded` or `X-Forwarded-For` while `ai.http.exposure` is `loopback`                              |
+| 403 `host … is not served`                       | not addressed to loopback, to an `ai.http.internalHosts` entry (internal) or to `ai.http.publicUrl`'s host (external)     |
+| 403 `internal hosts serve only /mcp and …`       | OAuth or another path was requested on an internal host; OAuth needs `external` exposure                                  |
+| 403 `proxied requests are refused`               | a reverse proxy sent `Forwarded` or `X-Forwarded-For` while `ai.http.exposure` is `loopback` or `internal`                |
+| 401 on an internal host                          | an OAuth connection's token: internal hosts accept token connections only                                                 |
 | 403 `origin … is not allowed`                    | a browser page on another origin called the endpoint; list it in `ai.http.allowedOrigins` only if you trust it            |
 | 429 with `Retry-After`                           | more than `ai.rateLimitPerMinute` calls per connection, or repeated failed sign-ins from one address                      |
 | `amc mcp` exits 2: "unknown, revoked or expired" | the token is wrong, revoked, expired or belongs to an HTTP connection                                                     |

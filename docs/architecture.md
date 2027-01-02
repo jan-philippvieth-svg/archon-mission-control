@@ -133,7 +133,9 @@ official MCP TypeScript SDK (server package, Apache-2.0) provides both transport
 connection re-check, rate limit and one audit row. Connections live in migration 3 with hashed
 static tokens; OAuth 2.1 uses predefined clients and HMAC-signed, unstored codes and tokens, so
 reads write only the audit log. AI routes sit on the existing port and refuse non-loopback hosts
-unless `ai.http.exposure` is `external` — like D14, exposure is a reviewed configuration switch.
+unless `ai.http.exposure` is `external`, or `internal` for exact allowlisted hosts, bearer reads
+and token connections only, so a chat front end on the internal network needs no public setup
+([Open WebUI](ai-openwebui.md)) — like D14, exposure is a reviewed configuration switch.
 Rejected: `McpServer.registerTool` (it validates input before our handler, so invalid calls would
 skip audit and rate limit), the v1 SDK monolith (about ten more runtime packages, among them
 express), a hand-written JSON-RPC server, a second listener or sidecar (contradicts D13), OAuth

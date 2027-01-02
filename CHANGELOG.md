@@ -4,6 +4,19 @@ All notable changes to Archon Mission Control are documented in this file. The f
 on Keep a Changelog 1.1.0, and this project follows Semantic Versioning 2.0.0. Each entry names
 the pull requests it came from.
 
+## [Unreleased]
+
+### Added
+
+- **Local AI with Open WebUI** (optional): a locally hosted model in Open WebUI answers questions
+  about the projects by calling the fourteen read-only MCP tools; no data goes to an external AI
+  provider. `ai.http.exposure: "internal"` with a required `ai.http.internalHosts` allowlist of
+  exact Host values answers `/mcp` and `/api/read/v1` to token connections on the internal
+  network, unproxied, with OAuth and the dashboard unchanged; `amc validate` warns about it and
+  `amc expose-check` reports it as not public. The guide covers per-group connections, the
+  system prompt, an optional Docker Compose test stack, egress checks, diagnosis and rollback
+  ([Local AI with Open WebUI](docs/ai-openwebui.md)).
+
 ## [0.2.0] - 2027-01-01
 
 Autonomous operation, built and left switched off: updating activates nothing. `access.readOnly`

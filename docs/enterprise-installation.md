@@ -35,7 +35,8 @@ At runtime Mission Control opens exactly these outbound connections, and accepts
 | inbound   | AI endpoints on the same port   | 4310 | MCP clients (`/mcp`) and scripts (`/api/read/v1`) | `ai.http.*` ([AI security](ai-security.md)) |
 
 The AI endpoints add no outbound connection, and answer only loopback hosts until
-`ai.http.exposure` is `external`. There is no telemetry, no update check, no font or script CDN, and no other client in the code.
+`ai.http.exposure` is `internal` (exact internal hosts, [local AI](#optional-local-ai)) or
+`external`. There is no telemetry, no update check, no font or script CDN, and no other client in the code.
 CI proves it twice: an in-process test fails on any request to another origin, and a container
 test runs the image on a Docker network without any route outside
 (`tests/distribution/no-egress.sh`).
@@ -289,11 +290,55 @@ bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
       sign-in token had its sessions revoked ([rotation](#rotating-a-sign-in-token)).
 - [ ] Audit export feeds your log retention.
 - [ ] `ai.http.exposure` stays `loopback` unless remote AI access was approved
-      ([AI security](ai-security.md#remote-exposure)); unused AI connections are revoked and
+      ([AI security](ai-security.md#remote-exposure)) or a local AI front end was approved
+      (`internal`, [below](#optional-local-ai)); unused AI connections are revoked and
       expiries are short.
 - [ ] `AMC_HTTPS_OVERLAY` stays `off` and `AMC_HTTPS_PUBLISH_ADDRESS` loopback unless public HTTPS
       was approved; when it is on, `amc expose-check --url https://<public host>` passes.
 - [ ] `server.trustedProxies` lists only your TLS proxy's address, never a whole network.
+
+## Optional local AI
+
+Users of an Open WebUI instance ask a locally hosted model about the projects; the model reads
+through the fourteen read-only tools and no data goes to an external AI provider. Skip this
+section if you do not run it. Everything is in [Local AI with Open WebUI](ai-openwebui.md).
+
+**Installation**
+
+- [ ] The projects each Open WebUI group may see are decided and written down; Open WebUI groups
+      mirror them ([multi-user isolation](ai-openwebui.md#multi-user-isolation)).
+- [ ] Mission Control and Open WebUI share an `internal: true` Docker network, or a firewall lets
+      only Open WebUI's backend reach port 4310
+      ([network architecture](ai-openwebui.md#network-architecture)).
+- [ ] A reviewed change sets `ai.http.exposure: "internal"` with the exact
+      `ai.http.internalHosts` Open WebUI uses; `amc validate` shows the internal-exposure warning
+      and no error.
+- [ ] One `amc connection create --client generic --transport http` per group, scoped to exactly
+      that group's projects, with a short `--expires`.
+- [ ] One Open WebUI MCP connector per connection: Streamable HTTP, Bearer with the token,
+      **Access** Private with a grant to that group only. No global connector unless there is one
+      user or all users may see the same projects.
+- [ ] Open WebUI admin rights only for people allowed to see every connector's projects.
+- [ ] A local model with tool calling; the assistant has the
+      [system prompt](ai-openwebui.md#mission-control-assistant-system-prompt).
+- [ ] No external model connection, web search, image generation or code execution in Open
+      WebUI; telemetry variables set ([no external AI calls](ai-openwebui.md#no-external-ai-calls)).
+
+**Acceptance**
+
+- [ ] `amc connection test <id>` passes for every connection.
+- [ ] **Verify Connection** in Open WebUI lists fourteen tools; with a wrong key it fails.
+- [ ] A user of each group sees only that group's projects in an answer to "Which projects can
+      you see?"; a project outside the scope is "not found".
+- [ ] Answers name source and fetch time; stale and unavailable data are marked.
+- [ ] The audit shows `ai.tool.*` entries for each connection and `ai.auth` refusals for wrong
+      tokens.
+- [ ] The egress check finds no outbound connection from Open WebUI.
+- [ ] Revoking a connection stops its connector with the next call; the
+      [rollback](ai-openwebui.md#compatibility-check-and-rollback) was walked through once.
+
+The operator's end-to-end test with expected results is
+[`scripts/openwebui-e2e.md`](../scripts/openwebui-e2e.md).
 
 ## Lessons from a first installation
 
