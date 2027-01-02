@@ -152,8 +152,56 @@ describe("Draft rules", () => {
     const pulls = await client.openPulls("demo-org/demo-web");
     const actions = planDraftActions(pulls, policy, governed);
     expect(actions.map((a) => a.kind)).toEqual(["restore-draft", "rewrite-keywords"]);
-    await client.convertToDraft(pulls[0]?.node_id ?? "");
+    expect(await client.convertToDraft(pulls[0]?.node_id ?? "")).toEqual({ isDraft: true });
     expect(mock.pulls.get("demo-org/demo-web")?.[0]?.draft).toBe(true);
+  });
+
+  test("convertToDraft throws a GitHubError unless GitHub's answer confirms isDraft true", async () => {
+    const { client, mock } = github("synthetic-write");
+    const refusals: Array<[NonNullable<typeof mock.draftMutation>, RegExp]> = [
+      [
+        {
+          json: {
+            errors: [
+              { type: "FORBIDDEN", message: "Resource not accessible" },
+              { type: "NOT_FOUND", message: "y".repeat(500) },
+            ],
+            data: { convertPullRequestToDraft: null },
+          },
+          converts: false,
+        },
+        /^convertPullRequestToDraft refused: FORBIDDEN: Resource not accessible; NOT_FOUND: y+$/,
+      ],
+      [{ json: { data: null }, converts: false }, /without the pull request/],
+      [{ json: {}, converts: false }, /without the pull request/],
+      [
+        { json: { data: { convertPullRequestToDraft: {} } }, converts: false },
+        /without the pull request/,
+      ],
+      [
+        { json: { data: { convertPullRequestToDraft: { pullRequest: {} } } }, converts: false },
+        /without the pull request/,
+      ],
+      [
+        {
+          json: { data: { convertPullRequestToDraft: { pullRequest: { isDraft: false } } } },
+          converts: false,
+        },
+        /answered isDraft false/,
+      ],
+      [{ json: { errors: "denied" }, converts: false }, /unexpected answer shape/],
+      [{ raw: "not json", converts: false }, /answer is not JSON/],
+    ];
+    for (const [answer, expected] of refusals) {
+      mock.draftMutation = answer;
+      const err = await client.convertToDraft("PR_synthetic").catch((e: unknown) => e);
+      expect(err).toBeInstanceOf(GitHubError);
+      const message = (err as GitHubError).message;
+      expect(message).toMatch(expected);
+      expect(message.length).toBeLessThan(500);
+      for (const secret of ["synthetic-write", "synthetic-read", "authorization", "Bearer"])
+        expect(message, secret).not.toContain(secret);
+    }
   });
 
   test("without a write token a flipped PR escalates instead of being changed", async () => {

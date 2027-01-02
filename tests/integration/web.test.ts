@@ -341,6 +341,54 @@ describe("read-only instance", () => {
     expect(rowOf(page, "demo-org/demo-api")).toContain(">ok<");
   });
 
+  test("the Draft guard card shows a pull request's failed write and its next attempt, only to its realm", async () => {
+    const bizOps = "synthetic-business-operator-login";
+    const { h, web } = setup({
+      auth: {
+        mode: "token",
+        users: [
+          ...tokenAuth.auth.users,
+          {
+            name: "biz-ops",
+            role: "operator",
+            tokenSha256: sha256Hex(bizOps),
+            realms: ["business"],
+          },
+        ],
+      },
+      access: { readOnly: true },
+      actions: { enforceDraft: true },
+    });
+    const next = new Date(h.now() + 2 * 60_000).toISOString();
+    const backoff = (error: string) => ({
+      failures: 1,
+      nextAttemptAt: next,
+      error,
+      head: "a".repeat(40),
+      draft: false,
+    });
+    h.app.db.query("UPDATE draft_guard_state SET pull_backoff = ? WHERE id = 1").run(
+      JSON.stringify({
+        "demo-org/demo-web#17": backoff("convertPullRequestToDraft refused: FORBIDDEN: web"),
+        "demo-org/demo-api#7": backoff("convertPullRequestToDraft refused: FORBIDDEN: api"),
+      }),
+    );
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+    const page = await (await ops.get("/operator")).text();
+    const when = `<time datetime="${next}">${next.replace("T", " ").slice(0, 19)} UTC</time>`;
+    expect(page).toContain(
+      `last write to #17 failed: convertPullRequestToDraft refused: FORBIDDEN: web; next attempt ${when}`,
+    );
+    expect(page).toContain("last write to #7 failed");
+
+    const biz = new Browser(web);
+    await biz.login(bizOps);
+    const own = await (await biz.get("/operator")).text();
+    expect(own).toContain("last write to #17 failed");
+    expect(own).not.toContain("FORBIDDEN: api");
+  });
+
   test("the Draft guard card has no row for a repository removed from the configuration", async () => {
     const config = { access: { readOnly: true }, actions: { enforceDraft: true } };
     const before = harness({ config });

@@ -353,6 +353,186 @@ describe("escalation", () => {
   });
 });
 
+describe("a Draft restore GitHub does not confirm", () => {
+  const WEB = "demo-org/demo-web";
+  const TARGET = `${WEB}#17`;
+
+  /** The seeded governed pull request demo-web#17, marked ready, with the mutation answering `answer`. */
+  function refusing(answer: NonNullable<H["github"]["draftMutation"]>) {
+    const h = guarded();
+    launchedItem(h, "archon/task-dark-mode", "cb-demo-web");
+    h.github.draftMutation = answer;
+    return h;
+  }
+
+  const restoreAudits = (h: H) =>
+    recentAudit(h.app.db).filter((e) => e.action === "github.restore-draft" && e.target === TARGET);
+  const pull17 = (h: H) => h.github.pulls.get(WEB)?.find((p) => p.number === 17);
+  const mutations = (h: H) => h.github.writes.filter((w) => w.path === "/graphql").length;
+
+  function expectFailed(h: H, errorText: string) {
+    expect(restoreAudits(h).map((e) => e.outcome)).toEqual(["failed"]);
+    expect(restoreAudits(h)[0]?.detail).toContain(errorText);
+    expect(listDecisions(h.app.db).map((d) => d.title)).not.toContain(
+      `Restored Draft on ${TARGET}`,
+    );
+    const failed = openDraftDecisions(h).find(
+      (d) => d.title === `Could not restore Draft on ${TARGET}`,
+    );
+    expect(failed?.why).toContain(errorText);
+    expect(pull17(h)?.draft).toBe(false);
+  }
+
+  const cases: Array<[string, NonNullable<H["github"]["draftMutation"]>, string]> = [
+    [
+      "GraphQL errors",
+      {
+        json: {
+          errors: [{ type: "FORBIDDEN", message: "Resource not accessible by integration" }],
+          data: { convertPullRequestToDraft: null },
+        },
+        converts: false,
+      },
+      "convertPullRequestToDraft refused: FORBIDDEN: Resource not accessible by integration",
+    ],
+    ["data null", { json: { data: null }, converts: false }, "without the pull request"],
+    ["a missing result", { json: { data: {} }, converts: false }, "without the pull request"],
+    [
+      "a null pull request",
+      { json: { data: { convertPullRequestToDraft: { pullRequest: null } } }, converts: false },
+      "without the pull request",
+    ],
+    [
+      "isDraft false",
+      {
+        json: { data: { convertPullRequestToDraft: { pullRequest: { isDraft: false } } } },
+        converts: false,
+      },
+      "answered isDraft false",
+    ],
+    ["an answer that is not JSON", { raw: "<html>oops</html>", converts: false }, "not JSON"],
+  ];
+  for (const [name, answer, errorText] of cases)
+    test(`${name}: audit failed, no "Restored" decision, the pull request unchanged`, async () => {
+      const h = refusing(answer);
+      const report = await guardOf(h).runOnce();
+      expect(mutations(h)).toBe(1);
+      expect(report.notes.join()).toContain(`restore-draft ${TARGET} failed`);
+      expectFailed(h, errorText);
+    });
+
+  test("GitHub's error text carries no token and is truncated", async () => {
+    const h = refusing({
+      json: { errors: [{ type: "FORBIDDEN", message: "x".repeat(1000) }], data: null },
+      converts: false,
+    });
+    await guardOf(h).runOnce();
+    const why =
+      openDraftDecisions(h).find((d) => d.title === `Could not restore Draft on ${TARGET}`)?.why ??
+      "";
+    const detail = restoreAudits(h)[0]?.detail ?? "";
+    for (const text of [why, detail]) {
+      expect(text).toContain("FORBIDDEN: xxx");
+      expect(text).not.toContain("x".repeat(300));
+      for (const secret of ["synthetic-write-token", "synthetic-read-token", "Bearer"])
+        expect(text, secret).not.toContain(secret);
+    }
+  });
+
+  test("a mutation answering isDraft true while a fresh read shows it ready is a failure", async () => {
+    const h = refusing({
+      json: { data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } } },
+      converts: false,
+    });
+    await guardOf(h).runOnce();
+    expectFailed(h, "a fresh read shows the pull request still ready for review");
+  });
+
+  test("only isDraft true confirmed by a fresh read with the read token records ok", async () => {
+    const h = refusing({
+      json: { data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } } },
+      converts: true,
+    });
+    await guardOf(h).runOnce();
+    expect(restoreAudits(h).map((e) => e.outcome)).toEqual(["ok"]);
+    expect(listDecisions(h.app.db).map((d) => d.title)).toContain(`Restored Draft on ${TARGET}`);
+    const mutation = h.github.requests.findIndex((r) => r.path === "/graphql");
+    expect(
+      h.github.requests.slice(mutation + 1).some((r) => r.path === `/repos/${WEB}/pulls/17`),
+    ).toBe(true);
+    expect(pull17(h)?.draft).toBe(true);
+    expect(readGuardState(h.app.db).pullBackoff).toEqual({});
+  });
+
+  test("a failed restore backs off per pull request, persisted; success clears it", async () => {
+    const h = refusing({
+      json: { errors: [{ type: "FORBIDDEN", message: "no" }] },
+      converts: false,
+    });
+    await guardOf(h).runOnce();
+    expect(readGuardState(h.app.db).pullBackoff[TARGET]).toMatchObject({
+      failures: 1,
+      nextAttemptAt: new Date(h.now() + 2 * 60_000).toISOString(),
+      head: pullSha(17),
+      draft: false,
+    });
+
+    h.advance(60_000);
+    const inside = await guardOf(h).runOnce();
+    expect(mutations(h)).toBe(1);
+    expect(inside.notes.join()).toContain(
+      `restore-draft ${TARGET} skipped until its backoff passes`,
+    );
+    const restarted = harness({
+      writeToken: true,
+      restartOf: h,
+      config: { actions: { enforceDraft: true } },
+    });
+    const other = await guardOf(restarted).runOnce();
+    expect(other.lease).toBe(true);
+    expect(other.notes.join()).toContain("skipped until its backoff passes");
+    expect(mutations(h)).toBe(1);
+
+    h.advance(61_000);
+    await guardOf(h).runOnce();
+    expect(mutations(h)).toBe(2);
+    expect(readGuardState(h.app.db).pullBackoff[TARGET]?.failures).toBe(2);
+
+    h.advance(60_000);
+    await guardOf(h).runOnce();
+    expect(mutations(h)).toBe(2);
+    h.advance(4 * 60_000);
+    h.github.draftMutation = null;
+    await guardOf(h).runOnce();
+    expect(mutations(h)).toBe(3);
+    expect(pull17(h)?.draft).toBe(true);
+    expect(readGuardState(h.app.db).pullBackoff).toEqual({});
+  });
+
+  test("a new head or a Draft state change ends the backoff", async () => {
+    const h = refusing({
+      json: { errors: [{ type: "FORBIDDEN", message: "no" }] },
+      converts: false,
+    });
+    await guardOf(h).runOnce();
+    const pull = pull17(h);
+    if (!pull) throw new Error("no demo-web#17");
+    pull.head = { ...pull.head, sha: "f".repeat(40) };
+    h.advance(60_000);
+    await guardOf(h).runOnce();
+    expect(mutations(h)).toBe(2);
+
+    pull.draft = true;
+    h.advance(60_000);
+    await guardOf(h).runOnce();
+    expect(readGuardState(h.app.db).pullBackoff).toEqual({});
+    pull.draft = false;
+    h.advance(1_000);
+    await guardOf(h).runOnce();
+    expect(mutations(h)).toBe(3);
+  });
+});
+
 describe("failure handling", () => {
   test("backs off and raises a visible decision on repeated failure, resolves on recovery", async () => {
     const h = guarded();
@@ -579,6 +759,15 @@ describe("card rows", () => {
       repoBackoff: {
         "demo-org/backed-off": { failures: 1, nextReadAt: run, error: "synthetic 503" },
       },
+      pullBackoff: {
+        "demo-org/same#4": {
+          failures: 1,
+          nextAttemptAt: run,
+          error: "synthetic refusal",
+          head: pullSha(4),
+          draft: false,
+        },
+      },
     };
     const rows = repoGuardRows(state, [
       "demo-org/earlier",
@@ -591,6 +780,12 @@ describe("card rows", () => {
       ["demo-org/same", "ok", false],
       ["demo-org/backed-off", "failing", true],
       ["demo-org/unread", "never read", false],
+    ]);
+    expect(rows.map((r) => r.pullBackoff.map((b) => [b.number, b.error]))).toEqual([
+      [],
+      [[4, "synthetic refusal"]],
+      [],
+      [],
     ]);
   });
 });

@@ -19,6 +19,11 @@ export interface MockGitHub {
     body?: unknown;
   }>;
   rateLimit: { limit: number; remaining: number; reset: number };
+  /**
+   * Replaces the convertPullRequestToDraft answer with `json`, or with `raw` text; the pull
+   * request turns Draft only when `converts`. Null: it converts and answers isDraft true.
+   */
+  draftMutation: { json?: unknown; raw?: string; converts: boolean } | null;
   /** Per repository: branch tips and each commit's parents, for the branch and compare reads. */
   graph: Map<string, MockGraph>;
   reset(): void;
@@ -387,6 +392,7 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
     ci: freshActions(now),
     failures: [],
     rateLimit: freshRateLimit(now()),
+    draftMutation: null,
     reset() {
       state.writes.length = 0;
       state.requests.length = 0;
@@ -396,6 +402,7 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
       state.checkRuns.clear();
       state.ci = freshActions(now);
       state.rateLimit = freshRateLimit(now());
+      state.draftMutation = null;
       issueSeq = 100;
     },
   };
@@ -683,11 +690,18 @@ export function createMockGitHub(now: () => number = Date.now): MockGitHub {
       body,
       token: token(c.req.header("authorization")),
     });
-    for (const pulls of state.pulls.values()) {
-      const pull = pulls.find((p) => p.node_id === body.variables.id);
-      if (pull) pull.draft = true;
-    }
-    return c.json({ data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } } });
+    const answer = state.draftMutation;
+    if (answer?.converts ?? true)
+      for (const pulls of state.pulls.values()) {
+        const pull = pulls.find((p) => p.node_id === body.variables.id);
+        if (pull) pull.draft = true;
+      }
+    if (answer?.raw !== undefined) return c.text(answer.raw);
+    return c.json(
+      answer && "json" in answer
+        ? answer.json
+        : { data: { convertPullRequestToDraft: { pullRequest: { isDraft: true } } } },
+    );
   });
 
   app.get("/__mock/writes", (c) => c.json(state.writes));

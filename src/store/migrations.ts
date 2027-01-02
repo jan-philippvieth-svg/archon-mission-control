@@ -357,4 +357,10 @@ SET owner = substr(dedupe_key, 11, instr(substr(dedupe_key, 11), ':') - 1), proj
 WHERE category = 'ci-budget' AND dedupe_key LIKE 'ci-budget:%';
 `,
   },
+  {
+    version: 10,
+    sql: `
+ALTER TABLE draft_guard_state ADD COLUMN pull_backoff TEXT NOT NULL DEFAULT '{}';
+`,
+  },
 ];

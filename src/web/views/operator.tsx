@@ -226,7 +226,7 @@ function DraftGuardStatus(props: { ctx: PageContext }) {
         <Empty text="no repository configured" />
       ) : (
         <ul class="list">
-          {repos.map(({ repo, state: repoState, observed, stale, backoff }) => (
+          {repos.map(({ repo, state: repoState, observed, stale, backoff, pullBackoff }) => (
             <li>
               <Pill text={repoState} tone={REPO_STATE_TONE[repoState]} /> {repo}:{" "}
               {observed ? (
@@ -249,6 +249,12 @@ function DraftGuardStatus(props: { ctx: PageContext }) {
                   ; last read failed: {backoff.error}; next read <When at={backoff.nextReadAt} />
                 </>
               )}
+              {pullBackoff.map((b) => (
+                <>
+                  ; last write to #{b.number} failed: {b.error}; next attempt{" "}
+                  <When at={b.nextAttemptAt} />
+                </>
+              ))}
             </li>
           ))}
         </ul>

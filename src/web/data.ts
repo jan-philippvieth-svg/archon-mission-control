@@ -39,6 +39,7 @@ import {
   type RepoGuardRow,
   readGuardState,
   repoGuardRows,
+  repoOfPull,
   UNRECORDED,
 } from "../github/guard.ts";
 import {
@@ -401,6 +402,9 @@ export class ReadModel {
       lastErrorRepos: errorRepos,
       lastObserved: only(state.lastObserved),
       repoBackoff: only(state.repoBackoff),
+      pullBackoff: Object.fromEntries(
+        Object.entries(state.pullBackoff).filter(([target]) => visible.has(repoOfPull(target))),
+      ),
     };
     return {
       status: guardStatus(this.app.db, this.app.config, this.app.github),

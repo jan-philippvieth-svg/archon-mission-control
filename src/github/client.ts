@@ -274,6 +274,26 @@ const RATE_LIMIT_BACKOFF_MAX_MS = 15 * 60_000;
 const CONVERT_TO_DRAFT_MUTATION =
   "mutation($id: ID!) { convertPullRequestToDraft(input: { pullRequestId: $id }) { pullRequest { isDraft } } }";
 
+/** GitHub answers a refused GraphQL mutation with HTTP 200, `errors` and a null result. */
+const convertToDraftAnswerSchema = z.looseObject({
+  errors: z
+    .array(z.looseObject({ type: z.string().optional(), message: z.string().optional() }))
+    .optional(),
+  data: z
+    .looseObject({
+      convertPullRequestToDraft: z
+        .looseObject({
+          pullRequest: z.looseObject({ isDraft: z.boolean().optional() }).nullable().optional(),
+        })
+        .nullable()
+        .optional(),
+    })
+    .nullable()
+    .optional(),
+});
+
+const GRAPHQL_ERROR_CHARS = 200;
+
 export interface GitHubClientOptions {
   apiUrl: string;
   readToken?: string;
@@ -378,7 +398,11 @@ export class GitHubClient {
       throw err;
     }
     this.consecutiveLimits = 0;
-    return text ? JSON.parse(text) : null;
+    try {
+      return text ? JSON.parse(text) : null;
+    } catch {
+      throw new GitHubError(`${method} ${path} → ${res.status}: answer is not JSON`, res.status);
+    }
   }
 
   private async read<T>(path: string, schema: z.ZodType<T>): Promise<T> {
@@ -551,11 +575,30 @@ export class GitHubClient {
     };
   }
 
-  async convertToDraft(pullNodeId: string): Promise<void> {
-    await this.write("POST", "/graphql", {
-      query: CONVERT_TO_DRAFT_MUTATION,
-      variables: { id: pullNodeId },
-    });
+  /** Throws unless GitHub's answer confirms the pull request is Draft. */
+  async convertToDraft(pullNodeId: string): Promise<{ isDraft: true }> {
+    const answer = convertToDraftAnswerSchema.safeParse(
+      await this.write("POST", "/graphql", {
+        query: CONVERT_TO_DRAFT_MUTATION,
+        variables: { id: pullNodeId },
+      }),
+    );
+    const mutation = "convertPullRequestToDraft";
+    if (!answer.success) throw new GitHubError(`${mutation}: unexpected answer shape`, null);
+    const errors = answer.data.errors ?? [];
+    if (errors.length > 0) {
+      const text = errors.map((e) =>
+        `${e.type ?? "ERROR"}: ${e.message ?? "(no message)"}`.slice(0, GRAPHQL_ERROR_CHARS),
+      );
+      throw new GitHubError(`${mutation} refused: ${text.join("; ")}`, null);
+    }
+    const isDraft = answer.data.data?.convertPullRequestToDraft?.pullRequest?.isDraft;
+    if (isDraft !== true)
+      throw new GitHubError(
+        `${mutation} answered ${isDraft === false ? "isDraft false" : "without the pull request"}`,
+        null,
+      );
+    return { isDraft };
   }
 
   async updatePullBody(repo: string, number: number, body: string): Promise<void> {
