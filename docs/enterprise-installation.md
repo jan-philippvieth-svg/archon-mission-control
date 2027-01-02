@@ -330,6 +330,11 @@ that explains it.
       request Draft on GitHub itself. A refused mutation shows as `github.restore-draft`
       `failed` and "Could not restore Draft on …" with GitHub's error
       ([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)).
+- [ ] **Archon's contract.** Before stage 4, run `amc validate` and read `archon.contract`: it
+      parses every Archon response Mission Control reads, names any select gate whose options
+      read as none, and lists operations missing from Archon's OpenAPI document. With a
+      `[FAIL]` there, gates offer no choices and the automatic `finish` never fires
+      ([compatibility](compatibility.md#attention-and-answers-archon-0132)).
 - [ ] **Confirm before the next update.** `update.sh` keeps its record of the last update in
       `.amc-state/` until `rollback.sh` or `--confirm` resolves it. Once an update is healthy and
       accepted, the next update, a patch update of the same release included, needs `--confirm`

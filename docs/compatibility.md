@@ -37,10 +37,26 @@ user_message, metadata (total_cost_usd, total_tokens_in, total_tokens_out, total
 started_at, completed_at, last_activity_at, working_path, current_step_name, total_steps,
 owner_observation`. Parsing is lenient, so fields added by newer releases do not break it.
 
-From the attention list Mission Control reads each gate's `options`, as strings or as objects
-with a string `value`; a shape it does not know counts as no options. It answers a gate itself
-only by posting `{ "occurrence": …, "choose": ["finish"] }` to `answer`, and only to a gate that
-offers both `ready` and `finish` ([dispatcher](dispatcher.md#the-one-gate-mission-control-answers)).
+### Attention and answers (Archon 0.13.2)
+
+`GET /api/runs/attention?all=true` returns `{ runs, items }`. A gate the operator answers by
+choice is an item with `kind: "attention"`, `form: "select"` and `options` as objects,
+`{ id, label, does, value: { id, label, does, effect, ruling } }`. Mission Control reads each
+option as `{ id, label, does, effect }`, the id taken from `id`, else `value.id`; it also reads
+the earlier shapes, a bare string or `{ value: "<id>" }`. Options in any other shape count as
+none and are logged once per occurrence (`attention options in an unknown shape read as none`);
+`amc validate`'s `archon.contract` check names every select gate whose options read as none.
+
+`POST /api/workflows/runs/{runId}/answer` takes `{ occurrence, choose?, text? }`: `choose` holds
+declared option ids, and a message form takes `text` and no `choose`. Archon refuses an answer to
+a select gate without `choose` with HTTP 400. Mission Control sends:
+
+- on its own, only `{ "occurrence": …, "choose": ["finish"] }`, and only to a gate whose options
+  include both `finish` and `ready`, in any order
+  ([dispatcher](dispatcher.md#the-one-gate-mission-control-answers));
+- for an operator on Decisions, `choose: ["<id>"]` with the option they picked, checked against
+  the gate's options as the last tick read them, and their optional note as `text`; for a
+  message form, their `text`.
 
 Owner-died detection uses Archon's own `owner_observation = "unreachable"`. Pull requests are
 "governed" when Mission Control's database ties their head branch to a run it launched; one such

@@ -10,8 +10,14 @@ import { configSchema } from "../../src/config/schema.ts";
 const root = join(import.meta.dir, "../..");
 const doc = readFileSync(join(root, "docs/activation.md"), "utf8");
 
-/** Audit actions and the systemd slice the guide names, which look like configuration keys. */
-const NOT_KEYS = ["archon.launch", "archon.answer", "archon.resume", "archon.slice"];
+/** Audit actions, a validate check and the systemd slice the guide names, which look like keys. */
+const NOT_KEYS = [
+  "archon.launch",
+  "archon.answer",
+  "archon.resume",
+  "archon.contract",
+  "archon.slice",
+];
 
 /** The schema a dotted key names, or null; `[]` steps into an array, `<name>` into a record. */
 function schemaAt(path: string): z.ZodType | null {

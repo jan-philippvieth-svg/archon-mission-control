@@ -134,6 +134,13 @@ Updating from 0.1.0 (commit `94cde01`):
   GitHub answers `isDraft: true` and a fresh read shows the pull request Draft; otherwise it is
   audited `failed` with GitHub's error, and the pull request backs off on its own (migration 10)
   ([#24]).
+- Archon 0.13.2 sends a select gate's options as objects (`{id, label, does, value: {…}}`), which
+  Mission Control read as no options: the automatic `finish` never fired, Decisions offered no
+  choices, and a manual answer went out without `choose` and was refused with HTTP 400. Options
+  are now read by id from that shape and the earlier ones, an unknown shape is logged; the
+  automatic answer stays exactly `choose: ["finish"]` at a gate offering `finish` and `ready`;
+  Decisions offers the options and sends the chosen id, checked against the gate; and
+  `amc validate` gains the read-only `archon.contract` check ([#24]).
 
 ### Security
 

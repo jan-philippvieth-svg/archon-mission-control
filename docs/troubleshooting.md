@@ -206,6 +206,23 @@ For any refusal, check the write token with the read-only check in
 mark the pull request Draft by hand or wait for the next attempt. Accept a fix only when the pull
 request is Draft on GitHub itself, not only in the audit.
 
+## HTTP 400 when answering a gate
+
+The audit shows `archon.answer` `failed` with `→ 400`, or the Answer on Decisions reports it.
+Archon refuses an answer to a select gate that does not carry `choose` with one of the gate's
+option ids, and one that chooses from a message form. Before 0.2.0's fix, Mission Control read
+Archon 0.13.2's option objects as no options, offered a text field and sent no `choose`, and the
+Draft gate was never answered automatically. Now:
+
+1. `amc validate` shows `[PASS] archon.contract`. A `[FAIL]` naming "a select gate … whose options
+   read as none" means this Archon sends options in a shape Mission Control does not read; the
+   log has `attention options in an unknown shape read as none` with the run and occurrence.
+   Answer that gate in Archon ([compatibility](compatibility.md#attention-and-answers-archon-0132)).
+2. On Decisions, a select gate lists its options with what each does; pick one, add a note if
+   you want, and Answer. Mission Control refuses an id that is not among the gate's options as the
+   last tick read them, before anything is sent.
+3. A 409 instead means the gate's occurrence changed; reload Decisions after the next tick.
+
 ## Other
 
 | Symptom                                     | Check                                                                                                                                                                                            |

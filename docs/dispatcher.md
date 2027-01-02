@@ -60,8 +60,8 @@ area), and keep broader words that only sometimes cross the line in `confirmKeyw
 ## The one gate Mission Control answers
 
 Archon's attention list gives each gate its options. When a gate offers both `ready` (take the
-pull request out of Draft) and `finish` (finish with it still Draft), Mission Control answers
-`finish` on its own — and only:
+pull request out of Draft) and `finish` (finish with it still Draft), in any order and whatever
+else it offers, Mission Control answers `choose: ["finish"]` on its own — and only:
 
 - on a run Mission Control launched for an item;
 - while autonomy is active, which excludes the emergency stop and `access.readOnly`;
