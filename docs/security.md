@@ -40,7 +40,8 @@ tools, over stdio or `/mcp` and `/api/read/v1` on the same port. Each connection
 operator with explicit projects and an expiry, authenticates with a hashed bearer token or OAuth
 2.1 with PKCE, is re-checked on every request (revocation is immediate), rate limited and audited
 per call. Text from repositories, runs and reports comes back redacted and marked as untrusted
-data. The endpoints answer only loopback hosts unless `ai.http.exposure` is set to `external` in
+data. The endpoints answer only loopback hosts unless `ai.http.exposure` is set to `internal`
+(exact hosts on your network, bearer reads only — [Open WebUI](ai-openwebui.md)) or `external` in
 a reviewed configuration change. Connections can also be managed headless with `amc connection`
 (same rules, same audit entries; the secret is printed once). Threat model and remote exposure:
 [AI security](ai-security.md).

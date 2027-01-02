@@ -1,0 +1,98 @@
+# OPTIONAL local test stack: Open WebUI and Ollama with a small tool-calling model, reading
+# Mission Control through its read-only MCP tools. Not part of the deployment; no deploy script
+# uses it. Prerequisites and every step: docs/ai-openwebui.md#optional-local-test-stack.
+#
+# Mission Control must already be attached to the internal network "amc-ai" and configured with
+# ai.http.exposure "internal" and ai.http.internalHosts ["mission-control:4310"].
+#
+#   export WEBUI_SECRET_KEY=$(openssl rand -hex 32)
+#   docker compose -f config/examples/compose.openwebui.example.yaml --profile pull run --rm model-pull
+#   docker compose -f config/examples/compose.openwebui.example.yaml up -d
+#   open http://127.0.0.1:3000
+#
+# Images pinned by tag and digest, retrieved 2027-01-02.
+name: amc-openwebui-example
+
+services:
+  open-webui:
+    image: ghcr.io/open-webui/open-webui:v0.14.3@sha256:49abb55aed2a250949a39c37078a997b8ab3df6a4dee1affc3e52f706349d076
+    restart: unless-stopped
+    environment:
+      # Stored OAuth tokens and keys are encrypted with it; keep it stable across restarts.
+      WEBUI_SECRET_KEY: ${WEBUI_SECRET_KEY:?set WEBUI_SECRET_KEY, for example openssl rand -hex 32}
+      # Local models only.
+      ENABLE_OLLAMA_API: "true"
+      OLLAMA_BASE_URL: http://ollama:11434
+      ENABLE_OPENAI_API: "false"
+      OPENAI_API_KEY: ""
+      # Telemetry and analytics off (the image sets the first three too).
+      SCARF_NO_ANALYTICS: "true"
+      DO_NOT_TRACK: "true"
+      ANONYMIZED_TELEMETRY: "false"
+      ENABLE_OTEL: "false"
+      # No update checks or model downloads, no features that call out.
+      OFFLINE_MODE: "true"
+      ENABLE_VERSION_UPDATE_CHECK: "false"
+      ENABLE_WEB_SEARCH: "false"
+      ENABLE_IMAGE_GENERATION: "false"
+      ENABLE_CODE_EXECUTION: "false"
+      ENABLE_CODE_INTERPRETER: "false"
+      ENABLE_COMMUNITY_SHARING: "false"
+      # Mission Control needs no user identity; send none.
+      ENABLE_FORWARD_USER_INFO_HEADERS: "false"
+    volumes:
+      - open-webui:/app/backend/data
+    ports:
+      - 127.0.0.1:${OWUI_PORT:-3000}:8080
+    networks:
+      - llm
+      - amc-ai
+      - edge
+    depends_on:
+      - ollama
+
+  ollama:
+    image: ollama/ollama:0.40.26@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+    restart: unless-stopped
+    environment:
+      # Refuses ollama.com cloud models and web search.
+      OLLAMA_NO_CLOUD: "1"
+    volumes:
+      - ollama:/root/.ollama
+    networks:
+      - llm
+
+  # One-shot, with egress: downloads the model into the shared volume, then exits.
+  model-pull:
+    profiles: [pull]
+    image: ollama/ollama:0.40.26@sha256:668c3d617fb5909328accbb74eb435e2fde5573a6b8227636c6d90fa0abf52b5
+    entrypoint:
+      [
+        "/bin/sh",
+        "-c",
+        'ollama serve & sleep 5 && ollama pull "$$OWUI_MODEL" && ollama show "$$OWUI_MODEL"',
+      ]
+    environment:
+      OWUI_MODEL: ${OWUI_MODEL:-qwen3:4b}
+    volumes:
+      - ollama:/root/.ollama
+    networks:
+      - pull
+
+networks:
+  # Open WebUI and Ollama only; no route outside.
+  llm:
+    internal: true
+  # Created by Mission Control's compose.override.yaml (docs/ai-openwebui.md); no route outside.
+  amc-ai:
+    external: true
+    name: amc-ai
+  # Only to publish Open WebUI's port. A fixed bridge name so the egress check can block it.
+  edge:
+    driver_opts:
+      com.docker.network.bridge.name: owui-edge
+  pull:
+
+volumes:
+  open-webui:
+  ollama:

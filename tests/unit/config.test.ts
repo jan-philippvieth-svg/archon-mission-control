@@ -31,7 +31,7 @@ describe("configuration", () => {
       accounts: {},
     });
     expect(config.ai).toEqual({
-      http: { exposure: "loopback", allowedOrigins: [] },
+      http: { exposure: "loopback", internalHosts: [], allowedOrigins: [] },
       maxConnectionDays: 90,
       rateLimitPerMinute: 60,
     });
@@ -61,6 +61,30 @@ describe("configuration", () => {
     expect(
       parseConfig({ ai: { http: { publicUrl: "http://127.0.0.1:4310" } } }).ai.http.publicUrl,
     ).toBe("http://127.0.0.1:4310");
+  });
+
+  test("internal AI exposure needs exact Host header values, and is warned about", () => {
+    expect(() => parseConfig({ ai: { http: { exposure: "internal" } } })).toThrow(
+      /needs at least one ai.http.internalHosts entry/,
+    );
+    for (const entry of ["*", "Mission-Control:4310", "http://mission-control", "a/b", "x:80"])
+      expect(
+        () => parseConfig({ ai: { http: { exposure: "internal", internalHosts: [entry] } } }),
+        entry,
+      ).toThrow(/Host header values/);
+    const internal = parseConfig({
+      ai: {
+        http: { exposure: "internal", internalHosts: ["mission-control:4310", "192.0.2.5:4310"] },
+      },
+    });
+    expect(internal.ai.http.internalHosts).toEqual(["mission-control:4310", "192.0.2.5:4310"]);
+    expect(configIssues(internal).warnings.join("\n")).toContain(
+      'ai.http.exposure: "internal" — /mcp and /api/read/v1 answer bearer tokens for mission-control:4310, 192.0.2.5:4310',
+    );
+    const ignored = parseConfig({ ai: { http: { internalHosts: ["mission-control:4310"] } } });
+    expect(configIssues(ignored).warnings.join("\n")).toContain(
+      'ai.http.internalHosts: ignored while ai.http.exposure is "loopback"',
+    );
   });
 
   test.each(["/tmp/amc", "/var/tmp/state", "/dev/shm/x", join(tmpdir(), "amc")])(

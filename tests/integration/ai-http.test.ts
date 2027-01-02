@@ -608,6 +608,24 @@ describe("AI integrations view", () => {
     expect(html).not.toContain(" -e AMC_MCP_TOKEN=amc_");
   });
 
+  test("the exposure table names the internal hosts and no unserved public endpoint", async () => {
+    const { web } = setup({
+      auth: tokenAuth,
+      ai: {
+        http: {
+          exposure: "internal",
+          internalHosts: ["mission-control:4310"],
+          publicUrl: "https://mission-control.example.com",
+        },
+      },
+    });
+    const ops = await new Browser(web).login(TOKENS.operator);
+    const page = await (await ops.get("/ai")).text();
+    expect(page).toContain("also answers mission-control:4310 at /mcp and /api/read/v1");
+    expect(page).toContain("http://127.0.0.1:4310/mcp");
+    expect(page).not.toContain("https://mission-control.example.com/mcp");
+  });
+
   test("a realm-limited operator cannot scope, see, test or revoke connections beyond their realms", async () => {
     const { h, web } = setup({ auth: tokenAuth });
     const privateConn = connect(h, { scopes: ["cb-demo-api"] }).connection;

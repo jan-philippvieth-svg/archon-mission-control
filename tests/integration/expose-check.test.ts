@@ -75,6 +75,19 @@ describe("amc expose-check", () => {
     });
   });
 
+  test("internal exposure is reported as not public", async () => {
+    const config = prepared({
+      ai: { http: { exposure: "internal", internalHosts: ["mission-control:4310"] } },
+    });
+    const report = await runExposeCheck({ config, env: OVERLAY_ENV });
+    const check = report.checks.find((c) => c.id === "expose.config");
+    expect(check?.status).toBe("fail");
+    expect(check?.details).toEqual([
+      'ai.http.exposure is "internal"; set "external" in a reviewed change',
+      "internal exposure serves bearer tokens to mission-control:4310 only; it needs no public address (docs/ai-openwebui.md)",
+    ]);
+  });
+
   test("the prepared configuration passes offline; the database stays untouched", async () => {
     const config = prepared();
     const app = createApp({ config, secrets: {} });

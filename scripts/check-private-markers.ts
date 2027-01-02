@@ -49,6 +49,7 @@ const ALLOWED_HOSTS = [
   /^claude\.(com|ai)$/,
   /^(developers|help)\.openai\.com$/,
   /^docs\.cloud\.google\.com$/,
+  /^docs\.(openwebui|ollama)\.com$/,
   /^token\.actions\.githubusercontent\.com$/,
   /^[\w-]+$/, // single-label service names inside compose networks
 ];

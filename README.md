@@ -34,7 +34,9 @@ resumes and recovers Archon's own workflows from one prioritised backlog.
   `get_pending_decisions`, `get_recent_reports`, `get_host_health`, `get_resource_usage`,
   `get_ci_status`, `get_capacity`, `get_autonomy_status`, `get_recovery_log` and
   `get_pr_hygiene`. Connections have project scopes, an expiry and immediate revocation; text is
-  redacted and every call is audited ([AI integrations](docs/ai-integrations.md)).
+  redacted and every call is audited ([AI integrations](docs/ai-integrations.md)). A local model
+  in Open WebUI can use them too, over your internal network, with no external AI provider
+  ([Open WebUI](docs/ai-openwebui.md)).
 
 ## Safety defaults
 
@@ -125,6 +127,7 @@ Requires [Bun](https://bun.sh) 1.4.2 or newer. The demo never contacts a real Ar
 | [Backup, restore, updates](docs/backup-restore-update.md)  | deploy scripts, rollback, what a backup contains                                                    |
 | [Security](docs/security.md)                               | security concept                                                                                    |
 | [AI integrations](docs/ai-integrations.md)                 | connecting Claude, ChatGPT and other MCP clients; tested and untested paths                         |
+| [Local AI with Open WebUI](docs/ai-openwebui.md)           | optional: Open WebUI and a local model, internal exposure, per-group connections, system prompt     |
 | [Read API](docs/ai-read-api.md)                            | the fourteen read-only tools, envelope, pagination, errors, versioning                              |
 | [AI security](docs/ai-security.md)                         | threat model, prompt-injection hardening, remote exposure behind TLS                                |
 | [Go public over HTTPS](docs/https-exposure.md)             | optional Caddy overlay for hosted AI clients, `amc expose-check`, rollback                          |

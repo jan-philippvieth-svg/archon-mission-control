@@ -105,7 +105,8 @@ Compose also reads these from `.env` (they are not Mission Control settings):
 | `quota.ciMinutesPerItem.<class>`                                   | 5 / 15 / 30                                                      | CI minutes per item when the repository has no measured history                                                                                                                                                                              |
 | `quota.githubActions.enforce`                                      | `false`                                                          | hold work that would exceed `ci.accounts.<owner>.includedMinutes`                                                                                                                                                                            |
 | `quota.holdUntilConfigured`                                        | `true`                                                           | autonomous launches hold while `quota.windows` is empty or an owner of a configured repository lacks `quota.githubActions.enforce` and `ci.accounts.<owner>.includedMinutes`; an operator may still start an item                            |
-| `ai.http.exposure`                                                 | `loopback`                                                       | `loopback`: the AI endpoints answer only requests addressed to `127.0.0.1`, `localhost` or `[::1]` and refuse proxied ones; `external` also answers `ai.http.publicUrl`'s host — see [AI security](ai-security.md)                           |
+| `ai.http.exposure`                                                 | `loopback`                                                       | `loopback`: AI endpoints answer only `127.0.0.1`, `localhost` and `[::1]`, unproxied; `internal` also `ai.http.internalHosts` ([Open WebUI](ai-openwebui.md)); `external` also `ai.http.publicUrl`'s host ([AI security](ai-security.md))    |
+| `ai.http.internalHosts`                                            | `[]`                                                             | exact `Host` values, e.g. `mission-control:4310`, where `internal` exposure answers `/mcp` and `/api/read/v1` for token connections, unproxied                                                                                               |
 | `ai.http.publicUrl`                                                |                                                                  | address assistants reach Mission Control at; enables OAuth for remote connections; must be `https` unless its host is loopback                                                                                                               |
 | `ai.http.allowedOrigins`                                           | `[]`                                                             | browser origins allowed on the AI endpoints besides Mission Control's own; any other `Origin` is refused                                                                                                                                     |
 | `ai.maxConnectionDays`                                             | `90`                                                             | longest expiry of an AI connection (1–365)                                                                                                                                                                                                   |
@@ -141,12 +142,13 @@ The server refuses to start, and `amc validate` exits 2, on a schema error or wh
 window starts when it ends, a project's `workflow` is listed in `orchestrator.competingWorkflows`
 or `mergeWorkflows`, `archon.auth` is `header` without `archon.authHeader`,
 `ai.http.exposure` is `external` without an `https` `ai.http.publicUrl` or with `auth.mode`
-`local`, or `ai.http.publicUrl` is `http` on a non-loopback host. Each message
+`local`, `ai.http.exposure` is `internal` without an `ai.http.internalHosts` entry, or
+`ai.http.publicUrl` is `http` on a non-loopback host. Each message
 names the key, for example `orchestrator.timezone: "Mars/Olympus" is not an IANA time zone`.
 Warnings are logged at start and listed by `amc validate`: a realm no operator covers, a user
 realm no project uses, the all-zero placeholder token hash, Archon auth without
 `AMC_ARCHON_AUTH_VALUE`, GitHub write actions without a write token, `ai.http.exposure`
-`external`, and `archon.worktreesMount` differing from `archon.worktreesPrefix`.
+`external` or `internal`, `ai.http.internalHosts` set while exposure is not `internal`, and `archon.worktreesMount` differing from `archon.worktreesPrefix`.
 
 ### Worktree mount for recovery backups
 

@@ -39,6 +39,16 @@ import { harness, SYNTHETIC_PROJECTS } from "../fixtures/harness.ts";
 
 const PUBLIC = "https://amc.example.com";
 const LOCAL = "http://127.0.0.1:4310";
+/** How an assistant on the same Docker or internal network, such as Open WebUI, addresses it. */
+const INTERNAL = "http://mission-control:4310";
+const EXPOSURES = {
+  external: { base: PUBLIC, http: { exposure: "external", publicUrl: PUBLIC } },
+  internal: {
+    base: INTERNAL,
+    http: { exposure: "internal", internalHosts: ["mission-control:4310"], publicUrl: PUBLIC },
+  },
+} as const;
+type Exposure = keyof typeof EXPOSURES;
 const LOGINS = {
   ops: "synthetic-h-operator-login",
   biz: "synthetic-h-business-login",
@@ -50,7 +60,7 @@ const DRAFT_GATE = { message: "Take the pull request out of Draft?", options: ["
 const GOVERNED_BRANCH = "archon/task-dark-mode";
 
 /** Mission Control with every autonomous part A–G and K switched on and something pending for each. */
-async function activeAutonomy() {
+async function activeAutonomy(exposure: Exposure = "external") {
   const h = harness({
     writeToken: true,
     config: {
@@ -71,7 +81,7 @@ async function activeAutonomy() {
           },
         ],
       },
-      ai: { rateLimitPerMinute: 600, http: { exposure: "external", publicUrl: PUBLIC } },
+      ai: { rateLimitPerMinute: 600, http: EXPOSURES[exposure].http },
       actions: { enforceDraft: true, statusReports: true },
       orchestrator: { holdForeignLaunches: true, recovery: { autoAdopt: true } },
       quota: {
@@ -282,8 +292,9 @@ async function mcpHttp(
   token: string,
   name: string,
   args: unknown,
+  base = PUBLIC,
 ) {
-  const res = await web.request(`${PUBLIC}/mcp`, {
+  const res = await web.request(`${base}/mcp`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${token}`,
@@ -331,139 +342,154 @@ function expectOnlyUntrusted(envelope: unknown, markers: string[], where: string
 }
 
 describe("AI connectors under active autonomy", () => {
-  test("no AI path reaches a write while autonomy is active", async () => {
-    const { h, launched, runId } = await activeAutonomy();
-    const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
-    const service = new ReadService(h.app);
-    const http = connect(h);
-    const oauth = connect(h, { auth: "oauth", redirectUris: [`${PUBLIC}/callback`] });
-    const stdio = connect(h, { transport: "stdio" });
-    const staticToken = tokenOf(http.secret);
-    const stdioToken = tokenOf(stdio.secret);
-    const accessToken = signToken(h.app.db, {
-      k: "at",
-      c: oauth.connection.id,
-      exp: h.now() + 600_000,
-    });
-    const args = ARGS(runId);
-
-    const auditBefore = recentAudit(h.app.db, 100_000);
-    const before = dump(h);
-    const archonPosts = h.archonPosts().length;
-    const githubWrites = h.github.writes.length;
-    let toolCalls = 0;
-
-    for (const name of TOOL_NAMES) {
-      for (const input of [args[name], INVALID]) {
-        const valid = input !== INVALID;
-        const a = await service.call(http.connection.id, name, input, "read-api");
-        expect(a.ok, `read-api ${name} ${valid}`).toBe(valid);
-
-        const query = new URLSearchParams(input).toString();
-        const b = await web.request(
-          `${PUBLIC}/api/read/v1/tools/${name}${query ? `?${query}` : ""}`,
-          {
-            headers: { authorization: `Bearer ${staticToken}` },
-          },
-        );
-        expect(b.status, `/api/read/v1 ${name} ${valid}`).toBe(valid ? 200 : 400);
-
-        for (const token of [staticToken, accessToken]) {
-          const c = await mcpHttp(web, token, name, input);
-          expect(JSON.stringify(c)).toContain(valid ? '"data"' : '"invalid_input"');
-        }
-        toolCalls += 4;
-      }
-      for (const method of ["POST", "PUT", "DELETE"]) {
-        const refused = await web.request(`${PUBLIC}/api/read/v1/tools/${name}`, {
-          method,
-          headers: { authorization: `Bearer ${staticToken}` },
-        });
-        expect(refused.status, `${method} ${name}`).toBe(405);
-      }
-    }
-
-    const [server, client] = InMemoryTransport.createLinkedPair();
-    await mcpServer(service, stdio.connection.id, "mcp-stdio").connect(server);
-    const mcp = new Client({ name: "synthetic-client", version: "0.0.1" });
-    await mcp.connect(client);
-    for (const name of TOOL_NAMES)
-      for (const input of [args[name], INVALID]) {
-        const r = await mcp.callTool({ name, arguments: input });
-        expect(Boolean(r.isError), `stdio ${name}`).toBe(input === INVALID);
-        toolCalls++;
-      }
-    await mcp.close();
-
-    // An AI credential is not a dashboard session: every other route refuses it.
-    const item = `/items/${launched}`;
-    const routes = web.routes.filter(
-      (r) => r.method !== "ALL" && !/^\/(mcp|api\/read|\.well-known)/.test(r.path),
-    );
-    expect(routes.filter((r) => r.method === "POST").length).toBeGreaterThan(15);
-    for (const token of [staticToken, accessToken, stdioToken])
-      for (const r of routes) {
-        if (
-          r.method === "GET" &&
-          ["/healthz", "/static/app.css", "/static/client.js", "/login"].includes(r.path)
-        )
-          continue;
-        const path = r.path.replace("/items/:id", item).replace(/:\w+/, "x");
-        const res = await web.request(`${PUBLIC}${path}`, {
-          method: r.method,
-          headers: {
-            authorization: `Bearer ${token}`,
-            "content-type": "application/x-www-form-urlencoded",
-          },
-          ...(r.method === "POST"
-            ? {
-                body: new URLSearchParams({
-                  csrf: token,
-                  confirm: "true",
-                  mode: "disabled",
-                  engaged: "true",
-                  type: "cancel",
-                  itemId: launched,
-                  runId,
-                  grant_type: "refresh_token",
-                  refresh_token: token,
-                }).toString(),
-              }
-            : {}),
-        });
-        const location = res.headers.get("location") ?? "";
+  test.each(Object.keys(EXPOSURES) as Exposure[])(
+    "no AI path reaches a write while autonomy is active, %s exposure",
+    async (exposure) => {
+      const { base } = EXPOSURES[exposure];
+      const { h, launched, runId } = await activeAutonomy(exposure);
+      const web = createServer(h.app, { remoteAddress: () => "127.0.0.1" });
+      const service = new ReadService(h.app);
+      const http = connect(h);
+      const oauth = connect(h, { auth: "oauth", redirectUris: [`${PUBLIC}/callback`] });
+      const stdio = connect(h, { transport: "stdio" });
+      const staticToken = tokenOf(http.secret);
+      const stdioToken = tokenOf(stdio.secret);
+      const accessToken = signToken(h.app.db, {
+        k: "at",
+        c: oauth.connection.id,
+        exp: h.now() + 600_000,
+      });
+      const args = ARGS(runId);
+      // Internal hosts serve token connections only; OAuth stays on loopback.
+      const mcpTokens = exposure === "internal" ? [staticToken] : [staticToken, accessToken];
+      if (exposure === "internal")
         expect(
-          [401, 403].includes(res.status) ||
-            (res.status === 400 && path === "/oauth/token") ||
-            (res.status === 303 && location.startsWith("/login")),
-          `${r.method} ${path}: ${res.status} ${location}`,
-        ).toBe(true);
+          (
+            await web.request(`${base}/mcp`, {
+              method: "POST",
+              headers: { authorization: `Bearer ${accessToken}` },
+            })
+          ).status,
+        ).toBe(401);
+
+      const auditBefore = recentAudit(h.app.db, 100_000);
+      const before = dump(h);
+      const archonPosts = h.archonPosts().length;
+      const githubWrites = h.github.writes.length;
+      let toolCalls = 0;
+
+      for (const name of TOOL_NAMES) {
+        for (const input of [args[name], INVALID]) {
+          const valid = input !== INVALID;
+          const a = await service.call(http.connection.id, name, input, "read-api");
+          expect(a.ok, `read-api ${name} ${valid}`).toBe(valid);
+
+          const query = new URLSearchParams(input).toString();
+          const b = await web.request(
+            `${base}/api/read/v1/tools/${name}${query ? `?${query}` : ""}`,
+            {
+              headers: { authorization: `Bearer ${staticToken}` },
+            },
+          );
+          expect(b.status, `/api/read/v1 ${name} ${valid}`).toBe(valid ? 200 : 400);
+
+          for (const token of mcpTokens) {
+            const c = await mcpHttp(web, token, name, input, base);
+            expect(JSON.stringify(c)).toContain(valid ? '"data"' : '"invalid_input"');
+          }
+          toolCalls += 2 + mcpTokens.length;
+        }
+        for (const method of ["POST", "PUT", "DELETE"]) {
+          const refused = await web.request(`${base}/api/read/v1/tools/${name}`, {
+            method,
+            headers: { authorization: `Bearer ${staticToken}` },
+          });
+          expect(refused.status, `${method} ${name}`).toBe(405);
+        }
       }
 
-    expect(h.archonPosts().length).toBe(archonPosts);
-    expect(h.github.writes.length).toBe(githubWrites);
-    expect(dump(h)).toEqual(before);
-    const auditAfter = recentAudit(h.app.db, 100_000);
-    const added = auditAfter.slice(0, auditAfter.length - auditBefore.length);
-    expect(auditAfter.slice(added.length)).toEqual(auditBefore);
-    expect(added.filter((e) => e.action.startsWith("ai.tool.")).length).toBe(toolCalls);
-    for (const e of added) {
-      expect(e.action, JSON.stringify(e)).toMatch(
-        /^(ai\.tool\.|ai\.auth$|ai\.oauth\.token$|login$)/,
-      );
-      if (!e.action.startsWith("ai.tool.")) expect(e.outcome).toBe("refused");
-    }
+      const [server, client] = InMemoryTransport.createLinkedPair();
+      await mcpServer(service, stdio.connection.id, "mcp-stdio").connect(server);
+      const mcp = new Client({ name: "synthetic-client", version: "0.0.1" });
+      await mcp.connect(client);
+      for (const name of TOOL_NAMES)
+        for (const input of [args[name], INVALID]) {
+          const r = await mcp.callTool({ name, arguments: input });
+          expect(Boolean(r.isError), `stdio ${name}`).toBe(input === INVALID);
+          toolCalls++;
+        }
+      await mcp.close();
 
-    // What was pending still happens, on the dispatcher's and the guard's own turn.
-    h.github.failures.length = 0;
-    h.advance(20 * 60_000);
-    await h.app.orchestrator.tick();
-    await h.app.guard?.runOnce();
-    expect(h.archonPosts().map((p) => p.path)).toContain(`/api/workflows/runs/${runId}/answer`);
-    expect(h.github.writes.slice(githubWrites).map((w) => w.path)).toEqual(
-      expect.arrayContaining(["/repos/demo-org/demo-web/issues/40/comments", "/graphql"]),
-    );
-  });
+      // An AI credential is not a dashboard session: every other route refuses it.
+      const item = `/items/${launched}`;
+      const routes = web.routes.filter(
+        (r) => r.method !== "ALL" && !/^\/(mcp|api\/read|\.well-known)/.test(r.path),
+      );
+      expect(routes.filter((r) => r.method === "POST").length).toBeGreaterThan(15);
+      for (const token of [staticToken, accessToken, stdioToken])
+        for (const r of routes) {
+          if (
+            r.method === "GET" &&
+            ["/healthz", "/static/app.css", "/static/client.js", "/login"].includes(r.path)
+          )
+            continue;
+          const path = r.path.replace("/items/:id", item).replace(/:\w+/, "x");
+          const res = await web.request(`${base}${path}`, {
+            method: r.method,
+            headers: {
+              authorization: `Bearer ${token}`,
+              "content-type": "application/x-www-form-urlencoded",
+            },
+            ...(r.method === "POST"
+              ? {
+                  body: new URLSearchParams({
+                    csrf: token,
+                    confirm: "true",
+                    mode: "disabled",
+                    engaged: "true",
+                    type: "cancel",
+                    itemId: launched,
+                    runId,
+                    grant_type: "refresh_token",
+                    refresh_token: token,
+                  }).toString(),
+                }
+              : {}),
+          });
+          const location = res.headers.get("location") ?? "";
+          expect(
+            [401, 403].includes(res.status) ||
+              (res.status === 400 && path === "/oauth/token") ||
+              (res.status === 303 && location.startsWith("/login")),
+            `${r.method} ${path}: ${res.status} ${location}`,
+          ).toBe(true);
+        }
+
+      expect(h.archonPosts().length).toBe(archonPosts);
+      expect(h.github.writes.length).toBe(githubWrites);
+      expect(dump(h)).toEqual(before);
+      const auditAfter = recentAudit(h.app.db, 100_000);
+      const added = auditAfter.slice(0, auditAfter.length - auditBefore.length);
+      expect(auditAfter.slice(added.length)).toEqual(auditBefore);
+      expect(added.filter((e) => e.action.startsWith("ai.tool.")).length).toBe(toolCalls);
+      for (const e of added) {
+        expect(e.action, JSON.stringify(e)).toMatch(
+          /^(ai\.tool\.|ai\.auth$|ai\.oauth\.token$|login$)/,
+        );
+        if (!e.action.startsWith("ai.tool.")) expect(e.outcome).toBe("refused");
+      }
+
+      // What was pending still happens, on the dispatcher's and the guard's own turn.
+      h.github.failures.length = 0;
+      h.advance(20 * 60_000);
+      await h.app.orchestrator.tick();
+      await h.app.guard?.runOnce();
+      expect(h.archonPosts().map((p) => p.path)).toContain(`/api/workflows/runs/${runId}/answer`);
+      expect(h.github.writes.slice(githubWrites).map((w) => w.path)).toEqual(
+        expect.arrayContaining(["/repos/demo-org/demo-web/issues/40/comments", "/graphql"]),
+      );
+    },
+  );
 
   test("mandate rules, imported text and decision text reach an assistant only as untrusted-text", async () => {
     const { h, runId } = await activeAutonomy();
