@@ -103,6 +103,9 @@ The owner's answers this stage rests on:
 
 Steps:
 
+Go through [lessons from a first installation](enterprise-installation.md#lessons-from-a-first-installation)
+first.
+
 1. **Update to 0.2.0** with the runbook
    [Updating an installation built from a source checkout](backup-restore-update.md#updating-an-installation-built-from-a-source-checkout):
    rehearse the update and the rollback on a copy first ([rehearsal](backup-restore-update.md#rehearsal)),
@@ -206,6 +209,10 @@ provenance, not by branch name ([Draft guard](operator-manual.md#draft-guard)).
    repositories only ([GitHub authentication](github-auth.md#optional-write-token)); set
    `AMC_GITHUB_WRITE_TOKEN` (or `_FILE`) and `actions.enforceDraft: true`. Keep
    `github.governedBranchPrefix` at `"archon/"`: a prefix is only a hint, never provenance.
+   Run the read-only preflight of
+   [the Draft guard's write path](github-auth.md#the-draft-guards-write-path) with this token
+   on a drill pull request: GitHub's documentation does not settle whether a fine-grained token
+   may run the mutation, so drill 3a is the proof.
 2. Recreate.
 3. For the drills, add a **drill project**: a throwaway repository with synthetic content,
    registered as an Archon codebase and as a project, whose workflow opens a Draft pull request.
@@ -216,8 +223,13 @@ Drills (each on the drill project):
 - **3a, an automated pull request is restored.** Backlog → New request on the drill project, then
   Start now (autonomy stays disabled; an operator may start items). When the run has opened its
   Draft pull request, mark it ready on GitHub. Within `actions.draftGuard.intervalSeconds` (60 s)
-  it is Draft again; Decisions shows "Restored Draft on <repo>#<n>" with the evidence "work item
-  … launched by Mission Control, records branch …", and the audit `github.restore-draft`.
+  it is Draft again on GitHub itself (the pull request's page, or `isDraft` in the preflight
+  query); Decisions shows "Restored Draft on <repo>#<n>" with the evidence "work item
+  … launched by Mission Control, records branch …", and the audit `github.restore-draft` `ok`.
+  If GitHub refuses the mutation, the audit says `failed`, Decisions shows "Could not restore
+  Draft on <repo>#<n>" with GitHub's error in its text, the pull request stays ready, and the
+  guard retries only after a backoff ([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)):
+  fix the write token and repeat 3a.
 - **3b, a manual pull request on a `feat/` branch is left untouched.** Open a pull request by
   hand from `feat/drill-manual` and mark it ready. After two guard intervals it is still ready,
   with no decision and no audit entry naming it.
@@ -238,7 +250,8 @@ now show as "Draft rule on …" decisions. That is expected: resolve each with a
 
 Accept:
 
-- 3a to 3e as described; close the drill pull requests.
+- 3a to 3e as described; the 3a pull request is Draft on GitHub, not only in the audit; close
+  the drill pull requests.
 - The Operator's Draft guard card shows `active`, its last success, and per repository the
   governed and ambiguous pull requests that were not Draft.
 - The only GitHub writes in the audit since the stage started are `github.restore-draft` (and

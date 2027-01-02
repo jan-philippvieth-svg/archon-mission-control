@@ -295,6 +295,34 @@ bearer sign-ins, never the token), `ai.oauth.token`, `ai.oauth.authorize`, and
       was approved; when it is on, `amc expose-check --url https://<public host>` passes.
 - [ ] `server.trustedProxies` lists only your TLS proxy's address, never a whole network.
 
+## Lessons from a first installation
+
+Check these before the first update and before the write token goes live; each links the section
+that explains it.
+
+- [ ] **Docker access.** The `deploy/` scripts call `docker` directly. Run them as a user in the
+      `docker` group, or put a wrapper that calls `sudo -n docker` first on that user's `PATH`;
+      environment variables do not pass through `sudo`
+      ([docker that needs sudo](deploy-linux.md#docker-that-needs-sudo)).
+- [ ] **The override.** The scripts pass `compose.override.yaml`. Before a rehearsal on the same
+      host, check its networks, ports and volumes for names of production's resources
+      ([rehearsal](backup-restore-update.md#rehearsal)).
+- [ ] **Rollback image.** An update built from a source checkout tags the new image explicitly,
+      and the rollback checks the image ID it returns to. Keep the tagged image that runs now and
+      test the rollback on the database backup before the first update
+      ([source checkout update](backup-restore-update.md#updating-an-installation-built-from-a-source-checkout)).
+- [ ] **GitHub's rate limit is shared** with every other user of the same tokens' identity. With
+      many open pull requests, raise `orchestrator.tickSeconds` (for example to `300`)
+      ([configuration](configuration.md)).
+- [ ] **Read token.** A fine-grained read token has every permission
+      [listed](github-auth.md#read-only-token-default); the billing usage of a personal account
+      also needs the account permission **Plan: read**
+      ([billing usage](github-auth.md#billing-usage-optional)).
+- [ ] **Write token.** The read-only GraphQL preflight shows `viewerCanUpdate: true` on a drill
+      pull request, and activation drill 3a leaves that pull request Draft on GitHub itself. A
+      refused mutation shows as `github.restore-draft` `failed` and "Could not restore Draft on …"
+      with GitHub's error ([the Draft guard's write path](github-auth.md#the-draft-guards-write-path)).
+
 ## Change management for writes and autonomy
 
 Two keys, held by different people where possible:

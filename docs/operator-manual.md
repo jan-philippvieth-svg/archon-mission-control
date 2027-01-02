@@ -445,6 +445,15 @@ the others keep the normal interval; a run that only skips it while reading the 
 count as another failure. When the guard is off (no GitHub token, or both Draft rules off) the
 card says so and nothing else.
 
+A restore counts only when GitHub confirms it: the `convertPullRequestToDraft` answer says
+`isDraft: true` and a fresh read of the pull request with the read token shows it Draft. Anything
+else (GraphQL errors, which GitHub sends with HTTP 200, a missing result, `isDraft: false`, an
+answer that is not JSON, or a fresh read that still shows it ready) is audited
+`github.restore-draft` `failed` and raises "Could not restore Draft on <repo>#<n>" with GitHub's
+error in its text. A failed write backs off for that pull request alone, with the same doubling
+and cap as a repository's read, until its head or Draft state changes; its repository's row shows
+the error and the next attempt.
+
 ## Limits and permissions
 
 The Operator view lists slot caps, reserves, PID and zombie thresholds and budgets (see

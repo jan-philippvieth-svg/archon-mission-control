@@ -82,7 +82,7 @@ Updating from 0.1.0 (commit `94cde01`):
   by" for answered ones and "waiting" only for open operator decisions ([#18]).
 - `get_host_health` gains scope labels and host PID figures, and `list_active_runs` gains each
   run's class and evidence; existing fields keep their meaning ([#10], [#21]).
-- The database schema moves from version 4 to 9: migrations 5 to 9 add the Draft guard's state,
+- The database schema moves from version 4 to 10: migrations 5 to 10 add the Draft guard's state,
   the import record and the owner of an Actions budget alert, and rewrite stored decisions that
   named another realm's work ([#7], [#12], [#19], [#20], [#22]).
 - The `deploy/` scripts pass the operator's `compose.override.yaml` (or `.yml`) as the last
@@ -128,6 +128,12 @@ Updating from 0.1.0 (commit `94cde01`):
   `update.sh` refuses to build onto the running version's tag and records its image ID in
   `.amc-state/previous-image-id`, and `rollback.sh` points the tag back to that ID, checks that
   the container runs it, and stops before the restore when the image is gone ([#24]).
+- The Draft guard recorded a refused `convertPullRequestToDraft` as restored: GitHub answers it
+  with HTTP 200 and GraphQL errors, which the client dropped, so the audit said `ok`, Decisions
+  said "Restored Draft" and the mutation repeated every interval. A restore now counts only when
+  GitHub answers `isDraft: true` and a fresh read shows the pull request Draft; otherwise it is
+  audited `failed` with GitHub's error, and the pull request backs off on its own (migration 10)
+  ([#24]).
 
 ### Security
 

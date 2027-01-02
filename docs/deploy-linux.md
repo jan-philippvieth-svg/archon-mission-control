@@ -54,8 +54,11 @@ Where Docker is only reachable through `sudo`, put a wrapper named `docker` firs
 
 ```sh
 #!/bin/sh
-exec sudo /usr/bin/docker "$@"
+exec sudo -n /usr/bin/docker "$@"
 ```
+
+`-n` makes `sudo` fail at once instead of waiting for a password no script can type; allow the
+user to run `/usr/bin/docker` without one.
 
 `sudo` resets the environment, so the scripts pass nothing to Docker in variables: they build and
 pull with the image name and version on the command line (`docker build -t

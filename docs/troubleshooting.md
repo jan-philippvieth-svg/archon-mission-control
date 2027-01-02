@@ -176,6 +176,26 @@ where it can and leaves the rest visible.
   replaces without any error (drift). The [Draft guard](operator-manual.md#draft-guard) restores
   Draft on governed pull requests either way, but only on its next run.
 
+## The Draft guard cannot restore Draft
+
+GitHub refuses a `convertPullRequestToDraft` mutation it does not allow with HTTP 200 and a
+GraphQL `errors` array. Mission Control records such a restore only when GitHub confirms it
+([Draft guard](operator-manual.md#draft-guard)); otherwise:
+
+- the audit has `github.restore-draft` with outcome `failed` and the error;
+- Decisions shows "Could not restore Draft on <repo>#<n>" whose text carries GitHub's error type
+  and message (for example `convertPullRequestToDraft refused: FORBIDDEN: …`), and no "Restored
+  Draft on …";
+- the pull request stays ready, and the guard tries it again only after a per-pull-request
+  backoff (doubling from twice `actions.draftGuard.intervalSeconds` up to 15 minutes), or at
+  once when its head or Draft state changes; the Draft guard card shows the error and the next
+  attempt on the repository's row.
+
+Check the write token with the read-only preflight in
+[GitHub authentication](github-auth.md#the-draft-guards-write-path), fix its permissions, and
+mark the pull request Draft by hand or wait for the next attempt. Accept a fix only when the pull
+request is Draft on GitHub itself, not only in the audit.
+
 ## Other
 
 | Symptom                                     | Check                                                                                                                                                                                            |
