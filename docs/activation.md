@@ -62,7 +62,8 @@ installation's directory (`/opt/archon-mission-control` for a source checkout).
 1. **`docker compose exec mission-control amc validate`** exits 0 and shows no `[FAIL]`
    ([validation](configuration.md#validation)). Warnings explain themselves; the stages below say
    which ones to expect. `archon.contract` parses every Archon response Mission Control reads and
-   names select gates whose options read as none; it must pass before stage 4.
+   names select gates whose options read as none; before stage 4 it shows no `[FAIL]` and names
+   no missing operation.
 2. **`docker compose exec mission-control amc expose-check`.** On a loopback installation the
    AI endpoints are not public, so it exits 1 with these results: `[FAIL]` for `expose.config`,
    `expose.tls` and `expose.cookie` (nothing is exposed), `[PASS]` for `expose.routes`,
@@ -282,12 +283,13 @@ starts wait. That is expected until the cutover.
 
 Drills:
 
-- **4a, the automatic `finish` answer.** Before it, `amc validate` shows `[PASS] archon.contract`
-  ([Checks at every stage](#checks-at-every-stage)). Add a light request whose run reaches the
-  Draft gate (a select gate whose options include `ready` and `finish`). Decisions shows the
-  autonomous "Answered "finish" at <node> of run <id>; its pull request stays Draft", whose text
-  names the gate's option ids (for example "The gate offers finish, ready, rerun"), and the audit
-  `archon.answer` by `orchestrator` is `ok` with the detail `choose: ["finish"]`; the pull request
+- **4a, the automatic `finish` answer.** Before it, `amc validate` shows `archon.contract` without
+  `[FAIL]` and with no missing operation named ([Checks at every stage](#checks-at-every-stage)).
+  Add a light request whose run reaches the Draft gate (a select gate whose options include
+  `ready` and `finish`). Decisions shows the autonomous "Answered "finish" at <node> of run <id>;
+  its pull request stays Draft", whose text names the gate's option ids (for example "The gate
+  offers finish, ready, rerun"), and the audit `archon.answer` by `orchestrator` is `ok` with the
+  detail `choose: ["finish"]` (`amc audit-export` shows the detail); the pull request
   is Draft. An `archon.answer` `failed` with HTTP 400 means Archon refused the answer
   ([troubleshooting](troubleshooting.md#http-400-when-answering-a-gate)). Mission Control never
   answers `ready` or any other gate. If the workflow has no such gate, record that with the

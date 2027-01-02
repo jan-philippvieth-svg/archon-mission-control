@@ -214,14 +214,17 @@ option ids, and one that chooses from a message form. Before 0.2.0's fix, Missio
 Archon 0.13.2's option objects as no options, offered a text field and sent no `choose`, and the
 Draft gate was never answered automatically. Now:
 
-1. `amc validate` shows `[PASS] archon.contract`. A `[FAIL]` naming "a select gate … whose options
-   read as none" means this Archon sends options in a shape Mission Control does not read; the
+1. `amc validate` shows `archon.contract` without `[FAIL]`. A `[FAIL]` naming "a select gate …
+   whose options read as none" means this Archon sends options in a shape Mission Control does not read; the
    log has `attention options in an unknown shape read as none` with the run and occurrence.
    Answer that gate in Archon ([compatibility](compatibility.md#attention-and-answers-archon-0132)).
 2. On Decisions, a select gate lists its options with what each does; pick one, add a note if
    you want, and Answer. Mission Control refuses an id that is not among the gate's options as the
    last tick read them, before anything is sent.
-3. A 409 instead means the gate's occurrence changed; reload Decisions after the next tick.
+3. "no longer waits at occurrence …, or its options could not be read" means the gate was
+   already answered or changed since the last tick, or that tick could not read Archon's
+   attention list; nothing was sent. A 409 from Archon on a text answer means the same. Reload
+   Decisions after the next tick.
 
 ## Other
 

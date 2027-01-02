@@ -332,8 +332,9 @@ that explains it.
       ([troubleshooting](troubleshooting.md#the-draft-guard-cannot-restore-draft)).
 - [ ] **Archon's contract.** Before stage 4, run `amc validate` and read `archon.contract`: it
       parses every Archon response Mission Control reads, names any select gate whose options
-      read as none, and lists operations missing from Archon's OpenAPI document. With a
-      `[FAIL]` there, gates offer no choices and the automatic `finish` never fires
+      read as none, and warns about operations missing from Archon's OpenAPI document. A
+      `[FAIL]` names the response it could not read; a select gate whose options read as none
+      offers no choices and gets no automatic `finish`
       ([compatibility](compatibility.md#attention-and-answers-archon-0132)).
 - [ ] **Confirm before the next update.** `update.sh` keeps its record of the last update in
       `.amc-state/` until `rollback.sh` or `--confirm` resolves it. Once an update is healthy and
