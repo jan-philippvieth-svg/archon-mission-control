@@ -444,6 +444,14 @@ describe("attention gates", () => {
     await expect(answer(question.id, { choose: "finish" })).rejects.toThrow(
       "Archon lists no options for this gate",
     );
+    await expect(
+      h.app.orchestrator.operatorAction(
+        { type: "answer", runId: select.id, occurrence: `${select.id}:2`, choose: "finish" },
+        operator,
+      ),
+    ).rejects.toThrow(
+      `run ${select.id} no longer waits at occurrence ${select.id}:2, or its options could not be read`,
+    );
     expect(answers(h)).toEqual([]);
 
     await answer(select.id, { choose: "ready", text: "synthetic note" });

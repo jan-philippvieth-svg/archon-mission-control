@@ -293,6 +293,29 @@ describe("answering a gate on Decisions", () => {
       { occurrence: `${run.id}:1`, choose: ["rerun"], text: "synthetic note" },
     ]);
   });
+
+  test("an option chosen with the note left empty is sent without text", async () => {
+    const { h, web } = setup(tokenAuth);
+    const run = h.archon.runs.find((r) => r.id === "run-web-0004");
+    if (!run) throw new Error("fixture missing");
+    run.gate = { message: "Synthetic select gate", options: ["finish", "ready", "rerun"] };
+    await h.app.orchestrator.tick();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+
+    const sent = await ops.post("/actions/orchestrator", {
+      type: "answer",
+      runId: run.id,
+      occurrence: `${run.id}:1`,
+      choose: "rerun",
+      text: "",
+      csrf: await ops.csrf("/decisions"),
+    });
+    expect(flash(sent, "ok")).toBe(`answer sent for run ${run.id}`);
+    expect(h.archonPosts().map((p) => p.body)).toEqual([
+      { occurrence: `${run.id}:1`, choose: ["rerun"] },
+    ]);
+  });
 });
 
 describe("read-only instance", () => {

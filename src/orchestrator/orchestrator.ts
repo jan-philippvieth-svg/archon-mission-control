@@ -1838,6 +1838,10 @@ export class Orchestrator {
       if (!action.text) throw new ActionError("this gate is answered with text");
       return undefined;
     }
+    if (!gate)
+      throw new ActionError(
+        `"${action.choose}" cannot be chosen: run ${action.runId} no longer waits at occurrence ${action.occurrence}, or its options could not be read; reload Decisions after the next tick`,
+      );
     if (!ids.includes(action.choose))
       throw new ActionError(
         ids.length > 0
