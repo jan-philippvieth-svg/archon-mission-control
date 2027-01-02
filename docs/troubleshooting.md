@@ -193,7 +193,16 @@ GraphQL `errors` array. Mission Control records such a restore only when GitHub 
   succeeds, when it is no longer needed (the pull request fixed by hand, or the rule turned off),
   or when the pull request closes.
 
-Check the write token with the read-only preflight in
+**`FORBIDDEN: Resource not accessible by personal access token`.** The write token lacks a
+permission the mutation needs, even though it can read the pull request and GitHub reports
+`viewerCanUpdate: true` for it. GitHub's answer does not name the permission. The candidate,
+being verified, is **Contents: Read and write**, which lets the token push commits; weigh that
+and find out on a drill repository with a drill-only token first, as in
+[verifying the write token](github-auth.md#verifying-the-write-token). If you do not accept
+Contents: Read and write, turn `actions.enforceDraft` off
+([what it costs](github-auth.md#what-contents-read-and-write-costs)).
+
+For any refusal, check the write token with the read-only check in
 [GitHub authentication](github-auth.md#the-draft-guards-write-path), fix its permissions, and
 mark the pull request Draft by hand or wait for the next attempt. Accept a fix only when the pull
 request is Draft on GitHub itself, not only in the audit.

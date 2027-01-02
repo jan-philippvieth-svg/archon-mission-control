@@ -205,14 +205,20 @@ Rollback: `access.readOnly: true`, recreate.
 The Draft guard writes only to pull requests Mission Control's own runs produced, identified by
 provenance, not by branch name ([Draft guard](operator-manual.md#draft-guard)).
 
-1. Create a fine-grained write token with **Pull requests: Read and write** on the governed
-   repositories only ([GitHub authentication](github-auth.md#optional-write-token)); set
-   `AMC_GITHUB_WRITE_TOKEN` (or `_FILE`) and `actions.enforceDraft: true`. Keep
-   `github.governedBranchPrefix` at `"archon/"`: a prefix is only a hint, never provenance.
-   Run the read-only preflight of
-   [the Draft guard's write path](github-auth.md#the-draft-guards-write-path) with this token
-   on a drill pull request: GitHub's documentation does not settle whether a fine-grained token
-   may run the mutation, so drill 3a is the proof.
+1. Find the write token's permission set first, with a drill-only token on a throwaway drill
+   repository ([verifying the write token](github-auth.md#verifying-the-write-token)): a
+   fine-grained token with **Pull requests: Read and write** alone was observed to be refused
+   (`FORBIDDEN: Resource not accessible by personal access token`) although it showed
+   `viewerCanUpdate: true`. **Contents: Read and write** is the candidate, being verified, and
+   lets the token push commits; if you do not accept that
+   ([what it costs](github-auth.md#what-contents-read-and-write-costs)), or neither set worked,
+   leave `actions.enforceDraft` off and do not continue this stage.
+   Then create the production write token with the permission set that worked, on the governed
+   repositories only (with the drill project's repository of step 3 while the drills run), with a
+   short expiry ([GitHub authentication](github-auth.md#optional-write-token));
+   set `AMC_GITHUB_WRITE_TOKEN_FILE` (or `AMC_GITHUB_WRITE_TOKEN`) and
+   `actions.enforceDraft: true`. Keep `github.governedBranchPrefix` at `"archon/"`: a prefix is
+   only a hint, never provenance. Drill 3a proves the production token.
 2. Recreate.
 3. For the drills, add a **drill project**: a throwaway repository with synthetic content,
    registered as an Archon codebase and as a project, whose workflow opens a Draft pull request.
@@ -223,8 +229,8 @@ Drills (each on the drill project):
 - **3a, an automated pull request is restored.** Backlog → New request on the drill project, then
   Start now (autonomy stays disabled; an operator may start items). When the run has opened its
   Draft pull request, mark it ready on GitHub. Within `actions.draftGuard.intervalSeconds` (60 s)
-  it is Draft again on GitHub itself (the pull request's page, or `isDraft` in the preflight
-  query); Decisions shows "Restored Draft on <repo>#<n>" with the evidence "work item
+  it is Draft again on GitHub itself (the pull request's page, or `isDraft` in the read-only
+  check); Decisions shows "Restored Draft on <repo>#<n>" with the evidence "work item
   … launched by Mission Control, records branch …", and the audit `github.restore-draft` `ok`.
   If GitHub refuses the mutation, the audit says `failed`, Decisions shows "Could not restore
   Draft on <repo>#<n>" with GitHub's error in its text, the pull request stays ready, and the

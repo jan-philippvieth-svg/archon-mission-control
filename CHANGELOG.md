@@ -175,6 +175,12 @@ These are documented and not removed by this release.
   out now applies to every script run, including `uninstall.sh`. `94cde01`'s scripts still drop
   it, so roll back from 0.2.0 with 0.2.0's `rollback.sh`, and check a copy's override before a
   rehearsal ([backup, restore and updates](docs/backup-restore-update.md)).
+- **The Draft guard's write token may need Contents: Read and write**: GitHub refused
+  `convertPullRequestToDraft` to a fine-grained token with Pull requests: Read and write
+  (`FORBIDDEN: Resource not accessible by personal access token`). Contents: Read and write, which
+  lets the token push, is the candidate, being verified; check it on a drill repository before
+  turning `actions.enforceDraft` on
+  ([GitHub authentication](docs/github-auth.md#the-draft-guards-write-path), [#24]).
 - The Backlog's ↑/↓ moves an item past all neighbours with the same priority ([#14], [#17],
   [#18]).
 
