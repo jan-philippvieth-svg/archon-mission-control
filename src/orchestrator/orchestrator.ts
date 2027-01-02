@@ -83,6 +83,7 @@ import {
   isDraftExitGate,
   isRateLimitFailure,
   isWorkflowScopeFailure,
+  optionIds,
   statusReportBody,
   workflowScopeRecovery,
 } from "./dispatch.ts";
@@ -129,7 +130,8 @@ export type OperatorAction =
   | { type: "recover"; runId: string; confirm: boolean }
   | { type: "approve"; runId: string; comment?: string }
   | { type: "reject"; runId: string; reason?: string }
-  | { type: "answer"; runId: string; occurrence: string; text: string }
+  /** A select gate takes `choose`, one of its option ids, with `text` as an optional note. */
+  | { type: "answer"; runId: string; occurrence: string; choose?: string; text?: string }
   | { type: "requeue"; itemId: string; decisionId?: string }
   | { type: "dismissDecision"; decisionId: string; note: string }
   | { type: "cancelLaunchedRuns"; confirm: boolean };
@@ -1364,7 +1366,7 @@ export class Orchestrator {
           .query<{ item_id: string | null }, [string]>("SELECT item_id FROM runs WHERE id = ?")
           .get(a.runId)?.item_id ?? null;
       const evidence: Evidence[] = [{ label: `Archon run ${a.runId}`, url: this.runUrl(a.runId) }];
-      if (a.options?.length) evidence.push({ label: "Options", detail: a.options.join(", ") });
+      if (a.options?.length) evidence.push({ label: "Options", detail: optionIds(a).join(", ") });
       if (itemId && isDraftExitGate(a)) {
         const answer = await this.answerDraftExitGate(a, itemId, key, report);
         if (answer === null) continue;
@@ -1443,7 +1445,7 @@ export class Orchestrator {
         itemId,
         runId: a.runId,
         title: `Answered "${DRAFT_EXIT_FINISH}" at ${a.node ?? "the Draft gate"} of run ${a.runId}; its pull request stays Draft`,
-        why: `The gate offers ${a.options?.join(", ")}. Mission Control answers this gate on its own and only ever with "${DRAFT_EXIT_FINISH}", which keeps the pull request Draft; taking it out of Draft, merging and every other gate stay with an operator.`,
+        why: `The gate offers ${optionIds(a).join(", ")}. Mission Control answers this gate on its own and only ever with "${DRAFT_EXIT_FINISH}", which keeps the pull request Draft; taking it out of Draft, merging and every other gate stay with an operator.`,
         evidence: [{ label: `Archon run ${a.runId}`, url: this.runUrl(a.runId) }],
         dedupeKey: key,
       },
@@ -1819,6 +1821,30 @@ export class Orchestrator {
       .query<{ data: string }, [string]>("SELECT data FROM runs WHERE id = ?")
       .get(runId);
     return row ? (JSON.parse(row.data) as ArchonRun) : null;
+  }
+
+  /**
+   * Archon refuses an answer to a gate with options unless `choose` names one of them, and one
+   * that chooses from a gate without options. Checked against the gate as the last tick read it.
+   */
+  private answerChoice(action: Extract<OperatorAction, { type: "answer" }>): string[] | undefined {
+    const gate = this.lastAttention()?.find(
+      (a) => a.runId === action.runId && a.occurrence === action.occurrence,
+    );
+    const ids = gate ? optionIds(gate) : [];
+    if (action.choose === undefined) {
+      if (ids.length > 0)
+        throw new ActionError(`choose one of this gate's options: ${ids.join(", ")}`);
+      if (!action.text) throw new ActionError("this gate is answered with text");
+      return undefined;
+    }
+    if (!ids.includes(action.choose))
+      throw new ActionError(
+        ids.length > 0
+          ? `"${action.choose}" is not one of this gate's options: ${ids.join(", ")}`
+          : `"${action.choose}" cannot be chosen: Archon lists no options for this gate`,
+      );
+    return [action.choose];
   }
 
   /** The attention list as the last tick read it; null when that read failed. */
@@ -2343,16 +2369,18 @@ export class Orchestrator {
           () => this.d.archon.reject(action.runId, action.reason),
         );
         break;
-      case "answer":
+      case "answer": {
+        const choose = this.answerChoice(action);
         r = await this.act(
           "answer",
           "answer",
           target,
-          { occurrence: action.occurrence },
+          { occurrence: action.occurrence, ...(choose ? { choose } : {}) },
           actor,
-          () => this.d.archon.answer(action.runId, action.occurrence, action.text),
+          () => this.d.archon.answer(action.runId, action.occurrence, action.text, choose),
         );
         break;
+      }
     }
     if (!r.ok) throw new ActionError(r.error);
     return `${action.type} sent for run ${action.runId}`;

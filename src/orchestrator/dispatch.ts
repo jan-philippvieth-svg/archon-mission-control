@@ -9,16 +9,19 @@ export const DRAFT_EXIT_FINISH = "finish";
 /** The option that would take the pull request out of Draft; Mission Control never sends it. */
 const DRAFT_EXIT_READY = "ready";
 
+/** The ids of the answers a gate offers, in Archon's order. */
+export function optionIds(a: AttentionItem): string[] {
+  return (a.options ?? []).map((o) => o.id);
+}
+
 /**
- * The gate that asks whether to take a pull request out of Draft offers exactly these two
- * answers among its options. Without an occurrence an answer cannot be addressed.
+ * The gate that asks whether to take a pull request out of Draft offers both these answers among
+ * its options, in any order. Without an occurrence an answer cannot be addressed.
  */
 export function isDraftExitGate(a: AttentionItem): a is AttentionItem & { occurrence: string } {
-  const options = a.options ?? [];
+  const ids = optionIds(a);
   return (
-    a.occurrence !== undefined &&
-    options.includes(DRAFT_EXIT_FINISH) &&
-    options.includes(DRAFT_EXIT_READY)
+    a.occurrence !== undefined && ids.includes(DRAFT_EXIT_FINISH) && ids.includes(DRAFT_EXIT_READY)
   );
 }
 

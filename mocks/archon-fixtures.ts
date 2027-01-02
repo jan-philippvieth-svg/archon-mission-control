@@ -133,8 +133,11 @@ const seeds: RunSeed[] = [
 
 export interface SyntheticRun extends ArchonRun {
   nodes: Array<{ node_id: string; state: string; error?: string }>;
-  /** What the run's gate asks while it is paused; a plan approval by default. */
-  gate?: { message: string; options?: string[] };
+  /**
+   * What the run's gate asks while it is paused; a plan approval by default. Options are served
+   * as Archon 0.13.2's select form, or as the bare strings of earlier builds when `legacy`.
+   */
+  gate?: { message: string; options?: string[]; legacy?: boolean };
 }
 
 export function syntheticRuns(now: number): SyntheticRun[] {

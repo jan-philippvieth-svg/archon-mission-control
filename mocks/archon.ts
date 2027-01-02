@@ -166,14 +166,18 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
         ...state.runs
           .filter((r) => r.status === "paused" && !attentionAnswered.has(r.id))
           .map((r) => ({
-            kind: "awaiting_response",
+            kind: r.gate?.options && !r.gate.legacy ? "attention" : "awaiting_response",
             runId: r.id,
             workflow: r.workflow_name,
             node: r.current_step_name ?? "gate",
             occurrence: `${r.id}:1`,
             message:
               r.gate?.message ?? "Approve the synthetic plan before implementation continues?",
-            ...(r.gate?.options ? { options: r.gate.options } : {}),
+            ...(r.gate?.options
+              ? r.gate.legacy
+                ? { options: r.gate.options }
+                : { form: "select", options: r.gate.options.map(selectOption) }
+              : {}),
             pausedAt: r.last_activity_at,
           })),
         ...state.usageLimits.map((l) => ({ kind: "usage_limit", ...l })),
@@ -306,6 +310,12 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
     control(gate, (run) => {
       if (run.status !== "paused")
         return Response.json({ error: "Run is not waiting" }, { status: 400 });
+      const chosen = state.actions.at(-1)?.body as { choose?: unknown } | null;
+      if (gate === "answer" && run.gate?.options && !run.gate.legacy && !validChoice(run, chosen))
+        return Response.json(
+          { error: "choose must name one of the declared options" },
+          { status: 400 },
+        );
       attentionAnswered.add(run.id);
       if (gate === "reject") terminal(run, "cancelled");
       else run.status = "running";
@@ -343,4 +353,30 @@ export function createMockArchon(opts: MockArchonOptions = {}): MockArchon {
   });
 
   return state;
+}
+
+const SELECT_LABELS: Record<string, { label: string; does: string }> = {
+  finish: {
+    label: "Finish, leave as draft",
+    does: "Ends the run with the pull request left as an open draft.",
+  },
+  ready: { label: "Mark the pull request ready", does: "Takes the pull request out of draft." },
+  rerun: { label: "Rerun delivery", does: "Runs the delivery stage again with a note." },
+};
+
+/** One option of Archon 0.13.2's select form, with synthetic wording. */
+function selectOption(id: string) {
+  const { label, does } = SELECT_LABELS[id] ?? { label: `Synthetic ${id}`, does: "Synthetic." };
+  return { id, label, does, value: { id, label, does, effect: id, ruling: "" } };
+}
+
+/** Archon accepts a select answer only when `choose` holds one declared option id. */
+function validChoice(run: SyntheticRun, body: { choose?: unknown } | null): boolean {
+  const choose = body?.choose;
+  return (
+    Array.isArray(choose) &&
+    choose.length === 1 &&
+    typeof choose[0] === "string" &&
+    (run.gate?.options ?? []).includes(choose[0])
+  );
 }

@@ -257,6 +257,44 @@ describe("operator surfaces say what holds", () => {
   });
 });
 
+describe("answering a gate on Decisions", () => {
+  test("a select gate offers its options with what each does and sends the chosen id", async () => {
+    const { h, web } = setup(tokenAuth);
+    const run = h.archon.runs.find((r) => r.id === "run-web-0004");
+    if (!run) throw new Error("fixture missing");
+    run.gate = { message: "Synthetic select gate", options: ["finish", "ready", "rerun"] };
+    await h.app.orchestrator.tick();
+    const ops = new Browser(web);
+    await ops.login(TOKENS.operator);
+
+    const gate = (await (await ops.get("/decisions")).text())
+      .split("<li>")
+      .find((li) => li.includes("Synthetic select gate"));
+    expect(gate).toContain('<input type="radio" name="choose" value="rerun" required=""/>');
+    expect(gate).toContain("Mark the pull request ready");
+    expect(gate).toContain("Takes the pull request out of draft.");
+    expect(gate).not.toContain('placeholder="answer"');
+
+    const answer = { type: "answer", runId: run.id, occurrence: `${run.id}:1` };
+    const refused = await ops.post("/actions/orchestrator", {
+      ...answer,
+      choose: "merge",
+      csrf: await ops.csrf("/decisions"),
+    });
+    expect(flash(refused)).toContain('"merge" is not one of this gate\'s options');
+    const sent = await ops.post("/actions/orchestrator", {
+      ...answer,
+      choose: "rerun",
+      text: "synthetic note",
+      csrf: await ops.csrf("/decisions"),
+    });
+    expect(flash(sent, "ok")).toBe(`answer sent for run ${run.id}`);
+    expect(h.archonPosts().map((p) => p.body)).toEqual([
+      { occurrence: `${run.id}:1`, choose: ["rerun"], text: "synthetic note" },
+    ]);
+  });
+});
+
 describe("read-only instance", () => {
   test("the Operator page shows the Draft guard observing without writing", async () => {
     const { h, web } = setup({

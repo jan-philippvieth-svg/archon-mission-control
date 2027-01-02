@@ -347,7 +347,10 @@ describe("attention gates", () => {
     options: ["ready", "finish"],
   };
 
-  async function pausedAtGate(h: Harness, gate: { message: string; options?: string[] }) {
+  async function pausedAtGate(
+    h: Harness,
+    gate: { message: string; options?: string[]; legacy?: boolean },
+  ) {
     const id = createItem(h, `Gate task ${h.archon.runs.length}`);
     await h.app.orchestrator.tick();
     await h.app.orchestrator.operatorAction({ type: "start", itemId: id }, operator);
@@ -381,6 +384,74 @@ describe("attention gates", () => {
     h.advance(30_000);
     await h.app.orchestrator.tick();
     expect(answers(h)).toHaveLength(1);
+  });
+
+  test.each([
+    [["finish", "ready", "rerun"]],
+    [["ready", "finish", "rerun"]],
+    [["rerun", "ready", "finish"]],
+  ])('the Draft gate offering %p is answered exactly "finish"', async (options) => {
+    const h = dispatcher();
+    const run = await pausedAtGate(h, { ...draftGate, options });
+    continuous(h);
+    await h.app.orchestrator.tick();
+    expect(answers(h)).toEqual([
+      {
+        method: "POST",
+        path: `/api/workflows/runs/${run.id}/answer`,
+        body: { occurrence: `${run.id}:1`, choose: ["finish"] },
+      },
+    ]);
+  });
+
+  test('a gate without "finish" is never answered, not even with "ready" or "rerun"', async () => {
+    const h = dispatcher();
+    await pausedAtGate(h, { ...draftGate, options: ["ready", "rerun"] });
+    continuous(h);
+    await h.app.orchestrator.tick();
+    expect(answers(h)).toEqual([]);
+    const [gate] = open(h, "gate:");
+    expect(gate?.evidence).toContainEqual({ label: "Options", detail: "ready, rerun" });
+  });
+
+  test('a Draft gate in the earlier string shape is still answered "finish"', async () => {
+    const h = dispatcher();
+    const run = await pausedAtGate(h, { ...draftGate, legacy: true });
+    continuous(h);
+    await h.app.orchestrator.tick();
+    expect(answers(h).map((p) => p.body)).toEqual([
+      { occurrence: `${run.id}:1`, choose: ["finish"] },
+    ]);
+  });
+
+  test("an operator answers a select gate with one of its option ids, a message gate with text", async () => {
+    const h = dispatcher();
+    const select = await pausedAtGate(h, { ...draftGate, options: ["finish", "ready", "rerun"] });
+    const question = await pausedAtGate(h, { message: "Which synthetic path?" });
+    await h.app.orchestrator.tick();
+    const answer = (runId: string, rest: { choose?: string; text?: string }) =>
+      h.app.orchestrator.operatorAction(
+        { type: "answer", runId, occurrence: `${runId}:1`, ...rest },
+        operator,
+      );
+
+    await expect(answer(select.id, { choose: "merge" })).rejects.toThrow(
+      '"merge" is not one of this gate\'s options: finish, ready, rerun',
+    );
+    await expect(answer(select.id, { text: "synthetic note" })).rejects.toThrow(
+      "choose one of this gate's options: finish, ready, rerun",
+    );
+    await expect(answer(question.id, { choose: "finish" })).rejects.toThrow(
+      "Archon lists no options for this gate",
+    );
+    expect(answers(h)).toEqual([]);
+
+    await answer(select.id, { choose: "ready", text: "synthetic note" });
+    await answer(question.id, { text: "the synthetic one" });
+    expect(answers(h).map((p) => p.body)).toEqual([
+      { occurrence: `${select.id}:1`, choose: ["ready"], text: "synthetic note" },
+      { occurrence: `${question.id}:1`, text: "the synthetic one" },
+    ]);
   });
 
   test("with autonomy off, under the emergency stop or on a run Mission Control did not launch, nothing is answered", async () => {

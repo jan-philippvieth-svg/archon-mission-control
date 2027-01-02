@@ -1,6 +1,7 @@
 // Subsets of Archon 0.13.2 wire shapes. Objects are loose so fields added by newer Archon
 // releases pass through without breaking parsing.
 import { z } from "zod";
+import { log } from "../log.ts";
 
 export const runStatuses = [
   "pending",
@@ -87,7 +88,79 @@ export const runDetailSchema = z.looseObject({
 });
 export type RunDetail = z.infer<typeof runDetailSchema>;
 
-export const attentionItemSchema = z.looseObject({
+/** One answer a gate offers; `choose` in Archon's answer body carries its `id`. */
+export interface AttentionOption {
+  id: string;
+  label: string;
+  does?: string;
+  effect?: string;
+}
+
+const optionValueSchema = z.looseObject({
+  id: z.string().min(1).optional(),
+  label: z.string().optional(),
+  does: z.string().optional(),
+  effect: z.string().optional(),
+});
+
+/**
+ * Archon 0.13.2 sends `{id, label, does, value: {id, label, does, effect, ruling}}`; earlier
+ * builds sent a bare string or `{value: string}`.
+ */
+const attentionOptionSchema = z
+  .union([
+    z.string().min(1),
+    z.looseObject({
+      id: z.string().min(1).optional(),
+      label: z.string().optional(),
+      does: z.string().optional(),
+      value: z
+        .union([z.string().min(1), optionValueSchema])
+        .nullable()
+        .optional(),
+    }),
+  ])
+  .transform((o, ctx): AttentionOption => {
+    if (typeof o === "string") return { id: o, label: o };
+    const value: z.infer<typeof optionValueSchema> =
+      typeof o.value === "string" ? { id: o.value } : (o.value ?? {});
+    const id = o.id ?? value.id;
+    if (!id) {
+      ctx.addIssue({ code: "custom", message: "option without an id" });
+      return z.NEVER;
+    }
+    const does = o.does || value.does;
+    return {
+      id,
+      label: o.label || value.label || id,
+      ...(does ? { does } : {}),
+      ...(value.effect ? { effect: value.effect } : {}),
+    };
+  });
+
+const unknownOptionShapesLogged = new Set<string>();
+
+/** A shape this client does not know reads as no options, logged once per occurrence. */
+function attentionOptions(
+  item: { runId: string; occurrence?: string },
+  raw: unknown,
+): AttentionOption[] | undefined {
+  if (raw === undefined) return undefined;
+  const parsed = attentionOptionSchema.array().safeParse(raw);
+  if (parsed.success) return parsed.data;
+  const key = `${item.runId}:${item.occurrence ?? ""}`;
+  if (!unknownOptionShapesLogged.has(key)) {
+    unknownOptionShapesLogged.add(key);
+    log.warn("attention options in an unknown shape read as none", {
+      runId: item.runId,
+      occurrence: item.occurrence ?? null,
+      issue: parsed.error.issues[0]?.message ?? null,
+    });
+  }
+  return undefined;
+}
+
+const attentionItemFields = z.object({
   kind: z.enum(["attention", "awaiting_response", "usage_limit", "unreadable"]),
   runId: z.string(),
   workflow: z.string(),
@@ -97,12 +170,23 @@ export const attentionItemSchema = z.looseObject({
   pausedAt: z.string().nullable().optional(),
   resetAt: z.string().optional(),
   detail: z.string().optional(),
-  /** The answers a gate offers; a shape this client does not know reads as none. */
-  options: z
-    .array(z.union([z.string(), z.looseObject({ value: z.string() }).transform((o) => o.value)]))
-    .optional()
-    .catch(undefined),
+  /** `select` for a gate that is answered with `choose`, `message` for free text. */
+  form: z.string().optional(),
 });
+
+export const attentionItemSchema = z
+  .looseObject({ ...attentionItemFields.shape, options: z.unknown().optional() })
+  .transform(
+    ({
+      options,
+      ...item
+    }): z.infer<typeof attentionItemFields> & {
+      options?: AttentionOption[];
+    } => {
+      const parsed = attentionOptions(item, options);
+      return parsed ? { ...item, options: parsed } : item;
+    },
+  );
 export type AttentionItem = z.infer<typeof attentionItemSchema>;
 
 export const attentionSchema = z.looseObject({

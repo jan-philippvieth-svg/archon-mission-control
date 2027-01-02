@@ -1,5 +1,6 @@
 import type { Child } from "hono/jsx";
 import { REQUIRED_OPERATIONS } from "../../archon/compat.ts";
+import type { AttentionItem } from "../../archon/types.ts";
 import type { RepoGuardState } from "../../github/guard.ts";
 import type { Decision } from "../../orchestrator/decisions.ts";
 import { readState } from "../../orchestrator/state.ts";
@@ -543,7 +544,7 @@ export function OperatorPage(props: {
   );
 }
 
-function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: string | null }) {
+function DecisionActions(props: { ctx: PageContext; d: Decision; gate: AttentionItem | null }) {
   const { ctx, d } = props;
   const run = (type: string, extra: Record<string, string> = {}) => ({
     type,
@@ -578,10 +579,25 @@ function DecisionActions(props: { ctx: PageContext; d: Decision; occurrence: str
             "Approve",
           )}
           {form(run("reject"), <input name="reason" placeholder="reason (optional)" />, "Reject")}
-          {props.occurrence &&
+          {props.gate?.occurrence &&
             form(
-              run("answer", { occurrence: props.occurrence }),
-              <input name="text" required placeholder="answer" />,
+              run("answer", { occurrence: props.gate.occurrence }),
+              props.gate.options?.length ? (
+                <>
+                  <fieldset class="choices">
+                    <legend>Archon's options</legend>
+                    {props.gate.options.map((o) => (
+                      <label>
+                        <input type="radio" name="choose" value={o.id} required /> {o.label}
+                        {o.does && <span class="muted"> — {o.does}</span>}
+                      </label>
+                    ))}
+                  </fieldset>
+                  <input name="text" placeholder="note (optional)" />
+                </>
+              ) : (
+                <input name="text" required placeholder="answer" />
+              ),
               "Answer",
             )}
         </>
@@ -691,7 +707,7 @@ export function DecisionsPage(props: { ctx: PageContext }) {
                   <DecisionActions
                     ctx={ctx}
                     d={d}
-                    occurrence={attention.find((a) => a.runId === d.runId)?.occurrence ?? null}
+                    gate={attention.find((a) => a.runId === d.runId) ?? null}
                   />
                 )}
               </li>

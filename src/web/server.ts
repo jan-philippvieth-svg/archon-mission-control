@@ -178,7 +178,8 @@ const operatorActionSchema: z.ZodType<OperatorAction> = z.discriminatedUnion("ty
     type: z.literal("answer"),
     runId: z.string().min(1),
     occurrence: z.string().min(1),
-    text: z.string().min(1).max(10_000),
+    choose: z.string().min(1).optional(),
+    text: z.string().min(1).max(10_000).optional(),
   }),
   z.object({
     type: z.literal("requeue"),
@@ -205,6 +206,7 @@ function formToOperatorAction(f: Form): OperatorAction {
     comment: optional(f.comment),
     reason: optional(f.reason),
     occurrence: optional(f.occurrence),
+    choose: optional(f.choose),
     text: optional(f.text),
     decisionId: optional(f.decisionId),
     note: f.note ?? "",
